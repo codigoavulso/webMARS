@@ -397,7 +397,9 @@ test("fatal module failures remain visible with a working reload button", async 
   assert.equal(window.__webMarsStartupFailed, true);
   assert.equal(window.__webMarsStartupFailureAtMs, 123);
   assert.equal(timers.size, 0);
-  window.dispatchEvent({ type: "webmars:tools-ready" });
+  window.dispatchEvent({ type: "webmars:ready" });
+  window.dispatchEvent({ type: "webmars:scripts-loaded", detail: { ok: true } });
+  assert.notEqual(window.__webMarsUiUsable, true);
   const retry = document.getElementById("webmars-loader-retry");
   assert.ok(retry);
   retry.click();

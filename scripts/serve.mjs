@@ -1,9 +1,10 @@
 import { createReadStream } from "node:fs";
-import { readFile, stat, realpath } from "node:fs/promises";
+import { lstat, readFile, stat, realpath } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, resolve, sep, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BUILD_ID_PATTERN, BUILD_MANIFEST, isPublicReleasePath } from "./package-release.mjs";
+import { isStartupCompressiblePath, isStartupSidecar, startupEncodingSuffixes } from "./startup-packages.mjs";
 
 const projectRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const host = process.env.HOST || "127.0.0.1";
@@ -76,6 +77,40 @@ async function readArtifactId(root) {
   }
 }
 
+function acceptedEncodings(header = "") {
+  const qualities = new Map();
+  for (const range of header.split(",")) {
+    const [coding, qvalue] = range.trim().toLowerCase().split(/\s*;\s*/);
+    const weight = qvalue === undefined ? 1 : Number(qvalue.match(/^q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/)?.[1]);
+    if (coding && Number.isFinite(weight)) qualities.set(coding, weight);
+  }
+  return qualities;
+}
+
+async function startupRepresentation(file, header) {
+  const qualities = acceptedEncodings(header);
+  const wildcard = qualities.get("*");
+  const candidates = Object.entries(startupEncodingSuffixes).map(([coding, suffix]) => ({
+    coding, suffix, weight: qualities.get(coding) ?? wildcard ?? 0
+  }));
+  const identity = qualities.get("identity");
+  candidates.push({ coding: "identity", weight: identity ?? (wildcard === 0 ? 0 : Number.EPSILON) });
+  candidates.sort((left, right) => right.weight - left.weight);
+
+  for (const { coding, suffix, weight } of candidates) {
+    if (weight === 0) break;
+    if (coding === "identity") return file;
+    const target = file.target + suffix;
+    try {
+      const fileStats = await lstat(target);
+      if (fileStats.isFile()) return { target, fileStats, encoding: coding };
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  return null;
+}
+
 async function serveRequest(request, response, documentRoot) {
   response.setHeader("Cache-Control", "no-store");
   response.setHeader("Referrer-Policy", "no-referrer");
@@ -112,11 +147,15 @@ async function serveRequest(request, response, documentRoot) {
     return;
   }
 
+  if (isStartupSidecar(relative(root, target).replaceAll(sep, "/"))) {
+    sendText(response, 404, "Not found");
+    return;
+  }
+
   try {
     const publicFile = await resolvePublicFile(target, root);
     if (!publicFile) { sendText(response, 403, "Forbidden"); return; }
-    ({ target } = publicFile);
-    const { fileStats } = publicFile;
+    target = publicFile.target;
     const path = relative(root, target).replaceAll(sep, "/");
     const build = new URL(request.url, "http://localhost").searchParams.get("b") || "";
     const versionedPath = path === "webmars-config.js" || /^(?:assets|examples|help|libs|tools)\//.test(path);
@@ -128,15 +167,26 @@ async function serveRequest(request, response, documentRoot) {
       response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
     }
 
+    let representation = publicFile;
+    if (isStartupCompressiblePath(path)) {
+      response.setHeader("Vary", "Accept-Encoding");
+      representation = await startupRepresentation(publicFile, request.headers["accept-encoding"]);
+      if (!representation) {
+        response.setHeader("Cache-Control", "no-store");
+        sendText(response, 406, "No acceptable content encoding");
+        return;
+      }
+    }
+    if (representation.encoding) response.setHeader("Content-Encoding", representation.encoding);
     response.writeHead(200, {
-      "Content-Length": fileStats.size,
+      "Content-Length": representation.fileStats.size,
       "Content-Type": mimeTypes.get(extname(target).toLowerCase()) || "application/octet-stream"
     });
     if (request.method === "HEAD") {
       response.end();
       return;
     }
-    const stream = createReadStream(target);
+    const stream = createReadStream(representation.target);
     stream.on("error", () => response.destroy());
     stream.pipe(response);
   } catch {

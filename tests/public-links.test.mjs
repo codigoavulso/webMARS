@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import test from "node:test";
 import vm from "node:vm";
 import { resolve } from "node:path";
+import { brotliCompressSync, gzipSync } from "node:zlib";
 
 import { projectRoot } from "./helpers/engines.mjs";
 import { writeReleaseBuild } from "../scripts/package-release.mjs";
@@ -48,6 +49,52 @@ test("the source checkout serves fresh entry pages without claiming a packaged b
   } finally {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
+});
+
+test("startup packages share their build URL across HTTP compression variants", async (t) => {
+  const root = await mkdtemp(resolve(tmpdir(), "webmars-encoding-test-"));
+  const id = "a".repeat(64);
+  const path = "/assets/js/app-modules/startup-ui.pt.js";
+  const content = "window.startupTest = 'Olá';";
+  const target = resolve(root, path.slice(1));
+  await mkdir(resolve(root, "assets/js/app-modules"), { recursive: true });
+  await Promise.all([
+    writeFile(resolve(root, "build.json"), JSON.stringify({ id })),
+    writeFile(target, content),
+    writeFile(target + ".br", brotliCompressSync(content)),
+    writeFile(target + ".gz", gzipSync(content))
+  ]);
+  const instance = createStaticServer(root);
+  instance.listen(0, "127.0.0.1");
+  await once(instance, "listening");
+  t.after(async () => {
+    await new Promise((resolve, reject) => instance.close(error => error ? reject(error) : resolve()));
+    await rm(root, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${instance.address().port}`;
+  for (const [accept, encoding] of [
+    ["gzip, br", "br"],
+    ["br;q=0, gzip", "gzip"],
+    ["br;q=0.5, gzip;q=0.9", "gzip"],
+    ["identity", null]
+  ]) {
+    const response = await fetch(`${base}${path}?b=${id}`, { headers: { "Accept-Encoding": accept } });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-encoding"), encoding);
+    assert.equal(response.headers.get("content-type"), "text/javascript; charset=utf-8");
+    assert.equal(response.headers.get("vary"), "Accept-Encoding");
+    assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable");
+    assert.equal(await response.text(), content);
+  }
+  for (const suffix of [".br", ".gz"]) {
+    const direct = await fetch(`${base}${path}${suffix}?b=${id}`, { method: "HEAD" });
+    assert.equal(direct.status, 404);
+  }
+  const denied = await fetch(`${base}${path}?b=${id}`, {
+    method: "HEAD", headers: { "Accept-Encoding": "br;q=0, gzip;q=0, identity;q=0" }
+  });
+  assert.equal(denied.status, 406);
+  assert.equal(denied.headers.get("cache-control"), "no-store");
 });
 
 test("packaged deployments receive distinct identities and never serve current bytes under a stale identity", async (t) => {

@@ -178,10 +178,10 @@ The [architecture guide](docs/code-architecture.md) maps the code, and the
 <details>
 <summary>Developer checks and technical reference</summary>
 
-The application is distributed as static source. Check it with `npm run build`,
-run the regression suite with `npm test`, or use `npm run validate` for the
-complete validation workflow. `npm run package:release` creates the release
-folder, ZIP and checksum under `dist/`.
+`npm run build` validates the static source and creates the release folder,
+ZIP and checksum under `dist/`. Use `npm test` for the regression suite or
+`npm run validate` for the complete validation workflow. Run
+`npm run package:release` to package the release directly.
 
 The [evidence index](docs/evidence.md) links compatibility, test, performance
 and accessibility reports. Their regeneration commands are:

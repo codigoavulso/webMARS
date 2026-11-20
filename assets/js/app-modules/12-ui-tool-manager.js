@@ -268,7 +268,10 @@ function computeDisplayFitSize(metrics = {}) {
   };
 }
 
-function createToolManager(engine, messagesPane, windowManager, desktop, helpSystem = null) {
+function createToolManager(engine, messagesPane, windowManager, desktop, helpSystem = null, {
+  uiUsable = Promise.resolve(),
+  loadManifestText = () => loadTextResource("./tools/tools.json")
+} = {}) {
   // Tools reach the embedded document viewer through the context rather than
   // window.open: a help page belongs in the application's own mini-browser,
   // where it follows the interface language and theme, not in a browser tab.
@@ -657,29 +660,6 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
     };
   }
 
-  async function loadText(path) {
-    const url = window.WebMarsAppVersion?.withVersion?.(path) || path;
-    try {
-      const response = await fetch(url);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return await response.text();
-    } catch (fetchError) {
-      return await new Promise((resolve, reject) => {
-        const req = new XMLHttpRequest();
-        req.open("GET", url, true);
-        req.onload = () => {
-          if (req.status === 0 || (req.status >= 200 && req.status < 300)) {
-            resolve(req.responseText);
-            return;
-          }
-          reject(new Error(`HTTP ${req.status}`));
-        };
-        req.onerror = () => reject(fetchError instanceof Error ? fetchError : new Error(translateText("Failed to load file.")));
-        req.send();
-      });
-    }
-  }
-
   function loadScript(path) {
     return new Promise((resolve) => {
       if (!path) {
@@ -753,7 +733,7 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
       dispatchToolLoaderEvent("webmars:tools-manifest-load-start", {
         path: "./tools/tools.json"
       });
-      const text = await loadText("./tools/tools.json");
+      const text = await loadManifestText();
       const parsed = JSON.parse(text.replace(/^\uFEFF/, ""));
       const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.tools) ? parsed.tools : [];
       const normalized = list.map(normalizeManifestTool).filter(Boolean);
@@ -794,12 +774,10 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
 
   function ensureLoaded() {
     if (!loadPromise) {
-      loadPromise = loadManifest();
+      loadPromise = uiUsable.then(loadManifest);
     }
     return loadPromise;
   }
-
-  ensureLoaded();
 
   function createToolInstance(definition) {
     if (typeof definition.factory === "function") {
@@ -924,32 +902,35 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
     getTools() {
       return toolEntries.map(({ id, label }) => ({ id, label }));
     },
-    open(toolId) {
-      void ensureLoaded().then(() => ensureToolScript(toolId)).then((loaded) => {
-        if (!loaded) {
-          const definition = toolEntries.find((entry) => entry.id === toolId);
-          messagesPane.postMars(`${translateText("[error] Tool '{label}' failed to initialize: {message}", {
-            label: definition?.label || toolId,
-            message: translateText("Failed to load file.")
-          })}\n`);
-          return;
+    loadManifest: ensureLoaded,
+    async open(toolId) {
+      await uiUsable;
+      // Built-in tools can be opened while the optional manifest downloads.
+      if (!toolEntries.some((entry) => entry.id === toolId)) await ensureLoaded();
+      const loaded = await ensureToolScript(toolId);
+      if (!loaded) {
+        const definition = toolEntries.find((entry) => entry.id === toolId);
+        messagesPane.postMars(`${translateText("[error] Tool '{label}' failed to initialize: {message}", {
+          label: definition?.label || toolId,
+          message: translateText("Failed to load file.")
+        })}\n`);
+        return;
+      }
+      const alreadyCreated = instances.has(toolId);
+      const tool = ensureToolInstance(toolId);
+      if (!tool) {
+        messagesPane.postMars(`${translateText("[warn] Tool '{toolId}' not found.", { toolId })}\n`);
+        return;
+      }
+      if (!alreadyCreated) {
+        const seedSnapshot = captureSeedSnapshot();
+        if (seedSnapshot) {
+          latestSnapshot = seedSnapshot;
+          deliverSnapshots([seedSnapshot], new Map([[toolId, tool]]));
         }
-        const alreadyCreated = instances.has(toolId);
-        const tool = ensureToolInstance(toolId);
-        if (!tool) {
-          messagesPane.postMars(`${translateText("[warn] Tool '{toolId}' not found.", { toolId })}\n`);
-          return;
-        }
-        if (!alreadyCreated) {
-          const seedSnapshot = captureSeedSnapshot();
-          if (seedSnapshot) {
-            latestSnapshot = seedSnapshot;
-            deliverSnapshots([seedSnapshot], new Map([[toolId, tool]]));
-          }
-        }
-        tool.open();
-        window.WebMarsUsage?.track("tool_open", toolId);
-      });
+      }
+      tool.open();
+      window.WebMarsUsage?.track("tool_open", toolId);
     },
     onSnapshot(snapshot, options = {}) {
       if (!snapshot) return;

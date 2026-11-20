@@ -12,6 +12,7 @@
   <meta name="author" content="codigoavulso">
   <meta name="webmars-surface" content="app">
   <meta name="webmars-build-id" content="">
+  <meta name="webmars-startup-packages" content="">
   <link rel="canonical" href="https://webmars.nfiles.top/">
   <meta property="og:title" content="webMARS - MIPS Simulator in the Browser">
   <meta property="og:description" content="Run MIPS assembly code directly in your browser with a MARS-style IDE.">
@@ -24,13 +25,13 @@
   <meta name="twitter:description" content="MIPS assembler and simulator inspired by MARS. Runs directly in your browser.">
   <meta name="twitter:image" content="https://webmars.nfiles.top/assets/images/screenshot-main.png">
 
-  <link rel="icon" href="./assets/images/favicon.ico" type="image/x-icon" />
-  <link rel="stylesheet" href="./assets/css/styles.css?v=0.7.5&amp;b=202611.19.2248" />
-  <script src="./webmars-config.js?b=202611.19.2248"></script>
-  <script defer src="./assets/js/usage-metrics.js?b=202611.19.2248"></script>
-  <script defer src="./assets/js/active-heartbeat.js?b=202611.19.2248"></script>
-  <script src="./assets/js/app-version.js?v=0.7.5&amp;b=202611.19.2248"></script>
-  <script src="./assets/js/build-update.js?b=202611.19.2248"></script>
+  <link rel="icon" id="webmars-favicon" href="data:," />
+  <link rel="stylesheet" href="./assets/css/styles.css?v=0.7.5&amp;b=202611.20.0231" />
+  <script src="./webmars-config.js?b=202611.20.0231"></script>
+  <script defer src="./assets/js/usage-metrics.js?b=202611.20.0231"></script>
+  <script defer src="./assets/js/active-heartbeat.js?b=202611.20.0231"></script>
+  <script src="./assets/js/app-version.js?v=0.7.5&amp;b=202611.20.0231"></script>
+  <script src="./assets/js/build-update.js?b=202611.20.0231"></script>
   <script>
     /*
      * Pick the theme before first paint so the splash and the interface never
@@ -63,15 +64,6 @@
         radial-gradient(1200px 600px at 75% -10%, rgba(91, 139, 202, 0.22), transparent 70%),
         radial-gradient(900px 600px at -10% 110%, rgba(65, 118, 186, 0.22), transparent 65%),
         linear-gradient(180deg, var(--bg-top), var(--bg));
-      transition: opacity 220ms ease, visibility 220ms ease;
-      opacity: 1;
-      visibility: visible;
-    }
-
-    .webmars-loader.hidden {
-      opacity: 0;
-      visibility: hidden;
-      pointer-events: none;
     }
 
     .webmars-loader-card {
@@ -103,9 +95,6 @@
     }
 
     @media (prefers-reduced-motion: reduce) {
-      .webmars-loader {
-        transition: none;
-      }
 
       .webmars-loader-spinner {
         animation: none;
@@ -155,7 +144,7 @@
     (function bootstrapWebMars() {
       const APP_BUNDLE_SRC = window.WebMarsAppVersion?.withVersion?.("./assets/js/app.bundle.js")
         || "./assets/js/app.bundle.js";
-      const SPLASH_MAX_MS = 4500;
+      const SLOW_START_MS = 4000;
       const loader = document.getElementById("webmars-loader");
       const loaderTitle = document.getElementById("webmars-loader-title");
       const loaderText = document.getElementById("webmars-loader-text");
@@ -163,6 +152,8 @@
       let loaderHidden = false;
       let loaderFailed = false;
       let splashTimer = null;
+      let runtimeReady = false;
+      let scriptsReady = false;
 
       function setLoaderText(message) {
         if (loaderText) loaderText.textContent = String(message || "");
@@ -195,15 +186,16 @@
       }
 
       function hideLoader() {
-        if (loaderFailed || loaderHidden || !(loader instanceof HTMLElement)) return;
+        if (loaderFailed || loaderHidden || !runtimeReady || !scriptsReady) return;
         loaderHidden = true;
         document.getElementById("webmars-public-intro")?.remove();
         if (splashTimer !== null) {
           window.clearTimeout(splashTimer);
           splashTimer = null;
         }
-        loader.classList.add("hidden");
-        window.setTimeout(() => loader.remove(), 260);
+        loader?.remove();
+        window.__webMarsUiUsable = true;
+        window.dispatchEvent(new CustomEvent("webmars:ui-usable"));
       }
 
       function loadAppBundle() {
@@ -221,18 +213,14 @@
         document.body.appendChild(script);
       }
 
-      window.addEventListener("webmars:tools-manifest-load-start", () => {
-        if (loaderFailed) return;
-        setLoaderText("Loading tools manifest...");
-      }, { once: true });
-      window.addEventListener("webmars:tools-manifest-loaded", (event) => {
-        if (loaderFailed) return;
-        const detail = event instanceof CustomEvent ? event.detail : null;
-        setLoaderText(detail?.ok === false
-          ? "Using built-in tool list and loading tool modules..."
-          : "Loading tool modules...");
-      }, { once: true });
-      window.addEventListener("webmars:tools-ready", () => {
+      window.addEventListener("webmars:startup-stage", (event) => {
+        if (loaderFailed || loaderHidden) return;
+        setLoaderText(event.detail?.stage === "engine"
+          ? "Loading the MIPS engine..."
+          : "Loading the editor and interface...");
+      });
+      window.addEventListener("webmars:ready", () => {
+        runtimeReady = true;
         hideLoader();
       }, { once: true });
       window.addEventListener("webmars:startup-failed", (event) => {
@@ -243,12 +231,8 @@
           showLoaderFailure("Load error", `Failed to load: ${event.detail.failedModule || APP_BUNDLE_SRC}`);
           return;
         }
-        if (loaderFailed) return;
-        setLoaderText("Initializing runtime and drawing interface...");
-      }, { once: true });
-      window.addEventListener("load", () => {
-        if (loaderFailed || loaderHidden) return;
-        setLoaderText("Finalizing interface...");
+        scriptsReady = event.detail?.ok === true;
+        hideLoader();
       }, { once: true });
       window.addEventListener("error", (event) => {
         if (loaderHidden) return;
@@ -270,8 +254,7 @@
       splashTimer = window.setTimeout(() => {
         if (loaderFailed || loaderHidden) return;
         setLoaderTitle("Still starting");
-        setLoaderText("Startup is taking longer than usual. Waiting for modules to finish...");
-      }, SPLASH_MAX_MS);
+      }, SLOW_START_MS);
       loadAppBundle();
     })();
   </script>

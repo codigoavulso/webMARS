@@ -136,9 +136,8 @@ npm run build
 npm run validate
 ```
 
-`npm run build` validates the static release tree; `npm run validate` runs the
-broader project checks. All three must pass with no failures - "known failing"
-is not a release state.
+`npm run build` validates the static source and produces the deployment
+package. `npm run validate` runs the broader project checks. All three must pass.
 
 ### 5. Verify by hand what tests cannot
 
@@ -170,6 +169,21 @@ The packager derives the artifact ID from the deployed payload, independently
 of the displayed build stamp. It writes `build.json` and embeds the ID in the
 HTML and its asset URLs. Two packages with different contents get distinct
 IDs even when they share a displayed stamp.
+
+To build and serve a local candidate in a different output directory:
+
+```bash
+npm run build -- --out-dir tmp/startup-candidate
+npm start -- --root tmp/startup-candidate/webmars-0.7.5
+```
+
+The build includes Brotli and gzip representations of the startup packages,
+with identity copies for static servers. Brotli uses quality 11 by default.
+Set `WEBMARS_BROTLI_QUALITY=8` for a faster experimental build with larger
+downloads. The local Node server negotiates
+compression on the versioned asset URL. On Nginx, enable `brotli_static` and
+`gzip_static` when the corresponding modules are installed. The standard
+deployment template otherwise continues to apply dynamic gzip.
 
 ### 7. Tag and publish
 

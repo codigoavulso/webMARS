@@ -1,5 +1,30 @@
 injectRuntimeStyles();
 
+const startupUiUsable = new Promise((resolve) => {
+  if (window.__webMarsUiUsable === true) resolve();
+  else window.addEventListener("webmars:ui-usable", resolve, { once: true });
+});
+const startupResourceFiles = startupUiUsable.then(async () => {
+  if (document.querySelector('meta[name="webmars-startup-packages"]')?.content !== "1") return null;
+  try {
+    const path = "./assets/startup-resources.json";
+    const response = await fetch(window.WebMarsAppVersion?.withVersion?.(path) || path);
+    if (!response.ok) return null;
+    const payload = await response.json();
+    const files = payload?.files;
+    return files && typeof files === "object" && !Array.isArray(files) ? files : null;
+  } catch {
+    // Source deployments and missing optional packages use the individual files.
+    return null;
+  }
+});
+
+async function loadStartupTextResource(path) {
+  const files = await startupResourceFiles;
+  const text = files?.[path.replace(/^\.\//, "")];
+  return typeof text === "string" ? text : loadTextResource(path);
+}
+
 const preferences = loadPreferences();
 const runtimeSettings = { ...DEFAULT_SETTINGS };
 
@@ -1114,7 +1139,10 @@ const engine = createMarsEngine({ settings: runtimeSettings, memoryMap: initialM
 let activeMemoryConfigId = memoryPresets[initialMemorySelection.id] ? initialMemorySelection.id : "Default";
 const executePane = createExecutePane(refs, engine);
 const registersPane = createRegistersPane(refs);
-const toolManager = createToolManager(engine, messagesPane, windowManager, refs.windows.desktop, helpSystem);
+const toolManager = createToolManager(engine, messagesPane, windowManager, refs.windows.desktop, helpSystem, {
+  uiUsable: startupUiUsable,
+  loadManifestText: () => loadStartupTextResource("./tools/tools.json")
+});
 const modeController = createModeController(refs, windowManager);
 editor.setActiveFileChangeHandler?.((file) => {
   modeController.syncForFileName?.(file?.name || "");
@@ -5683,13 +5711,6 @@ projectFileManagerViews = [refs.project?.mainTree, refs.project?.toolTree]
   .map((host) => createProjectFileManagerView(host));
 
 renderProjectTree(true);
-void ensureMiniCGlobalLibrariesLoaded()
-  .then(() => {
-    renderProjectTree(true);
-  })
-  .catch(() => {
-    // Ignore global library loading errors for tree rendering.
-  });
 
 function buildServerDraftPayload(payload) {
   const files = Array.isArray(payload?.files) ? payload.files : [];
@@ -8009,7 +8030,7 @@ function mergeExampleEntries(entries) {
 
 async function discoverExampleFiles() {
   try {
-    const text = await loadTextResource("./examples/examples.json");
+    const text = await loadStartupTextResource("./examples/examples.json");
     const manifest = JSON.parse(text);
     if (manifest && typeof manifest === "object" && !Array.isArray(manifest)) {
       const defaultLanguage = normalizeLanguageCode(manifest.defaultLanguage);
@@ -8030,7 +8051,7 @@ async function discoverExampleFiles() {
     // Optional manifest file.
   }
   try {
-    const registryText = await loadTextResource("./examples/stable-ids.json");
+    const registryText = await loadStartupTextResource("./examples/stable-ids.json");
     stableExampleRegistryEntries = publicLibraryModule.normalizeExampleRegistry(JSON.parse(registryText));
   } catch {
     // The registry was introduced after the examples manifest. Existing
@@ -8040,7 +8061,6 @@ async function discoverExampleFiles() {
 }
 
 const exampleManifestReady = discoverExampleFiles();
-void ensureMiniCGlobalLibrariesLoaded();
 const fileInput = document.createElement("input");
 fileInput.type = "file";
 fileInput.accept = "";
@@ -8422,7 +8442,7 @@ async function ensureMiniCGlobalLibrariesLoaded(forceReload = false) {
   miniCGlobalLibrariesPromise = (async () => {
     let entries = [];
     try {
-      const manifestText = await loadTextResource(MINI_C_GLOBAL_LIBRARIES_MANIFEST_PATH);
+      const manifestText = await loadStartupTextResource(MINI_C_GLOBAL_LIBRARIES_MANIFEST_PATH);
       const manifestPayload = JSON.parse(manifestText);
       entries = normalizeMiniCGlobalLibraryManifestEntries(manifestPayload);
     } catch {
@@ -8440,7 +8460,7 @@ async function ensureMiniCGlobalLibrariesLoaded(forceReload = false) {
       if (!relativePath) continue;
       const resourcePath = `${MINI_C_GLOBAL_LIBRARIES_ROOT}/${relativePath}`;
       try {
-        const source = await loadTextResource(resourcePath);
+        const source = await loadStartupTextResource(resourcePath);
         registerMiniCGlobalLibrarySource(relativePath, source);
         registerMiniCGlobalLibrarySource(entry.name, source);
       } catch {
@@ -11592,11 +11612,20 @@ window.WebMarsFeedback = moduleRegistry.feedback?.create({
     files: collectProjectFilesFromEditor().map(({path, source}) => ({path, source}))
   } : null
 });
-void refreshCloudSession({
-  silent: true,
-  syncProjects: true,
-  postSyncStatus: false,
-  syncReason: "startup"
+void startupResourceFiles.then(applyStartupIcons);
+void startupUiUsable.then(() => {
+  void toolManager.loadManifest();
+  void ensureMiniCGlobalLibrariesLoaded()
+    .then(() => renderProjectTree(true))
+    .catch(() => {
+      // The local project remains available if the library catalog is missing.
+    });
+  void refreshCloudSession({
+    silent: true,
+    syncProjects: true,
+    postSyncStatus: false,
+    syncReason: "startup"
+  });
 });
 if (typeof window !== "undefined") {
   window.__webMarsRuntimeReady = true;

@@ -10,176 +10,106 @@ const bootstrapSource = await read("20-project-bootstrap.js");
 const runtime = await read("20-app-runtime.js");
 const loaderSource = await readFile(new URL("../assets/js/app.bundle.js", import.meta.url), "utf8");
 
+const i18nSource = await read("00-i18n.js");
 const settleLoader = () => new Promise(resolve => setImmediate(resolve));
-const languageManifest = "./assets/js/i18n/languages.json";
-const earlyModule = "./assets/js/app-modules/00-core.js";
-const lastModule = "./assets/js/app-modules/20-app-runtime.js";
+const engine = "./assets/js/app-modules/startup-engine.js";
+const ui = "./assets/js/app-modules/startup-ui.js";
+const portugueseUi = "./assets/js/app-modules/startup-ui.pt.js";
+const activeCatalog = "./assets/js/i18n/pt.js";
+const englishCatalog = "./assets/js/i18n/en.js";
 
-function loaderHarness({ fetch: fetchOverride, brokenScript = null } = {}) {
-  const scripts = [], requests = [], events = [], timers = new Map();
-  let time = 0, timerId = 0;
+function loaderHarness({ packaged = true, language = "pt", fail = [], held = [] } = {}) {
+  const scripts = [], events = [], pending = [];
   const window = {
-    WebMarsI18n: { getLanguage: () => "pt" },
-    WebMarsAppVersion: { withVersion: path => path },
-    dispatchEvent: event => events.push(event),
-    setTimeout(callback, delay) { timers.set(++timerId, { callback, at: time + delay }); return timerId; },
-    clearTimeout(id) { timers.delete(id); },
-    fetch(src, options) {
-      requests.push({ src, options });
-      return fetchOverride?.(src, options, requests) ?? Promise.resolve(new Response(
-        src === languageManifest ? JSON.stringify({ languages: ["en.js", "pt.js"] }) : "/* script */"
-      ));
-    }
+    navigator: { languages: [language] },
+    WebMarsAppVersion: { withVersion: path => `${path}?b=demo-build` },
+    dispatchEvent: event => events.push(event)
   };
   const document = {
     createElement: tag => ({ tag, style: {} }),
-    querySelector: () => ({ appendChild() {} }),
+    querySelector(selector) {
+      return selector === 'meta[name="webmars-startup-packages"]'
+        ? { content: packaged ? "1" : "" }
+        : { appendChild() {} };
+    },
     head: { appendChild(node) {
       assert.equal(node.tag, "script");
       assert.equal(node.async, false);
-      scripts.push(node.src);
-      queueMicrotask(() => node.src === brokenScript ? node.onerror() : node.onload());
+      assert.match(node.src, /\?b=demo-build$/);
+      const src = node.src.split("?")[0];
+      scripts.push(src);
+      pending.push({ src, node });
+      queueMicrotask(settleScripts);
     } }
   };
-  vm.runInNewContext(loaderSource, { window, document, Blob, AbortController,
-    console: { error() {} },
+  window.document = document;
+  const context = vm.createContext({
+    window, document, console: { error() {} },
     CustomEvent: class { constructor(type, { detail }) { this.type = type; this.detail = detail; } }
   });
-  return { window, scripts, requests, events, timers,
-    async advance(ms) {
-      time += ms;
-      for (const [id, timer] of [...timers]) {
-        if (timer.at <= time) { timers.delete(id); timer.callback(); }
-      }
-      await settleLoader();
+  const heldScripts = new Set(held);
+  function settleScripts() {
+    while (pending.length && !heldScripts.has(pending[0].src)) {
+      const { src, node } = pending.shift();
+      if (fail.includes(src)) { node.onerror(); continue; }
+      if (src === engine || src.endsWith("/00-i18n.js")) vm.runInContext(i18nSource, context);
+      if ([englishCatalog, ui, portugueseUi].includes(src)) window.WebMarsI18n.registerLanguage("en", {});
+      if ([activeCatalog, portugueseUi].includes(src)) window.WebMarsI18n.registerLanguage("pt", {});
+      node.onload();
     }
-  };
+  }
+  vm.runInContext(loaderSource, context);
+  return { window, scripts, events, release(src) { heldScripts.delete(src); settleScripts(); } };
 }
 
-test("startup downloads ahead, evaluates dependencies in order and stops on a module failure", async () => {
-  for (const brokenScript of [null, earlyModule]) {
-    const env = loaderHarness({ brokenScript });
-    assert.ok(env.requests.some(request => request.src === lastModule));
-    assert.equal(env.scripts.length, 0);
+test("packaged startup waits for the engine then loads one interface package for the active language", async () => {
+  const h = loaderHarness({ held: [engine, portugueseUi] });
+  assert.deepEqual(h.scripts, [engine]);
+  assert.equal(h.events[0].detail.stage, "engine");
+  h.release(engine);
+  await settleLoader();
+  assert.equal(h.events[1].detail.stage, "interface");
+  assert.deepEqual(h.scripts, [engine, portugueseUi]);
+  assert.equal(h.window.__marsWebAppBootstrapped, undefined);
+  h.release(portugueseUi);
+  await settleLoader();
+  assert.ok(h.window.WebMarsI18n.hasLanguage("pt"));
+  assert.equal(h.window.__marsWebAppBootstrapped, true);
+  assert.equal(h.events.find(e => e.type === "webmars:scripts-loaded").detail.ok, true);
+});
+
+test("packaged startup uses the English interface package if the localized package fails", async () => {
+  for (const language of ["en", "pt"]) {
+    const h = loaderHarness({ language, fail: [portugueseUi] });
     await settleLoader();
-    assert.ok(env.scripts.indexOf("./assets/js/i18n/pt.js") < env.scripts.indexOf(earlyModule));
-    if (brokenScript) {
-      assert.equal(env.scripts.at(-1), brokenScript);
-      assert.equal(env.window.__marsWebAppBootstrapped, undefined);
-      assert.equal(env.events.find(event => event.type === "webmars:scripts-loaded").detail.ok, false);
-    } else {
-      assert.equal(env.scripts.at(-1), lastModule);
-      assert.equal(env.window.__marsWebAppBootstrapped, true);
-      assert.equal(env.events.filter(event => event.type === "webmars:scripts-loaded").length, 1);
-    }
-    assert.equal(env.timers.size, 0);
+    assert.deepEqual(h.scripts, language === "en" ? [engine, ui] : [engine, portugueseUi, ui]);
+    assert.equal(h.window.WebMarsI18n.hasLanguage("en"), true);
+    assert.equal(h.window.WebMarsI18n.hasLanguage("pt"), false);
+    assert.equal(h.window.__marsWebAppBootstrapped, true);
+    assert.ok(!h.events.some(e => e.type === "webmars:startup-failed"));
   }
 });
 
-function abortedDownload(signal) {
-  return new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
-}
-
-test("startup skips a request after 4000 ms and retries only after normal downloads finish", async () => {
-  let finishNormal;
-  const env = loaderHarness({ fetch(src, options, requests) {
-    const attempts = requests.filter(row => row.src === src).length;
-    if (src === earlyModule && attempts === 1) return abortedDownload(options.signal);
-    if (src === lastModule && attempts === 1) return new Promise(resolve => { finishNormal = resolve; });
-  } });
-  await settleLoader();
-  await env.advance(3999);
-  assert.equal(env.requests.filter(row => row.src === earlyModule).length, 1);
-  finishNormal(new Response("normal download completed"));
-  await settleLoader();
-  await env.advance(1);
-  assert.equal(env.requests.filter(row => row.src === earlyModule).length, 2);
-  assert.equal(env.requests.findLast(row => row.src === earlyModule).options.cache, "reload");
-  assert.equal(env.scripts.filter(src => src === earlyModule).length, 1);
-  assert.equal(env.window.__marsWebAppBootstrapped, true);
-});
-
-test("startup defers HTTP failures until the remaining normal downloads finish", async () => {
-  let finishNormal;
-  const env = loaderHarness({ fetch(src, options, requests) {
-    if (src === earlyModule && requests.filter(row => row.src === src).length === 1) {
-      return Promise.resolve(new Response("", { status: 503 }));
-    }
-    if (src === lastModule) return new Promise(resolve => { finishNormal = resolve; });
-  } });
-  await settleLoader();
-  assert.equal(env.requests.filter(row => row.src === earlyModule).length, 1);
-  finishNormal(new Response("normal"));
-  await settleLoader();
-  assert.equal(env.requests.filter(row => row.src === earlyModule).length, 2);
-  assert.equal(env.window.__marsWebAppBootstrapped, true);
-});
-
-test("body progress keeps a slow download alive beyond 4000 ms", async () => {
-  let stream;
-  const env = loaderHarness({ fetch(src, options) {
-    if (src === earlyModule) return Promise.resolve(new Response(new ReadableStream({
-      start(controller) {
-        stream = controller;
-        options.signal.addEventListener("abort", () => controller.error(new Error("aborted")));
-      }
-    })));
-  } });
-  await settleLoader();
-  for (let index = 0; index < 3; index++) {
-    await env.advance(3000);
-    stream.enqueue(new Uint8Array([32]));
+test("packaged startup reports a terminal failure and does not request interface after engine failure", async () => {
+  for (const src of [engine, ui]) {
+    const h = loaderHarness({ language: "en", fail: [src] });
     await settleLoader();
+    assert.deepEqual(h.scripts, src === engine ? [engine] : [engine, ui]);
+    assert.equal(h.window.__marsWebAppBootstrapped, undefined);
+    assert.equal(h.events.filter(e => e.type === "webmars:startup-failed").length, 1);
+    assert.equal(h.events.find(e => e.type === "webmars:scripts-loaded").detail.failedModule, src);
   }
-  stream.close();
-  await settleLoader();
-  assert.equal(env.requests.filter(row => row.src === earlyModule).length, 1);
-  assert.equal(env.window.__marsWebAppBootstrapped, true);
 });
 
-test("a stalled body is skipped even when its response headers arrived", async () => {
-  let aborted = false;
-  const env = loaderHarness({ fetch(src, options, requests) {
-    if (src === earlyModule && requests.filter(row => row.src === src).length === 1) {
-      return Promise.resolve(new Response(new ReadableStream({ start(controller) {
-        options.signal.addEventListener("abort", () => {
-          aborted = true;
-          controller.error(new Error("aborted"));
-        });
-      } })));
-    }
-  } });
+test("source startup loads each module once and keeps the catalogs ahead of the interface", async () => {
+  const h = loaderHarness({ packaged: false });
   await settleLoader();
-  await env.advance(4000);
-  assert.equal(aborted, true);
-  assert.equal(env.requests.filter(row => row.src === earlyModule).length, 2);
-  assert.equal(env.window.__marsWebAppBootstrapped, true);
-});
-
-test("persistent module failures stop evaluation and report one startup failure", async () => {
-  const env = loaderHarness({ fetch(src, options) {
-    if (src === earlyModule) return abortedDownload(options.signal);
-  } });
-  await settleLoader();
-  await env.advance(4000);
-  assert.equal(env.requests.filter(row => row.src === earlyModule).length, 2);
-  await env.advance(10000);
-  assert.equal(env.window.__marsWebAppBootstrapped, undefined);
-  assert.ok(!env.scripts.includes(earlyModule));
-  assert.ok(!env.scripts.includes(lastModule));
-  assert.equal(env.events.filter(event => event.type === "webmars:startup-failed").length, 1);
-  assert.equal(env.timers.size, 0);
-});
-
-test("an unavailable language manifest is retried and retains the English fallback", async () => {
-  const env = loaderHarness({ fetch(src) {
-    if (src === languageManifest) return Promise.resolve(new Response("", { status: 503 }));
-  } });
-  await settleLoader();
-  assert.equal(env.requests.filter(row => row.src === languageManifest).length, 2);
-  assert.ok(env.scripts.includes("./assets/js/i18n/en.js"));
-  assert.ok(!env.scripts.includes("./assets/js/i18n/pt.js"));
-  assert.equal(env.window.__marsWebAppBootstrapped, true);
+  assert.equal(h.scripts.filter(src => src === "./assets/js/app-modules/00-core.js").length, 1);
+  assert.equal(h.scripts.length, new Set(h.scripts).size);
+  assert.ok(h.scripts.indexOf(englishCatalog) < h.scripts.indexOf(activeCatalog));
+  assert.ok(h.scripts.indexOf(activeCatalog) < h.scripts.indexOf("./assets/js/app-modules/10-ui.js"));
+  assert.equal(h.scripts.at(-1), "./assets/js/app-modules/20-app-runtime.js");
+  assert.equal(h.window.__marsWebAppBootstrapped, true);
 });
 
 function lazyCompiler() {
@@ -313,6 +243,47 @@ test("startup never overlays another project's newer session on a same-named fil
   assert.equal(context.buildStartupEditorFiles(project, draft, [], { buildUpdate: true })[0].source, "first project");
   delete draft.projectRootPath;
   assert.equal(context.buildStartupEditorFiles(project, draft)[0].source, "second project");
+});
+
+test("the resource package waits for usable UI and shares one versioned request", async () => {
+  const startupResourceCode = runtime.slice(
+    runtime.indexOf("const startupUiUsable"),
+    runtime.indexOf("const preferences = loadPreferences();")
+  );
+  const requests = [];
+  let showUi;
+  let finishPackage;
+  const readResource = vm.runInNewContext(`${startupResourceCode}\nloadStartupTextResource;`, {
+    window: {
+      addEventListener(name, listener) {
+        assert.equal(name, "webmars:ui-usable");
+        showUi = listener;
+      },
+      WebMarsAppVersion: { withVersion: (path) => `${path}?b=build` }
+    },
+    document: { querySelector: () => ({ content: "1" }) },
+    fetch(path) {
+      requests.push(path);
+      return new Promise((resolve) => { finishPackage = resolve; });
+    },
+    loadTextResource(path) {
+      requests.push(path);
+      return "individual file";
+    }
+  });
+
+  const index = readResource("./examples/examples.json");
+  const library = readResource("./libs/manifest.json");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests, []);
+
+  showUi();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(requests, ["./assets/startup-resources.json?b=build"]);
+
+  finishPackage(new Response(JSON.stringify({ files: { "examples/examples.json": "packed index" } })));
+  assert.deepEqual(await Promise.all([index, library]), ["packed index", "individual file"]);
+  assert.deepEqual(requests, ["./assets/startup-resources.json?b=build", "./libs/manifest.json"]);
 });
 
 test("an automatic reload requires an idle workspace and a confirmed recovery snapshot", () => {

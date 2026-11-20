@@ -6182,6 +6182,39 @@ function normalizeFilename(name) {
   return `${value}.s`;
 }
 
+const TOOLBAR_ICONS = {
+  new: "New16.png",
+  open: "Open16.png",
+  save: "Save16.png",
+  undo: "Undo16.png",
+  redo: "Redo16.png",
+  assemble: "Assemble16.png",
+  "compile-c0": "Assemble16.png",
+  go: "Play16.png",
+  step: "StepForward16.png",
+  backstep: "StepBack16.png",
+  reset: "Reset16.png",
+  pause: "Pause16.png",
+  stop: "Stop16.png"
+};
+
+function applyStartupIcons(files) {
+  const iconUrl = (name) => {
+    const path = `assets/images/${name}`;
+    const packaged = files?.[path];
+    if (typeof packaged === "string" && /^data:image\/(?:png|x-icon);base64,[A-Za-z0-9+/]+=*$/.test(packaged)) {
+      return packaged;
+    }
+    return window.WebMarsAppVersion?.withVersion?.(`./${path}`) || `./${path}`;
+  };
+  const root = document.documentElement;
+  for (const name of new Set(Object.values(TOOLBAR_ICONS))) {
+    root.style.setProperty(`--toolbar-icon-${name.replace(/\.png$/, "")}`, `url(${JSON.stringify(iconUrl(name))})`);
+  }
+  root.classList.add("webmars-icons-ready");
+  document.getElementById("webmars-favicon")?.setAttribute("href", iconUrl("favicon.ico"));
+}
+
 function injectRuntimeStyles() {
   if (document.getElementById("mars-runtime-style")) return;
   const { stackedMaxWidthPx } = getLayoutConfig();
@@ -7945,23 +7978,12 @@ function injectRuntimeStyles() {
       background-size: 13px 13px;
     }
 
-    #btn-new { background-image: url("./assets/images/New16.png"); }
-    #btn-open { background-image: url("./assets/images/Open16.png"); }
-    #btn-save { background-image: url("./assets/images/Save16.png"); }
-    #btn-undo { background-image: url("./assets/images/Undo16.png"); }
-    #btn-redo { background-image: url("./assets/images/Redo16.png"); }
-    #btn-assemble { background-image: url("./assets/images/Assemble16.png"); }
-    #btn-compile-c0 { background-image: url("./assets/images/Assemble16.png"); }
+    ${Object.entries(TOOLBAR_ICONS).map(([id, name]) =>
+      `#btn-${id} { background-image: var(--toolbar-icon-${name.replace(/\.png$/, "")}, none); }`
+    ).join("\n    ")}
     /* Firefox skips contextmenu events on disabled buttons. Let the toolbar
        receive the click so it can still show the available commands. */
     .toolbar button:disabled { pointer-events: none; }
-
-    #btn-go { background-image: url("./assets/images/Play16.png"); }
-    #btn-step { background-image: url("./assets/images/StepForward16.png"); }
-    #btn-backstep { background-image: url("./assets/images/StepBack16.png"); }
-    #btn-reset { background-image: url("./assets/images/Reset16.png"); }
-    #btn-pause { background-image: url("./assets/images/Pause16.png"); }
-    #btn-stop { background-image: url("./assets/images/Stop16.png"); }
 
     .menu-popup {
       position: fixed;
@@ -8317,13 +8339,16 @@ function injectRuntimeStyles() {
         scrollbar-width: none;
       }
 
-      /* Icon-only: the label is what made these overflow and get clipped. The
-         text stays in the DOM so the accessible name survives. */
       .toolbar .tool-btn {
-        width: 34px;
         min-height: 30px;
-        font-size: 0;
         -webkit-tap-highlight-color: transparent;
+      }
+
+      /* Retain visible labels until the icons arrive. The text stays in the
+         DOM in icon-only mode so the accessible name survives. */
+      .webmars-icons-ready .toolbar .tool-btn {
+        width: 34px;
+        font-size: 0;
         /* The per-button icon rules are keyed by id, so they outrank this
            class selector on specificity no matter the order. */
         padding: 0 !important;
@@ -8333,11 +8358,11 @@ function injectRuntimeStyles() {
 
       /* Compile and Assemble share one icon, so icon-only would make them
          indistinguishable. Compile takes the subset name used across the app. */
-      #btn-compile-c0 {
+      .webmars-icons-ready #btn-compile-c0 {
         background-image: none !important;
       }
 
-      #btn-compile-c0::after {
+      .webmars-icons-ready #btn-compile-c0::after {
         content: "C0";
         font-size: 12px;
         font-weight: 700;

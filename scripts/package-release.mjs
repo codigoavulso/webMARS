@@ -13,6 +13,7 @@ import {
 import { basename, dirname, extname, join, posix, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
+import { generateStartupPackages } from "./startup-packages.mjs";
 
 const projectRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const distRoot = join(projectRoot, "dist");
@@ -84,6 +85,7 @@ const APP_VERSION_PATH = "assets/js/app-version.js";
 const BUILD_MANIFEST = "build.json";
 const BUILD_ID_PATTERN = /^[a-f0-9]{64}$/;
 const BUILD_ID_META = '<meta name="webmars-build-id" content="">';
+const STARTUP_PACKAGES_META = '<meta name="webmars-startup-packages" content="">';
 const BUILD_STAMP = /\bAPP_BUILD\s*=\s*"(\d{6}\.\d{2}\.\d{4})"/;
 const APP_ASSET_STAMPS = /(\b(?:href|src)="\.\/(?:webmars-config\.js|assets\/[^"]*?)(?:\?|&amp;)b=)(?:\d{6}\.\d{2}\.\d{4}|\d{12})(?=")/g;
 const CHECKSUM_MANIFEST = "SHA256SUMS";
@@ -248,8 +250,12 @@ async function copyReleaseInputs(files, targetRoot) {
   }
 }
 
-function renderReleaseIndex(index, id) {
+function renderReleaseIndex(index, id, startupPackaged = false) {
   assert(index.includes(BUILD_ID_META), "index.html must declare the empty webmars-build-id meta tag.");
+  if (startupPackaged) {
+    assert(index.includes(STARTUP_PACKAGES_META), "index.html must declare the empty webmars-startup-packages meta tag.");
+    index = index.replace(STARTUP_PACKAGES_META, '<meta name="webmars-startup-packages" content="1">');
+  }
   return index.replace(BUILD_ID_META, `<meta name="webmars-build-id" content="${id}">`)
     .replace(APP_ASSET_STAMPS, (_, prefix) => prefix + id);
 }
@@ -264,7 +270,7 @@ function renderReleaseManual(index, id) {
   ].join("\n  "));
 }
 
-async function writeReleaseBuild(files, targetRoot) {
+async function writeReleaseBuild(files, targetRoot, startupPackaged = false) {
   // Hash the staged public payload before injecting its ID into the shell. The
   // paths separate files with identical bytes, and sorting keeps IDs reproducible.
   const payload = createHash("sha256").update("webmars release\0");
@@ -277,7 +283,7 @@ async function writeReleaseBuild(files, targetRoot) {
   assert(build, `${APP_VERSION_PATH} must declare a fixed YYYYMM.DD.hhmm build.`);
   const releaseBuild = { id, build };
   const indexPath = resolveInside(targetRoot, "index.html");
-  await writeFile(indexPath, renderReleaseIndex(await readFile(indexPath, "utf8"), id), "utf8");
+  await writeFile(indexPath, renderReleaseIndex(await readFile(indexPath, "utf8"), id, startupPackaged), "utf8");
   if (files.includes("manual/index.html")) {
     const manualIndex = resolveInside(targetRoot, "manual/index.html");
     await writeFile(manualIndex, renderReleaseManual(await readFile(manualIndex, "utf8"), id), "utf8");
@@ -303,7 +309,7 @@ async function writePayloadChecksums(files, targetRoot) {
   );
 }
 
-async function validateCopyIntegrity(sourceFiles, targetRoot, releaseBuild) {
+async function validateCopyIntegrity(sourceFiles, targetRoot, releaseBuild, startupPackages) {
   const payloadFiles = releasePayloadFiles(sourceFiles);
   const generatedFiles = await listFiles(targetRoot);
   const expectedFiles = [...payloadFiles, CHECKSUM_MANIFEST]
@@ -322,10 +328,12 @@ async function validateCopyIntegrity(sourceFiles, targetRoot, releaseBuild) {
     let expectedContent;
     if (relativePath === BUILD_MANIFEST) {
       expectedContent = Buffer.from(`${JSON.stringify(releaseBuild)}\n`, "utf8");
+    } else if (startupPackages.has(relativePath)) {
+      expectedContent = startupPackages.get(relativePath);
     } else {
       expectedContent = await readFile(resolveInside(projectRoot, relativePath));
       if (relativePath === "index.html") {
-        expectedContent = Buffer.from(renderReleaseIndex(expectedContent.toString("utf8"), releaseBuild.id), "utf8");
+        expectedContent = Buffer.from(renderReleaseIndex(expectedContent.toString("utf8"), releaseBuild.id, true), "utf8");
       } else if (relativePath === "manual/index.html") {
         expectedContent = Buffer.from(renderReleaseManual(expectedContent.toString("utf8"), releaseBuild.id), "utf8");
       }
@@ -637,8 +645,8 @@ function requireExactFile(fileSet, relativePath, owner) {
   assert(fileSet.has(relativePath), `${owner} references a file absent from the package: ${relativePath}`);
 }
 
-async function validateIsolatedRelease(targetRoot, sourceFiles, releaseBuild) {
-  const generatedFiles = await validateCopyIntegrity(sourceFiles, targetRoot, releaseBuild);
+async function validateIsolatedRelease(targetRoot, sourceFiles, releaseBuild, startupPackages) {
+  const generatedFiles = await validateCopyIntegrity(sourceFiles, targetRoot, releaseBuild, startupPackages);
   const requiredFiles = [
     "index.html",
     "webmars-config.js",
@@ -651,6 +659,9 @@ async function validateIsolatedRelease(targetRoot, sourceFiles, releaseBuild) {
     "assets/css/styles.css",
     "assets/images/screenshot-main.png",
     "assets/js/app.bundle.js",
+    "assets/js/app-modules/startup-engine.js",
+    "assets/js/app-modules/startup-ui.js",
+    "assets/startup-resources.json",
     "assets/js/app-modules/00-core.js",
     "assets/js/app-modules/20-app-runtime.js",
     "assets/js/i18n/languages.json",
@@ -889,21 +900,21 @@ async function publishReleaseSet(entries, operations = {}) {
   }
 }
 
-async function packageRelease() {
+async function packageRelease(outputRoot = distRoot) {
   const metadata = await readPackageMetadata();
   assert(metadata.name === "webmars", `Unexpected package name: ${metadata.name}`);
   const releaseName = `webmars-${metadata.version}`;
-  const releaseDirectory = join(distRoot, releaseName);
-  const zipPath = join(distRoot, `${releaseName}.zip`);
-  const zipChecksumPath = join(distRoot, `${releaseName}.zip.sha256`);
-  const stagingDirectory = join(distRoot, `.${releaseName}.staging-${process.pid}`);
-  const temporaryZipPath = join(distRoot, `.${releaseName}.zip-${process.pid}.tmp`);
-  const temporaryChecksumPath = join(distRoot, `.${releaseName}.zip.sha256-${process.pid}.tmp`);
-  const backupDirectory = join(distRoot, `.${releaseName}.backup-${process.pid}`);
-  const backupZipPath = join(distRoot, `.${releaseName}.zip.backup-${process.pid}`);
-  const backupChecksumPath = join(distRoot, `.${releaseName}.zip.sha256.backup-${process.pid}`);
+  const releaseDirectory = resolveInside(outputRoot, releaseName);
+  const zipPath = resolveInside(outputRoot, `${releaseName}.zip`);
+  const zipChecksumPath = resolveInside(outputRoot, `${releaseName}.zip.sha256`);
+  const stagingDirectory = resolveInside(outputRoot, `.${releaseName}.staging-${process.pid}`);
+  const temporaryZipPath = resolveInside(outputRoot, `.${releaseName}.zip-${process.pid}.tmp`);
+  const temporaryChecksumPath = resolveInside(outputRoot, `.${releaseName}.zip.sha256-${process.pid}.tmp`);
+  const backupDirectory = resolveInside(outputRoot, `.${releaseName}.backup-${process.pid}`);
+  const backupZipPath = resolveInside(outputRoot, `.${releaseName}.zip.backup-${process.pid}`);
+  const backupChecksumPath = resolveInside(outputRoot, `.${releaseName}.zip.sha256.backup-${process.pid}`);
 
-  await mkdir(distRoot, { recursive: true });
+  await mkdir(outputRoot, { recursive: true });
   await rm(stagingDirectory, { recursive: true, force: true });
   await rm(temporaryZipPath, { force: true });
   await rm(temporaryChecksumPath, { force: true });
@@ -912,9 +923,14 @@ async function packageRelease() {
     const sourceFiles = await collectReleaseInputs();
     await mkdir(stagingDirectory, { recursive: true });
     await copyReleaseInputs(sourceFiles, stagingDirectory);
-    const releaseBuild = await writeReleaseBuild(sourceFiles, stagingDirectory);
-    await writePayloadChecksums(releasePayloadFiles(sourceFiles), stagingDirectory);
-    const generatedFiles = await validateIsolatedRelease(stagingDirectory, sourceFiles, releaseBuild);
+    const startupPackages = await generateStartupPackages(stagingDirectory);
+    for (const [path, content] of startupPackages) {
+      await writeFile(resolveInside(stagingDirectory, path), content);
+    }
+    const stagedFiles = [...new Set([...sourceFiles, ...startupPackages.keys()])];
+    const releaseBuild = await writeReleaseBuild(stagedFiles, stagingDirectory, true);
+    await writePayloadChecksums(releasePayloadFiles(stagedFiles), stagingDirectory);
+    const generatedFiles = await validateIsolatedRelease(stagingDirectory, stagedFiles, releaseBuild, startupPackages);
 
     const archivePaths = generatedFiles.map((relativePath) => `${releaseName}/${relativePath}`);
     const archive = await createZipArchive(stagingDirectory, releaseName, generatedFiles);
@@ -949,7 +965,10 @@ async function packageRelease() {
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";
 if (invokedPath === fileURLToPath(import.meta.url)) {
   try {
-    await packageRelease();
+    const outputArgument = process.argv.indexOf("--out-dir");
+    const outputPath = outputArgument === -1 ? process.env.WEBMARS_OUTPUT_DIR : process.argv[outputArgument + 1];
+    assert(outputArgument === -1 || (outputPath && !outputPath.startsWith("--")), "Missing directory after --out-dir.");
+    await packageRelease(outputPath ? resolve(outputPath) : distRoot);
   } catch (error) {
     console.error(`[package] ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;

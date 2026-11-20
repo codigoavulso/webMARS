@@ -14,22 +14,17 @@ experimental WASM/hybrid backend is no longer part of the application.
     URL so browser caches follow the release version.
 
 - `assets/js/app.bundle.js`
-  - Downloads known resources in parallel before evaluating scripts. A request
-    with no progress for 4000 ms is skipped temporarily; only after the normal
-    pass finishes are skipped or failed requests retried with refreshed cache.
-    Progress includes body chunks, so a long but advancing download is retained.
-    The retry allows 10000 ms of inactivity. Persistent script failures use the
-    existing startup error; an unavailable language manifest falls back to English.
-  - Loads the script graph sequentially because modules share browser globals
-    and must be initialized in a fixed order.
-  - Loads the i18n core and generated MARS reference data first.
-  - Reads `assets/js/i18n/languages.json` and falls back to English if the
-    language manifest cannot be loaded.
-  - Loads the application modules last, ending with
-    `assets/js/app-modules/20-app-runtime.js`.
-  - Loads only the small Mini-C interface at startup. The compiler engine is
-    requested at the first compilation, with one shared request and retry after
-    failure. A compilation failure never replaces the running app with a splash.
+  - Loads the MIPS engine and generated tables first. Once they execute, it
+    loads one package with the editor, interface and active language. A failed
+    localized package falls back to the English package.
+  - Loads each script directly with a versioned URL. The source checkout uses
+    the same dependency order and loads the individual files.
+  - The HTML removes the splash once the runtime and interface are ready.
+    This starts the resources package with tool and example indexes, icons and
+    Mini-C libraries. The Mini-C compiler and tool scripts load on first use.
+  - The build generates Brotli and gzip representations for the startup packages.
+    The local HTTP server negotiates the encoding while keeping the URL,
+    JavaScript or JSON MIME type and build-specific cache policy.
 
 The app should be served over HTTP. Manifests, examples, help documents, tools
 and libraries are loaded as local resources at runtime.

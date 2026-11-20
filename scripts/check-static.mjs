@@ -13,6 +13,7 @@ async function walk(directory) {
     if (
       entry.name === ".git"
       || entry.name === "dist"
+      || (directory === projectRoot && entry.name === "tmp")
       || entry.name === "node_modules"
       || entry.name === "test-results"
     ) continue;
@@ -48,8 +49,14 @@ for (const required of [
 }
 
 const bundleSource = await readFile(join(projectRoot, "assets/js/app.bundle.js"), "utf8");
+const generatedStartupScripts = new Set([
+  "assets/js/app-modules/startup-engine.js",
+  "assets/js/app-modules/startup-ui.js"
+]);
 for (const match of bundleSource.matchAll(/["']\.\/([^"']+\.js)["']/g)) {
-  if (!relativeFiles.has(match[1])) fail(`Bundle references missing script: ${match[1]}`);
+  if (!relativeFiles.has(match[1]) && !generatedStartupScripts.has(match[1])) {
+    fail(`Bundle references missing script: ${match[1]}`);
+  }
 }
 
 for (const file of files) {
