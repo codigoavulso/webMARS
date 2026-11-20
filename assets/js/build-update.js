@@ -4,8 +4,7 @@
   const ARTIFACT_ID = /^[0-9a-f]{64}$/;
   const TRANSITION_ID = /^[0-9a-f]{32}$/;
   const BUILD_NUMBER = /^(?:[0-9]{12}|[0-9]{6}\.[0-9]{2}\.[0-9]{4})$/;
-  const CHECK_INTERVAL_MS = 30_000;
-  const CHECK_SPACING_MS = 1_000;
+  const RETRY_INTERVAL_MS = 60_000;
   const REQUEST_TIMEOUT_MS = 5_000;
   const FAILED_NAVIGATION_COOLDOWN_MS = 24 * 60 * 60 * 1_000;
   const MAX_CONFIRMATION_ATTEMPTS = 5;
@@ -51,7 +50,8 @@
   const pageUrl = new URL(window.location.href);
   const arrival = readMarker();
   const isReload = !!arrival && pageUrl.searchParams.get(RELOAD_PARAM) === arrival.to;
-  window.WebMarsBuildUpdate = Object.freeze({ isReload });
+  // Keep the verified handoff available to deferred consumers after URL cleanup.
+  window.WebMarsBuildUpdate = Object.freeze({ isReload, arrival: isReload ? Object.freeze({ ...arrival }) : null });
   if (isReload) {
     pageUrl.searchParams.delete(RELOAD_PARAM);
     try {
@@ -67,10 +67,10 @@
 
   let runtimeReady = window.__webMarsRuntimeReady === true;
   let pageActive = true;
-  let checking = false;
+  let checked = false;
+  let pendingTarget = null;
   let reloading = false;
   let confirming = false;
-  let lastCheckAt = -Infinity;
   let lastConfirmationAt = -Infinity;
 
   function transitionId() {
@@ -107,7 +107,7 @@
       return;
     }
     if (!marker.arrived) writeMarker({ ...marker, arrived: true });
-    if (!isOnline() || Date.now() - lastConfirmationAt < CHECK_INTERVAL_MS) return;
+    if (!isOnline() || Date.now() - lastConfirmationAt < RETRY_INTERVAL_MS) return;
     const attempts = Number.isInteger(marker.confirmationAttempts) ? marker.confirmationAttempts : 0;
     if (attempts >= MAX_CONFIRMATION_ATTEMPTS) return;
     if (!writeMarker({ ...marker, arrived: true, confirmationAttempts: attempts + 1 })) return;
@@ -143,12 +143,23 @@
   }
 
   async function checkForUpdate() {
-    if (!canCheck() || checking || Date.now() - lastCheckAt < CHECK_SPACING_MS) return;
-    checking = true;
-    lastCheckAt = Date.now();
+    if (!runtimeReady || checked) return;
+    checked = true;
     try {
       const target = await getPublishedId();
-      if (!target || target === currentId || !canCheck()) return;
+      if (!target || target === currentId) return;
+      pendingTarget = target;
+      window.setInterval(checkWhenVisible, RETRY_INTERVAL_MS);
+      tryReload();
+    } catch {
+      // This document makes a single discovery attempt, including on failure.
+    }
+  }
+
+  function tryReload() {
+    const target = pendingTarget;
+    if (!target || !canCheck()) return;
+    try {
       const previous = readMarker();
       if (previous?.from === currentId && previous.to === target
           && Math.abs(Date.now() - previous.createdAt) < FAILED_NAVIGATION_COOLDOWN_MS) return;
@@ -169,15 +180,13 @@
       }
     } catch {
       // A network, manifest, or storage error leaves the current session open.
-    } finally {
-      checking = false;
     }
   }
 
   function checkWhenVisible() {
     if (!canCheck()) return;
     void confirmArrival();
-    void checkForUpdate();
+    tryReload();
   }
 
   window.addEventListener("webmars:ready", () => {
@@ -192,12 +201,11 @@
   window.addEventListener("pagehide", () => { pageActive = false; });
   window.addEventListener("focus", checkWhenVisible);
   window.addEventListener("online", () => {
-    lastCheckAt = -Infinity;
     lastConfirmationAt = -Infinity;
     checkWhenVisible();
   });
   document.addEventListener("visibilitychange", checkWhenVisible);
-  window.setInterval(checkWhenVisible, CHECK_INTERVAL_MS);
+  if (arrival?.to === currentId) window.setInterval(checkWhenVisible, RETRY_INTERVAL_MS);
   if (runtimeReady) {
     void confirmArrival();
     void checkForUpdate();

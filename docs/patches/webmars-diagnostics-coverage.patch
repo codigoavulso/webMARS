@@ -1,0 +1,75 @@
+--- a/ops/raspberry-pi/webmars-metrics.py
++++ b/ops/raspberry-pi/webmars-metrics.py
+@@ -292,6 +292,17 @@
+ def grouped_outcomes(details, event):
+     return [{"key": key, "events": details[(event, key)]["events"],
+              "sessions": len(details[(event, key)]["sessions"])} for key in ANALYZED_DETAILS[event]]
++
++def missing_diagnostic_row(rows, outcome, diagnostic):
++    counts = defaultdict(Counter)
++    for row in rows:
++        if row["event"] == outcome:
++            counts[(row["session"], row["build"])]["outcomes"] += 1
++        elif row["event"] == diagnostic and row["detail"] != "failed":
++            counts[(row["session"], row["build"])]["diagnostics"] += 1
++    missing = {key: max(0, value["outcomes"] - value["diagnostics"]) for key, value in counts.items()}
++    return {"key": "not_recorded", "events": sum(missing.values()),
++            "sessions": len({session for (session, _), count in missing.items() if count})}
+ 
+ 
+ def add_grouped_observation(details, row):
+@@ -576,8 +587,10 @@
+             "stages": analyze_stages(first_results, recovery_times),
+             "segments": analyze_segments(facets, engaged, successful, build_engaged, build_successful),
+             "execution_outcomes": event_outcomes(EXECUTION_OUTCOMES, event_counts, event_sessions),
+-            "execution_faults": grouped_outcomes(details, "run_fault_group"),
+-            "startup": grouped_outcomes(details, "app_startup"),
++            "execution_faults": grouped_outcomes(details, "run_fault_group")
++                + [missing_diagnostic_row(rows, "run_error", "run_fault_group")],
++            "startup": grouped_outcomes(details, "app_startup")
++                + [missing_diagnostic_row(rows, "app_ready", "app_startup")],
+             "build_updates": event_outcomes(BUILD_UPDATE_EVENTS, event_counts, event_sessions),
+             **measurement_analysis(details),
+             "note": "Stages use events received in the selected window, ordered by receipt. "
+@@ -751,8 +764,10 @@
+         "event_counts": dict(event_counts),
+         "workflow": workflow_outcomes(event_counts, event_sessions),
+         "execution_outcomes": event_outcomes(EXECUTION_OUTCOMES, event_counts, event_sessions),
+-        "execution_faults": grouped_outcomes(details, "run_fault_group"),
+-        "startup": grouped_outcomes(details, "app_startup"),
++        "execution_faults": grouped_outcomes(details, "run_fault_group")
++            + [missing_diagnostic_row(rows, "run_error", "run_fault_group")],
++        "startup": grouped_outcomes(details, "app_startup")
++            + [missing_diagnostic_row(rows, "app_ready", "app_startup")],
+         "build_updates": event_outcomes(BUILD_UPDATE_EVENTS, event_counts, event_sessions),
+         **measurement_analysis(details),
+         "activation": {"ready_sessions": len(ready), "ready_sessions_with_successful_run": activated, "percent": round(100 * activated / len(ready), 1) if ready else None},
+--- a/ops/raspberry-pi/test_usage_metrics.py
++++ b/ops/raspberry-pi/test_usage_metrics.py
+@@ -32,6 +32,26 @@
+ 
+ 
+ class MetricsTests(unittest.TestCase):
++    def test_missing_diagnostics_keep_legacy_outcomes_visible(self):
++        now = 1788600000
++        metrics.record(self.database, event(event="run_error", build="202611.13.2212"), now=now - 4)
++        metrics.record(self.database, event(event="app_ready", build="202611.13.2212"), now=now - 4)
++        metrics.record(self.database, event(event="run_error", build="202611.18.0307"), now=now - 3)
++        evidence = dict(v=2, context="public", automation="none", interaction="not_seen", visit="none",
++                        build="202611.18.0307")
++        metrics.record(self.database, event(event="run_fault_group", detail="address", **evidence), now=now - 3)
++        metrics.record(self.database, event(event="app_ready", **evidence), now=now - 2)
++        metrics.record(self.database, event(event="app_startup", detail="under_1s", **evidence), now=now - 2)
++        metrics.record(self.database, event(event="app_startup", detail="failed", **evidence), now=now - 1)
++        metrics.record(self.database, event(event="run_error", session="b" * 32, build="202611.18.0307"), now=now)
++        metrics.record(self.database, event(event="run_error", session="c" * 32, build="202611.18.0307",
++                       v=2, context="internal", automation="none", interaction="not_seen", visit="none"), now=now)
++        result = metrics.public_statistics(self.database, now=now, audience="public")["analysis"]
++        self.assertEqual(result["execution_faults"][-1], {"key": "not_recorded", "sessions": 2, "events": 2})
++        self.assertEqual(result["startup"][-1], {"key": "not_recorded", "sessions": 1, "events": 1})
++        self.assertEqual(metrics.report(self.database, now=now, audience="public")["startup"][-1],
++                         result["startup"][-1])
++
+     def test_build_rows_count_distinct_confirmed_sessions_on_the_destination(self):
+         now = 1788600000
+         source, target = "202611.18.0228", "202611.18.0306"

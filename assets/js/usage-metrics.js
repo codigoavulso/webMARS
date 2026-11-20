@@ -1,13 +1,8 @@
 /* Automatic first-party statistics. Never pass editor/runtime data here. */
 (function installUsageMetrics(scope) {
   "use strict";
+  if (scope.WebMarsUsage?.version === 4) return;
   const config = scope.WebMarsConfig?.metrics;
-  const APP_EVENTS = new Set(["app_startup", "run_stopped", "run_fallthrough", "run_input_cancelled", "run_fault_group",
-    "window_time", "operation_time", "operation_error"]);
-  const EVENTS = new Set(["page_view", "app_ready", "launch_app", "example_open", "assemble_success", "assemble_error", "compile_success", "compile_error", "run_success", "run_error", "active_time", "heartbeat", "tool_open", "feature_use", "interaction", "login_start", "login_success", "login_error", "account_created", "account_linked", "manual_chapter_view", ...APP_EVENTS]);
-  const BUILD_UPDATE_EVENTS = { attempted: "build_update_attempted", completed: "build_update_completed" };
-  const STARTUP_BANDS = [[1000, "under_1s"], [3000, "1_to_3s"], [8000, "3_to_8s"], [Infinity, "8s_or_more"]];
-  const RUN_FAULT_GROUPS = new Set(["address", "syscall", "instruction", "arithmetic", "trap", "interrupt", "other"]);
   // Only shipped product resource identifiers may leave this boundary.
   const TOOLS = new Set(["bht-simulator", "bitmap-display", "bitmap-terminal-tool", "cache-simulator", "digital-lab-sim", "float-representation", "instruction-counter", "instruction-statistics", "intro-to-tools", "keyboard-display-mmio", "mars-bot", "memory-reference-visualization", "mips-xray", "example-register-watch", "pipeline-lab", "scavenger-hunt", "screen-magnifier", "stack-visualizer", "system-clock", "tty-midi-daw", "tty-ansi-terminal"]);
   const WINDOW_CATEGORIES = new Set(["help", "settings", "editor", "execute", "messages", "registers", "project_manager",
@@ -25,41 +20,169 @@
   ]);
   const FEATURES = new Set(["step", "backstep", "run", "compile", "assemble", "reset", "pause", "breakpoint", "input_wait", "project_manager", "project_save", "project_import", "cloud_save", "cloud_load", "help", "teacher_kit"]);
   const SURFACES = new Set(["overview", "learn", "teach", "stack", "pipeline", "minic", "privacy", "app", "manual"]);
+  const ACTIONS = new Set(["assemble_success", "assemble_error",
+    "compile_success", "compile_error", "run_success", "run_error", "run_stopped", "run_fallthrough",
+    "run_input_cancelled", "login_start", "login_success", "login_error", "account_created", "account_linked"]);
+  const AUTH_EVENTS = new Set(["login_start", "login_success", "login_error", "account_created", "account_linked"]);
+  const LANGUAGES = new Set("en pt es zh hi ar fr bn ru id de ja ko tr vi ur it pl fa th".split(" "));
+  const EXAMPLES = new Set(["other", ...Array.from({ length: 15 }, (_, index) => "lesson" + String(index + 1).padStart(2, "0"))]);
+  const MANUAL_PARTS = new Set(Array.from({ length: 8 }, (_, index) => "part_" + (index + 1)));
+  const STARTUP_BANDS = ["under_1s", "1_to_2s", "2_to_3s", "3_to_4s", "4_to_5s", "5_to_6s", "6_to_7s", "7_to_8s", "8s_or_more"];
   const DAY = 86400000;
-  const SESSION_IDLE = 30 * 60000;
-  const INTERACTION_IDLE = 60000;
-  const SAMPLE_INTERVAL = 5000;
+  const HOUR = 3600000;
+  const SAMPLE_MS = 5000;
+  const INPUT_IDLE_MS = 60000;
+  const MAX_COUNT = 2147483647;
+  const MAX_MS = Number.MAX_SAFE_INTEGER;
+  const MAX_DURATION_MS = 35 * DAY;
+  const MAX_BODY_BYTES = 48 * 1024;
+  const MAX_JOURNAL_BYTES = 256 * 1024;
+  const MAX_OUTBOX_SESSIONS = 20;
+  const MAX_OUTBOX_BYTES = 512 * 1024;
+  const MAX_RECOVERY_REPORTS = 8;
   const document = scope.document;
-  let session = null;
-  let lastTick = Date.now();
-  let lastInteraction = null;
-  let wasFocused = isFocused();
-  let lastPresenceSeconds = 0;
-  let endpoint = null;
-  try {
-    const candidate = new URL(config?.endpoint || "", scope.location.href);
-    if (config?.enabled === true && candidate.origin === scope.location.origin && !candidate.search && !candidate.hash && !candidate.username && !candidate.password) endpoint = candidate.href;
-  } catch { /* Misconfigured installations collect nothing. */ }
   const surfaceValue = document.querySelector('meta[name="webmars-surface"]')?.content || "app";
   const surface = SURFACES.has(surfaceValue) ? surfaceValue : "app";
   const manual = surface === "manual";
   const prefix = manual ? "webmars-manual-metrics" : "webmars-metrics";
-  const SESSION_KEY = `${prefix}-session-v1`;
-  const VISIT_KEY = `${prefix}-last-visit-v1`;
-  function read(storage, key) { try { return storage.getItem(key); } catch { return null; } }
-  function write(storage, key, value) { try { storage.setItem(key, value); } catch { /* Memory-only session is sufficient. */ } }
-  function storage(name) { try { return scope[name]; } catch { return null; } }
-  const local = storage("localStorage");
-  const tab = storage("sessionStorage");
+  const SESSION_KEY = prefix + "-session-v4";
+  const JOURNAL_KEY = prefix + "-transmissions-v4";
+  const VISIT_KEY = prefix + "-last-visit-v1";
   const CONTEXT_KEY = "webmars-metrics-context-v1";
+  const OUTBOX_PREFIX = prefix + "-pending-v4:";
+  const sourceKinds = new Set(["direct", "search", "social", "internal", "other"]);
+  const returnKinds = new Set(["new", "same_day", "days_1_6", "days_7_30", "older"]);
+  function storage(name) { try { return scope[name]; } catch { return null; } }
+  const local = storage("localStorage"), tab = storage("sessionStorage");
+  function read(store, key) { try { return store?.getItem(key); } catch { return null; } }
+  function write(store, key, value) { try { store?.setItem(key, value); } catch { /* Memory-only collection is sufficient. */ } }
+  function remove(store, key) { try { store?.removeItem(key); } catch {} }
+  function parse(value) { try { return JSON.parse(value); } catch { return null; } }
+  function integer(value, maximum = MAX_MS) { return Number.isSafeInteger(value) && value >= 0 && value <= maximum; }
+  function clone(value) { return JSON.parse(JSON.stringify(value)); }
+  function emit(name) { try { scope.dispatchEvent?.(new Event(name)); } catch { /* UI diagnostics are optional. */ } }
+  function bytes(value) {
+    try { if (scope.TextEncoder) return new scope.TextEncoder().encode(value).length; } catch {}
+    return value.length * 3;
+  }
+  const memoryOutbox = new Map();
+  function validPendingReport(report) {
+    if (!report || report.v !== 4 || !/^[a-f0-9]{32}$/.test(report.session || "") || !integer(report.seq)
+        || !["start", "hour", "close"].includes(report.phase) || !integer(report.started_ms) || !integer(report.sent_ms)
+        || report.started_ms > report.sent_ms || typeof report.ready !== "boolean" || (!report.ready && report.phase !== "close")) return false;
+    if (Object.keys(report).some(key => !["v", "session", "seq", "phase", "started_ms", "sent_ms", "ready", "meta", "totals"].includes(key))) return false;
+    const meta = report.meta;
+    if (!meta || Object.keys(meta).length !== 9 || !/^(?:[0-9]{12}|[0-9]{6}\.[0-9]{2}\.[0-9]{4}|unknown)$/.test(meta.build || "")
+        || !LANGUAGES.has(meta.language) && meta.language !== "other"
+        || !["touch", "pointer"].includes(meta.device) || !["public", "internal", "test"].includes(meta.context)
+        || !["none", "webdriver"].includes(meta.automation) || !sourceKinds.has(meta.source)
+        || !returnKinds.has(meta.returning) || !["app", "manual"].includes(meta.surface) || typeof meta.trusted_input !== "boolean") return false;
+    const totals = report.totals || {};
+    if (typeof totals !== "object" || Array.isArray(totals)) return false;
+    return JSON.stringify(totals) === JSON.stringify(cleanTotals(totals));
+  }
+  function preferredPending(key, first, second) {
+    const valid = value => value?.endpoint === endpoint && integer(value.saved_at)
+      && validPendingReport(value.report) && key === OUTBOX_PREFIX + value.report.session;
+    if (!valid(first)) return second;
+    if (!valid(second)) return first;
+    if (first.report.seq !== second.report.seq) return first.report.seq > second.report.seq ? first : second;
+    const latest = first.saved_at >= second.saved_at ? first : second;
+    return { ...latest, rejected: first.rejected === true || second.rejected === true };
+  }
+  function storedPending() {
+    const found = new Map(memoryOutbox);
+    try {
+      for (let index = 0; index < local.length; index++) {
+        const key = local.key(index);
+        if (typeof key === "string" && key.startsWith(OUTBOX_PREFIX)) {
+          found.set(key, preferredPending(key, found.get(key), parse(read(local, key))));
+        }
+      }
+    } catch { /* Storage can be unavailable; current-document recovery still works. */ }
+    const now = Date.now(), result = [];
+    for (const [key, value] of found) {
+      const report = value?.report;
+      const valid = value?.endpoint === endpoint && integer(value?.saved_at) && validPendingReport(report)
+        && key === OUTBOX_PREFIX + report.session
+        && value.saved_at >= now - MAX_DURATION_MS && bytes(JSON.stringify(report)) <= MAX_BODY_BYTES;
+      if (valid) result.push({ key, ...value });
+      else { remove(local, key); memoryOutbox.delete(key); }
+    }
+    result.sort((first, second) => second.saved_at - first.saved_at);
+    let total = 0;
+    return result.filter((value, index) => {
+      total += bytes(JSON.stringify(value));
+      if (index < MAX_OUTBOX_SESSIONS && total <= MAX_OUTBOX_BYTES) return true;
+      remove(local, value.key); memoryOutbox.delete(value.key); return false;
+    });
+  }
+  function persistReport(report) {
+    const key = OUTBOX_PREFIX + report.session;
+    const value = { endpoint, saved_at: Math.max(0, Date.now()), report: clone(report), rejected: false };
+    memoryOutbox.set(key, value);
+    write(local, key, JSON.stringify(value));
+    storedPending();
+  }
+  function settleReports(reports, rejected = false) {
+    for (const report of reports) {
+      const key = OUTBOX_PREFIX + report.session;
+      const value = preferredPending(key, memoryOutbox.get(key), parse(read(local, key)));
+      // An old acknowledgement must not discard a more recent cumulative report.
+      if (value?.endpoint !== endpoint || value.report?.seq !== report.seq) continue;
+      if (rejected) {
+        const quarantined = { ...value, rejected: true };
+        memoryOutbox.set(key, quarantined); write(local, key, JSON.stringify(quarantined));
+      } else { remove(local, key); memoryOutbox.delete(key); }
+    }
+  }
+  function recoveryEnvelope(report) {
+    const reports = [report];
+    const pending = storedPending().filter(value => !value.rejected && value.report.session !== report.session)
+      .sort((first, second) => first.saved_at - second.saved_at);
+    for (const value of pending) {
+      if (reports.length >= MAX_RECOVERY_REPORTS) break;
+      const candidate = { v: 5, reports: [...reports, value.report] };
+      if (bytes(JSON.stringify(candidate)) <= MAX_BODY_BYTES) reports.push(value.report);
+    }
+    return reports.length === 1 ? report : { v: 5, reports };
+  }
+  let endpoint = null;
+  try {
+    const candidate = new URL(config?.endpoint || "", scope.location.href);
+    if (config?.enabled === true && candidate.origin === scope.location.origin && !candidate.search && !candidate.hash
+        && !candidate.username && !candidate.password && candidate.href.length <= 2048) endpoint = candidate.href;
+  } catch { /* A bad configuration disables collection. */ }
   let context = ["internal", "test"].includes(config?.context) ? config.context
-    : (read(local, CONTEXT_KEY) === "internal" ? "internal" : "public");
-  // A short-lived navigation token supplied by this installation's Nginx.
-  // Empty on static/custom hosts; never fall back to a persistent visitor ID.
-  const visit = /(?:^|;\s*)webmars_visit=([a-f0-9]{32})(?:;|$)/.exec(document.cookie || "")?.[1] || "none";
-  // Installation configuration controls the destination. UI preferences,
-  // storage availability and browser signals do not gate statistical events.
-  function allowed() { return Boolean(endpoint); }
+    : read(local, CONTEXT_KEY) === "internal" ? "internal" : "public";
+  const enabled = Boolean(endpoint && (surface === "app" || manual));
+  const unsupported = () => false;
+  const emptyAPI = {
+    version: 4, track: unsupported, trackBuildUpdate: async () => true, trackOperationTime: unsupported,
+    trackHeartbeat: unsupported, trackHeartbeatMs: unsupported, exampleOpened: unsupported,
+    getSessionId: () => null, getAssociationId: () => null, rotateAssociation: () => null,
+    getContext: () => context, setContext: unsupported, rotateSession: () => null,
+    getTransmissions: () => ({ entries: [] }), clearTransmissions() {}, getSnapshot: () => null
+  };
+  // The Manual hosted inside the app contributes chapters to the app visit,
+  // without counting its iframe as another visible session or sending requests.
+  if (manual) {
+    let parentUsage;
+    try { if (scope.parent && scope.parent !== scope && scope.parent.location.origin === scope.location.origin) parentUsage = scope.parent.WebMarsUsage; } catch {}
+    if (parentUsage?.version === 4 && typeof parentUsage.track === "function") {
+      scope.WebMarsUsage = Object.freeze({ ...emptyAPI,
+        track: (event, detail) => event === "manual_chapter_view" && MANUAL_PARTS.has(detail)
+          ? parentUsage.track(event, detail) : false,
+        getSessionId: () => parentUsage.getSessionId(),
+        getAssociationId: () => parentUsage.getAssociationId?.(),
+        getContext: () => parentUsage.getContext(),
+        getTransmissions: () => parentUsage.getTransmissions()
+      });
+      return;
+    }
+  }
+  if (!enabled) { scope.WebMarsUsage = Object.freeze(emptyAPI); return; }
+
   function sourceCategory() {
     try {
       const host = new URL(document.referrer).hostname.toLowerCase();
@@ -69,340 +192,504 @@
       return "other";
     } catch { return "direct"; }
   }
-  function getSession(continuedSession = null) {
-    const now = Date.now();
-    if (!session) {
-      try { session = JSON.parse(read(tab, SESSION_KEY)); } catch { session = null; }
+  function cleanMap(value, allowed, maximum = MAX_COUNT) {
+    const result = {};
+    if (value && typeof value === "object") {
+      for (const key of allowed) if (integer(value[key], maximum) && value[key] > 0) result[key] = value[key];
     }
-    if (!session || !/^[a-f0-9]{32}$/.test(session.id) || !Number.isFinite(session.touched)
-      || !["new", "same_day", "days_1_6", "days_7_30", "older"].includes(session.returning)
-      || !["direct", "search", "social", "internal", "other"].includes(session.source)
-      || now - session.touched >= SESSION_IDLE || now < session.touched) {
-      const bytes = new Uint8Array(16);
-      if (!scope.crypto?.getRandomValues) return null;
-      scope.crypto.getRandomValues(bytes);
-      const previous = continuedSession ? now : Number(read(local, VISIT_KEY));
-      const days = previous > 0 && previous <= now ? Math.floor((now - previous) / DAY) : null;
-      session = {
-        id: Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""),
-        touched: now, seconds: 0,
-        returning: days === null ? "new" : days === 0 ? "same_day" : days < 7 ? "days_1_6" : days < 31 ? "days_7_30" : "older",
-        source: continuedSession?.source || sourceCategory()
-      };
-      if (!continuedSession) write(local, VISIT_KEY, String(now));
-      lastInteraction = null;
-      scope.queueMicrotask?.(() => scope.dispatchEvent(new CustomEvent("webmars:metrics-session")));
-    }
-    session.touched = now;
-    session.seconds = Math.max(0, Math.min(86400, Number(session.seconds) || 0));
-    session.presenceSeconds = Math.max(0, Math.min(86400, Number(session.presenceSeconds) || 0));
-    session.sentInteractionSeconds = Math.max(0, Math.min(Math.floor(session.seconds), Math.floor(Number(session.sentInteractionSeconds) || 0)));
-    write(tab, SESSION_KEY, JSON.stringify(session));
-    return session;
+    return result;
   }
-  function send(event, detail = "none", secondsOverride = null, milliseconds = null, buildUpdate = null) {
-    if (!allowed() || (!buildUpdate && !EVENTS.has(event))
-        || ((buildUpdate || APP_EVENTS.has(event)) && surface !== "app")) return false;
-    if (manual && event !== "page_view" && event !== "manual_chapter_view") return false;
-    let safeDetail = "none";
-    const resource = event === "tool_open" || event === "feature_use";
-    if (resource) {
-      if (!(event === "tool_open" ? TOOLS : FEATURES).has(detail)) return false;
-      safeDetail = detail;
-    } else if (["login_start", "login_success", "login_error", "account_created", "account_linked"].includes(event)) {
-      if (!["password", "google", "facebook"].includes(detail)) return false;
-      safeDetail = detail;
-    } else if (event === "manual_chapter_view") {
-      if (!manual || !/^part_[1-8]$/.test(detail)) return false;
-      safeDetail = detail;
-    } else if (event === "example_open") {
-      safeDetail = /^lesson(?:0[1-9]|1[0-5])$/.test(detail) ? detail : "other";
-    } else if (event === "run_fault_group") {
-      if (!RUN_FAULT_GROUPS.has(detail)) return false;
-      safeDetail = detail;
-    } else if (event === "app_startup") {
-      if (detail !== "failed" && !STARTUP_BANDS.some(([, band]) => band === detail)) return false;
-      safeDetail = detail;
-    } else if (event === "window_time") {
-      if (!WINDOW_CATEGORIES.has(detail) || !Number.isInteger(secondsOverride) || secondsOverride < 1 || secondsOverride > 300) return false;
-      safeDetail = detail;
-    } else if (event === "operation_time") {
-      if (!OPERATION_TIMES.has(detail) || !Number.isInteger(milliseconds) || milliseconds < 0 || milliseconds > 120000) return false;
-      safeDetail = detail;
-    } else if (event === "operation_error") {
-      if (!OPERATION_ERRORS.has(detail)) return false;
-      safeDetail = detail;
+  function cleanMeasure(value, failed = false) {
+    const result = {};
+    for (const key of ["count", ...(failed ? ["failed"] : []), "total_ms", "max_ms"]) {
+      if (integer(value?.[key], key === "count" || key === "failed" ? MAX_COUNT : MAX_DURATION_MS) && value[key] > 0) result[key] = value[key];
     }
-    let current;
-    try { current = getSession(); } catch { return false; }
-    if (!current) return false;
-    if (resource) {
-      // Rank resource adoption once per visit, including after reload.
-      const key = `${event}:${detail}`;
-      const resources = Array.isArray(current.resources) ? current.resources : [];
-      if (resources.includes(key)) return false;
-      current.resources = [key, ...resources].slice(0, 40);
-      write(tab, SESSION_KEY, JSON.stringify(current));
+    if (result.failed > (result.count || 0)) result.failed = result.count || 0;
+    if (failed) {
+      const bands = cleanMap(value?.bands, STARTUP_BANDS);
+      if (Object.keys(bands).length) result.bands = bands;
     }
-    const language = String(scope.WebMarsI18n?.getLanguage?.() || document.documentElement.lang || "en").split("-")[0];
-    const payload = {
-      v: 2, session: current.id, event, surface, detail: safeDetail,
-      build: /^(?:[0-9]{12}|[0-9]{6}\.[0-9]{2}\.[0-9]{4})$/.test(scope.WebMarsAppVersion?.build || "") ? scope.WebMarsAppVersion.build : "unknown",
-      context, automation: scope.navigator?.webdriver === true ? "webdriver" : "none",
-      interaction: current.interacted === true ? "trusted" : "not_seen", visit,
-      seconds: Number.isInteger(secondsOverride) ? secondsOverride : Math.floor(current.seconds), returning: current.returning, source: current.source,
-      device: scope.matchMedia?.("(pointer: coarse)").matches ? "touch" : "pointer",
-      language: /^(en|pt|es|zh|hi|ar|fr|bn|ru|id|de|ja|ko|tr|vi|ur|it|pl|fa|th)$/.test(language) ? language : "other"
+    return result;
+  }
+  function cleanTotals(value = {}) {
+    const totals = {};
+    for (const key of ["visible_ms", "active_ms", "reloads"]) {
+      if (integer(value[key], key === "reloads" ? MAX_COUNT : MAX_DURATION_MS) && value[key] > 0) totals[key] = value[key];
+    }
+    for (const [key, allowed, maximum] of [
+      ["actions", ACTIONS, MAX_COUNT], ["tools", TOOLS, MAX_COUNT], ["features", FEATURES, MAX_COUNT],
+      ["examples", EXAMPLES, MAX_COUNT], ["windows_ms", WINDOW_CATEGORIES, MAX_DURATION_MS],
+      ["errors", OPERATION_ERRORS, MAX_COUNT], ["manual", MANUAL_PARTS, MAX_COUNT]
+    ]) {
+      const map = cleanMap(value[key], allowed, maximum);
+      if (Object.keys(map).length) totals[key] = map;
+    }
+    const startup = cleanMeasure(value.startup, true);
+    if (Object.keys(startup).length) totals.startup = startup;
+    const operations = {};
+    for (const key of OPERATION_TIMES) {
+      const measure = cleanMeasure(value.operations?.[key]);
+      if (Object.keys(measure).length) operations[key] = measure;
+    }
+    if (Object.keys(operations).length) totals.operations = operations;
+    const updates = cleanMap(value.updates, ["attempted", "completed"]);
+    if (Object.keys(updates).length) totals.updates = updates;
+    return totals;
+  }
+  function randomId() {
+    const random = new Uint8Array(16);
+    try { scope.crypto.getRandomValues(random); } catch { return null; }
+    return Array.from(random, value => value.toString(16).padStart(2, "0")).join("");
+  }
+  function freshSession(now) {
+    const id = randomId();
+    if (!id) return null;
+    const last = Number(read(local, VISIT_KEY));
+    const days = last > 0 && last <= now ? Math.floor((now - last) / DAY) : null;
+    write(local, VISIT_KEY, String(now));
+    return {
+      id, association: randomId() || id,
+      started_ms: now, seq: 0, start_sent: false, ready: false, next_hour_ms: now + HOUR, hour_remaining_ms: HOUR,
+      source: sourceCategory(), returning: days === null ? "new" : days === 0 ? "same_day"
+        : days < 7 ? "days_1_6" : days < 31 ? "days_7_30" : "older",
+      trusted_input: false, totals: {}, seen_updates: []
     };
-    if (event === "operation_time") payload.milliseconds = milliseconds;
-    if (buildUpdate) {
-      payload.update_id = buildUpdate.id;
-      payload.from_build_id = buildUpdate.from;
-      payload.to_build_id = buildUpdate.to;
-    }
+  }
+  function restoredSession(now) {
+    const value = parse(read(tab, SESSION_KEY));
+    if (!value || !/^[a-f0-9]{32}$/.test(value.id) || !integer(value.started_ms)
+        || !integer(value.seq) || value.seq === MAX_MS || !sourceKinds.has(value.source) || !returnKinds.has(value.returning)) return null;
+    return {
+      id: value.id, association: /^[a-f0-9]{32}$/.test(value.association || "") ? value.association : value.id,
+      started_ms: value.started_ms, seq: value.seq,
+      start_sent: value.start_sent === true, ready: value.ready === true,
+      next_hour_ms: integer(value.next_hour_ms) ? value.next_hour_ms : now + HOUR,
+      hour_remaining_ms: integer(value.hour_remaining_ms, HOUR) ? value.hour_remaining_ms
+        : Math.min(HOUR, Math.max(0, (value.next_hour_ms || now + HOUR) - now)),
+      source: value.source, returning: value.returning, trusted_input: value.trusted_input === true,
+      totals: cleanTotals(value.totals),
+      seen_updates: Array.isArray(value.seen_updates) ? value.seen_updates.filter(key =>
+        /^(attempted|completed):[a-f0-9]{32}$/.test(key)).slice(-256) : []
+    };
+  }
+  let navigationType;
+  try { navigationType = scope.performance?.getEntriesByType?.("navigation")?.[0]?.type; } catch {}
+  function isBuildReload() {
     try {
-      const delivery = Promise.resolve(scope.fetch(endpoint, {
-        // CORS mode preserves Origin with no-referrer. The URL is already
-        // restricted to this origin and redirects cannot forward the payload.
-        method: "POST", credentials: "omit", mode: "cors", redirect: "error", cache: "no-store",
-        referrerPolicy: "no-referrer", keepalive: true,
-        signal: event === BUILD_UPDATE_EVENTS.completed ? scope.AbortSignal?.timeout?.(10000) : undefined,
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
-      }));
-      if (buildUpdate) return delivery.then(response => response?.status === 204, () => false);
-      delivery.catch(() => {});
-    } catch { /* Metrics must never interrupt learning. */ }
-    return !buildUpdate;
+      const directTarget = new URL(scope.location.href).searchParams.get("__webmars_update");
+      const marker = parse(read(tab, "webmars:build-update"));
+      // The synchronous updater cleans its URL before this deferred script runs.
+      const handoff = scope.WebMarsBuildUpdate?.arrival;
+      const target = directTarget || (scope.WebMarsBuildUpdate?.isReload === true && handoff?.to === marker?.to
+        && handoff?.from === marker?.from && handoff?.id === marker?.id && handoff?.createdAt === marker?.createdAt ? handoff.to : null);
+      const artifact = document.querySelector('meta[name="webmars-build-id"]')?.content || scope.WebMarsAppVersion?.id;
+      return /^[a-f0-9]{64}$/.test(target || "") && marker?.to === target && artifact === target
+        && /^[a-f0-9]{64}$/.test(marker.from || "") && marker.from !== marker.to
+        && (marker.id === null || /^[a-f0-9]{32}$/.test(marker.id || ""))
+        && Number.isFinite(marker.createdAt) && marker.createdAt <= Date.now() && Date.now() - marker.createdAt < DAY;
+    } catch { return false; }
   }
-  function track(event, detail = "none") { return send(event, detail); }
-  async function trackBuildUpdate(phase, transition) {
-    if (!allowed()) return true;
-    if (!Object.hasOwn(BUILD_UPDATE_EVENTS, phase)) return false;
-    const { id, from, to } = transition || {};
-    const buildId = /^[a-f0-9]{64}$/;
-    if (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id)
-        || typeof from !== "string" || !buildId.test(from) || typeof to !== "string" || !buildId.test(to)
-        || from === to || (phase === "attempted" ? from : to) !== scope.WebMarsAppVersion?.id) return false;
-    return send(BUILD_UPDATE_EVENTS[phase], "none", 0, null, { id, from, to });
+  let session = navigationType === "reload" || isBuildReload() ? restoredSession(Date.now()) : null;
+  const resumed = Boolean(session);
+  session ||= freshSession(Date.now());
+  if (!session) { scope.WebMarsUsage = Object.freeze(emptyAPI); return; }
+  let entries = [], journalSequence = 0;
+  function save() { write(tab, SESSION_KEY, JSON.stringify(session)); }
+  function trimJournal() {
+    while (entries.length > 100 || (entries.length && bytes(JSON.stringify(entries)) > MAX_JOURNAL_BYTES)) entries.shift();
   }
-  function trackOperationTime(detail, milliseconds) { return send("operation_time", detail, null, milliseconds); }
-  function trackHeartbeat(seconds) {
-    if (!allowed() || !Number.isInteger(seconds) || seconds <= lastPresenceSeconds) return false;
-    const current = getSession();
-    if (!current) return false;
-    const increment = seconds - lastPresenceSeconds;
-    lastPresenceSeconds = seconds;
-    current.presenceSeconds = Math.min(86400, current.presenceSeconds + increment);
-    write(tab, SESSION_KEY, JSON.stringify(current));
-    return send("heartbeat", "none", current.presenceSeconds);
+  function saveJournal() {
+    trimJournal();
+    write(tab, JOURNAL_KEY, JSON.stringify({ session: session.id, entries }));
   }
-  function getSessionId() {
-    try { return allowed() ? getSession()?.id || null : null; } catch { return null; }
-  }
-  function exampleOpened(id) {
-    const lesson = /^lesson(0[1-9]|1[0-5])(?:-|$)/.exec(String(id));
-    track("example_open", lesson ? `lesson${lesson[1]}` : "other");
-  }
-  function flushInteraction() {
-    if (!session || Date.now() - session.touched >= SESSION_IDLE) return;
-    const current = session;
-    const seconds = Math.floor(current.seconds);
-    if (seconds > current.sentInteractionSeconds && track("active_time")) {
-      current.sentInteractionSeconds = seconds;
-      write(tab, SESSION_KEY, JSON.stringify(current));
+  function journalChanged() { saveJournal(); emit("webmars:transmissions"); }
+  const previousJournal = resumed ? parse(read(tab, JOURNAL_KEY)) : null;
+  if (previousJournal?.session === session.id && Array.isArray(previousJournal.entries)) {
+    entries = previousJournal.entries.filter(entry => entry && integer(entry.id) && entry.destination === endpoint
+      && ((entry.payload?.v === 4 && entry.payload.session === session.id)
+        || (entry.payload?.v === 5 && Array.isArray(entry.payload.reports)
+          && entry.payload.reports.some(report => report?.session === session.id)))).slice(-100);
+    for (const entry of entries) {
+      // The previous document can disappear before observing the response.
+      // Keep any known HTTP result; an unobserved result is not a failure or
+      // evidence that fetch was accepted into a browser delivery queue.
+      entry.pending = false;
+      if (entry.transport === "fetch") entry.queued = false;
     }
+    journalSequence = entries.reduce((maximum, entry) => Math.max(maximum, entry.id), 0);
   }
-  function isFocused() {
-    return document.visibilityState === "visible" && document.hasFocus?.() === true;
+  function add(target, key, amount = 1, maximum = MAX_COUNT) {
+    target[key] = Math.min(maximum, (target[key] || 0) + amount);
   }
-  function sampleInteraction(now, atBoundary = false) {
-    const from = Math.max(lastTick, now - SAMPLE_INTERVAL);
-    lastTick = now;
-    const focused = isFocused();
-    const count = wasFocused && (atBoundary || focused);
-    wasFocused = focused;
-    if (!allowed() || !count || lastInteraction === null) return;
-    const elapsed = Math.min(now, lastInteraction + INTERACTION_IDLE) - Math.max(from, lastInteraction);
-    if (elapsed <= 0) return;
-    let current;
-    try { current = getSession(); } catch { return; }
-    if (!current || lastInteraction === null) return;
-    current.seconds = Math.min(86400, current.seconds + elapsed / 1000);
-    write(tab, SESSION_KEY, JSON.stringify(current));
-    if (current.seconds - current.sentInteractionSeconds >= 30) flushInteraction();
+  function countMap(name, key, amount = 1, maximum = MAX_COUNT) {
+    const map = session.totals[name] ||= {};
+    add(map, key, amount, maximum);
   }
-  function changeSession(nextContext) {
-    sampleInteraction(Date.now());
-    flushInteraction();
-    scope.dispatchEvent?.(new Event("webmars:metrics-session-ending"));
-    const previous = session;
-    context = nextContext;
-    session = null;
-    try { tab?.removeItem(SESSION_KEY); } catch {}
-    lastInteraction = null;
-    // A context or account change splits the current visit, not the page.
-    if (allowed()) {
-      try { getSession(previous); } catch { /* The next event can retry. */ }
-    }
-  }
-  function rotateSession() { changeSession(context); }
-  function setContext(value) {
-    if (!["public", "internal"].includes(value) || config?.context === "test") return false;
-    if (context === value) return true;
-    changeSession(value);
-    write(local, CONTEXT_KEY, value);
-    try { document.cookie = `webmars_metrics_context=${value}; Path=/; SameSite=Lax; Max-Age=31536000${scope.location.protocol === "https:" ? "; Secure" : ""}`; } catch {}
-    return true;
-  }
-  scope.WebMarsUsage = Object.freeze({ track, trackBuildUpdate, trackOperationTime, trackHeartbeat, getSessionId, exampleOpened, getContext: () => context, setContext, rotateSession });
-  scope.addEventListener("storage", (event) => {
-    if (event.key === CONTEXT_KEY && ["public", "internal"].includes(event.newValue)) setContext(event.newValue);
-  });
-  function onInput(event) {
-    if (event.isTrusted !== true) return;
-    const now = Date.now();
-    sampleInteraction(now);
-    let current;
-    try { current = getSession(); } catch { return; }
-    if (!current) return;
-    lastInteraction = now;
-    if (current.interacted === true) return;
-    current.interacted = true;
-    track("interaction");
-  }
-  function onFocusChange() {
-    sampleInteraction(Date.now(), true);
-    if (!wasFocused) flushInteraction();
-  }
-  function visibleWindowCategories(desktop) {
+  if (resumed) add(session.totals, "reloads");
+  save();
+  saveJournal();
+
+  let documentClosed = false;
+  let runtimeReady = scope.__webMarsRuntimeReady === true;
+  let scriptsReady = scope.__marsWebAppBootstrapped === true;
+  let startupMeasured = false;
+  let startupFailed = scope.__webMarsStartupFailed === true;
+  let documentReady = false;
+  let lastInput = null;
+  const monotonic = () => scope.performance?.now?.() ?? Date.now();
+  let hourlyDeadline = monotonic() + session.hour_remaining_ms;
+  const visible = () => document.visibilityState === "visible";
+  const focused = () => document.hasFocus?.() === true;
+  let previousMono = monotonic();
+  let previousVisible = visible();
+  let previousFocused = focused();
+  let previousWindows = new Set();
+
+  function visibleWindows() {
+    const result = new Set();
+    if (surface !== "app" || !documentReady || !visible() || typeof document.elementFromPoint !== "function") return result;
+    const desktop = document.getElementById?.("mars-desktop");
+    if (!desktop) return result;
     const viewport = scope.visualViewport;
-    const left = viewport?.offsetLeft ?? 0;
-    const top = viewport?.offsetTop ?? 0;
+    const left = viewport?.offsetLeft ?? 0, top = viewport?.offsetTop ?? 0;
     const right = left + (viewport?.width ?? document.documentElement.clientWidth);
     const bottom = top + (viewport?.height ?? document.documentElement.clientHeight);
-    const visible = new Set();
     for (const win of desktop.querySelectorAll(".desktop-window")) {
       if (win.matches(".window-hidden, .window-minimized, [hidden]")) continue;
-      let target = win;
-      let category = NATIVE_WINDOWS[win.id];
+      let target = win, category = NATIVE_WINDOWS[win.id];
       if (win.id === "window-main") {
         target = win.querySelector(".main-tab-panel.active");
         category = MAIN_PANELS[target?.id];
-      } else if (/^window-help(?:-(?:about|doc|manual|welcome-\d+))?$/.test(win.id)) {
-        category = "help";
-      } else if (/^window-(?:interface|runtime-memory|mini-c|cloud-server)-preferences(?:-\d+)?$/.test(win.id)) {
-        category = "settings";
-      } else if (win.id === `window-tool-${win.dataset.toolId}` && TOOLS.has(win.dataset.toolId)) {
-        category = `tool_${win.dataset.toolId}`;
-      }
-      if (!WINDOW_CATEGORIES.has(category) || visible.has(category)) continue;
-      if (target.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) continue;
+      } else if (/^window-help(?:-(?:about|doc|manual|welcome-\d+))?$/.test(win.id)) category = "help";
+      else if (/^window-(?:interface|runtime-memory|mini-c|cloud-server)-preferences(?:-\d+)?$/.test(win.id)) category = "settings";
+      else if (win.id === "window-tool-" + win.dataset.toolId && TOOLS.has(win.dataset.toolId)) category = "tool_" + win.dataset.toolId;
+      if (!WINDOW_CATEGORIES.has(category) || result.has(category)
+          || target.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) continue;
       const rect = target.getBoundingClientRect();
-      const x = Math.max(left, rect.left);
-      const y = Math.max(top, rect.top);
-      const width = Math.min(right, rect.right) - x;
-      const height = Math.min(bottom, rect.bottom) - y;
-      if (width <= 0 || height <= 0) continue;
-      // A sample grid leaves room for overlapping windows without counting a
-      // completely covered window or probing the identity of its contents.
-      if (WINDOW_PROBE_POINTS.some(row => WINDOW_PROBE_POINTS.some(column =>
-        target.contains(document.elementFromPoint(x + width * column, y + height * row))))) {
-        visible.add(category);
-      }
+      const x = Math.max(left, rect.left), y = Math.max(top, rect.top);
+      const width = Math.min(right, rect.right) - x, height = Math.min(bottom, rect.bottom) - y;
+      if (width > 0 && height > 0 && WINDOW_PROBE_POINTS.some(row => WINDOW_PROBE_POINTS.some(column =>
+        target.contains(document.elementFromPoint(x + width * column, y + height * row))))) result.add(category);
     }
-    return visible;
+    return result;
   }
-
-  let windowTimeStarted = false;
-  function startWindowTime() {
-    if (windowTimeStarted || !allowed() || surface !== "app" || typeof document.elementFromPoint !== "function") return;
-    const desktop = document.getElementById("mars-desktop");
-    if (!desktop) return;
-    windowTimeStarted = true;
-    const now = () => scope.performance?.now?.() ?? Date.now();
-    let previousSample = now();
-    let lastFlush = previousSample;
-    let visible = new Set();
-    let pageActive = true;
-    const pending = new Map();
-    function flush() {
-      for (const [category, time] of pending) {
-        const seconds = Math.min(300, Math.floor(time / 1000));
-        if (seconds && send("window_time", category, seconds)) pending.set(category, time - seconds * 1000);
+  function sample() {
+    const at = monotonic();
+    const elapsed = Math.max(0, Math.min(SAMPLE_MS, at - previousMono));
+    previousMono = at;
+    if (!documentClosed && previousVisible && elapsed > 0) {
+      const milliseconds = Math.round(elapsed);
+      add(session.totals, "visible_ms", milliseconds, MAX_DURATION_MS);
+      if (previousFocused && lastInput !== null) {
+        const active = Math.max(0, Math.min(at, lastInput + INPUT_IDLE_MS) - Math.max(at - elapsed, lastInput));
+        if (active > 0) add(session.totals, "active_ms", Math.round(active), MAX_DURATION_MS);
       }
+      for (const category of previousWindows) countMap("windows_ms", category, milliseconds, MAX_DURATION_MS);
     }
-    function sample(forceFlush = false) {
-      const at = now();
-      const elapsed = Math.max(0, Math.min(SAMPLE_INTERVAL, at - previousSample));
-      previousSample = at;
-      for (const category of visible) pending.set(category, (pending.get(category) || 0) + elapsed);
-      visible = pageActive && document.visibilityState === "visible" ? visibleWindowCategories(desktop) : new Set();
-      if (forceFlush || at - lastFlush >= 60000) {
-        lastFlush = at;
-        flush();
+    previousVisible = visible();
+    previousFocused = focused();
+    previousWindows = documentClosed ? new Set() : visibleWindows();
+    session.hour_remaining_ms = Math.min(HOUR, Math.max(0, Math.round(hourlyDeadline - at)));
+    save();
+  }
+  function metadata() {
+    const language = String(scope.WebMarsI18n?.getLanguage?.() || document.documentElement.lang || "en").split("-")[0];
+    const build = scope.WebMarsAppVersion?.build;
+    return {
+      build: /^(?:[0-9]{12}|[0-9]{6}\.[0-9]{2}\.[0-9]{4})$/.test(build || "") ? build : "unknown",
+      language: LANGUAGES.has(language) ? language : "other",
+      device: scope.matchMedia?.("(pointer: coarse)")?.matches ? "touch" : "pointer",
+      context, automation: scope.navigator?.webdriver === true ? "webdriver" : "none",
+      source: session.source, returning: session.returning, surface,
+      trusted_input: session.trusted_input === true
+    };
+  }
+  function recordAttempt(payload, body, transport, beaconOnly = false, report = payload) {
+    const sessionId = session.id, started = monotonic();
+    const entry = { id: ++journalSequence, at: Date.now(), destination: endpoint, method: "POST",
+      payload, phase: report.phase, recovered_reports: payload.v === 5 ? payload.reports.length - 1 : 0,
+      duration_ms: null, status: null, response: null, error: null,
+      pending: !beaconOnly, queued: false, transport };
+    entries.push(entry);
+    journalChanged();
+    const finish = () => {
+      entry.duration_ms = Math.max(0, Math.round(monotonic() - started));
+      entry.pending = false;
+      if (session.id === sessionId) journalChanged();
+    };
+    if (beaconOnly) {
+      try {
+        entry.queued = scope.navigator?.sendBeacon?.(endpoint, new Blob([body], { type: "application/json" })) === true;
+        if (!entry.queued) entry.error = "Delivery unavailable";
+      } catch { entry.error = "Delivery unavailable"; }
+      finish();
+      return;
+    }
+    let request;
+    try {
+      request = scope.fetch(endpoint, { method: "POST", credentials: "omit", mode: "cors", redirect: "error",
+        referrerPolicy: "no-referrer", cache: "no-store", keepalive: true,
+        headers: { "Content-Type": "application/json" }, body });
+    } catch { request = Promise.reject(new Error("Network error")); }
+    Promise.resolve(request).then(response => {
+      entry.status = Number.isInteger(response?.status) ? response.status : null;
+      const reports = payload.v === 5 ? payload.reports : [payload];
+      if (response?.status === 204) settleReports(reports);
+      if (response?.status !== 204 && typeof response?.clone === "function") {
+        return response.clone().text().then(text => {
+          entry.response = String(text).slice(0, 2048);
+          if (response.status !== 200 || payload.v !== 5) return;
+          const result = parse(text);
+          if (!Array.isArray(result?.accepted) || !Array.isArray(result?.rejected)) {
+            entry.error = "Invalid delivery acknowledgement"; return;
+          }
+          const matching = values => reports.filter(report => values.some(value => value?.session === report.session && value.seq === report.seq));
+          settleReports(matching(result.accepted));
+          const rejected = matching(result.rejected.filter(value => value?.status === 400));
+          settleReports(rejected, true);
+          entry.rejected_reports = rejected.length;
+          if (rejected.length) entry.error = "Reports rejected";
+        });
       }
-    }
-    if (typeof scope.MutationObserver === "function") {
-      const observer = new scope.MutationObserver(records => {
-        if (records.some(record => record.type === "childList")) observeWindows();
-        if (pageActive && document.visibilityState === "visible") sample();
-      });
-      function observeWindows() {
-        observer.disconnect();
-        observer.observe(desktop, { childList: true });
-        for (const node of desktop.querySelectorAll(".desktop-window, #window-main .main-tab-panel")) {
-          observer.observe(node, { attributes: true, attributeFilter: ["class", "hidden"] });
-        }
+    }).catch(() => {
+      entry.error ||= "Network error";
+      if (report.phase === "close" && session.id === sessionId && typeof scope.navigator?.sendBeacon === "function") {
+        recordAttempt(payload, body, "beacon", true, report);
       }
-      observeWindows();
-    }
-    document.addEventListener("visibilitychange", () => sample(document.visibilityState !== "visible"));
-    scope.addEventListener("pagehide", () => { pageActive = false; sample(true); });
-    scope.addEventListener("pageshow", () => { pageActive = true; sample(); });
-    scope.addEventListener("webmars:metrics-session-ending", () => { sample(true); pending.clear(); });
-    scope.setInterval(() => sample(), SAMPLE_INTERVAL);
+    }).finally(finish);
+  }
+  function sendBatch(phase) {
+    if (phase === "start" && (session.start_sent || !documentReady)) return false;
+    if (session.seq >= MAX_MS) return false;
     sample();
+    const now = Math.max(session.started_ms, Date.now());
+    session.seq += 1;
+    if (phase === "start") session.start_sent = true;
+    if (phase === "start" || phase === "hour") {
+      session.next_hour_ms = now + HOUR;
+      session.hour_remaining_ms = HOUR;
+      hourlyDeadline = monotonic() + HOUR;
+    }
+    // Persist before attempting delivery: a reload must never reuse a sequence.
+    save();
+    const payload = {
+      v: 4, session: session.id, seq: session.seq, phase,
+      started_ms: session.started_ms, sent_ms: now, ready: session.ready === true,
+      meta: metadata(), totals: cleanTotals(session.totals)
+    };
+    persistReport(payload);
+    const wire = recoveryEnvelope(payload);
+    const body = JSON.stringify(wire);
+    if (bytes(body) > MAX_BODY_BYTES) return false;
+    if (typeof scope.fetch === "function") recordAttempt(wire, body, "fetch", false, payload);
+    else if (phase === "close") recordAttempt(wire, body, "beacon", true, payload);
+    return true;
   }
-
-  function init() {
-    if (!endpoint) return;
-    track("page_view");
-    if (manual) return;
-    scope.addEventListener("pointerdown", onInput, { capture: true, passive: true });
-    scope.addEventListener("keydown", onInput, { capture: true, passive: true });
-    scope.addEventListener("focus", onFocusChange);
-    scope.addEventListener("blur", onFocusChange);
-    document.addEventListener("click", (event) => {
-      if (event.target.closest?.("a[data-launch-app]")) track("launch_app");
-    });
-    document.addEventListener("visibilitychange", onFocusChange);
-    scope.addEventListener("pagehide", () => {
-      sampleInteraction(Date.now(), true);
-      flushInteraction();
-      lastInteraction = null;
-    });
-    scope.setInterval(() => sampleInteraction(Date.now()), SAMPLE_INTERVAL);
+  function recordStartup(ok) {
+    if (startupMeasured || surface !== "app") return;
+    startupMeasured = true;
+    const failureAt = scope.__webMarsStartupFailureAtMs;
+    const measured = !ok && Number.isFinite(failureAt) ? failureAt : monotonic();
+    const milliseconds = Math.max(0, Math.min(MAX_DURATION_MS, Math.round(measured)));
+    const stats = session.totals.startup ||= {};
+    add(stats, "count");
+    if (!ok) add(stats, "failed");
+    else add(stats.bands ||= {}, STARTUP_BANDS[Math.min(8, Math.floor(milliseconds / 1000))]);
+    add(stats, "total_ms", milliseconds, MAX_DURATION_MS);
+    stats.max_ms = Math.max(stats.max_ms || 0, milliseconds);
+    save();
   }
-  let startupMeasured = false;
-  scope.addEventListener("webmars:scripts-loaded", (event) => {
-    const ok = event.detail?.ok;
-    if (!startupMeasured && surface === "app" && typeof ok === "boolean") {
-      startupMeasured = true;
-      if (ok) {
-        const elapsed = scope.performance?.now?.();
-        if (Number.isFinite(elapsed) && elapsed >= 0) {
-          const [, band] = STARTUP_BANDS.find(([limit]) => elapsed < limit);
-          track("app_startup", band);
-        }
-      } else {
-        track("app_startup", "failed");
+  let observing = false;
+  function observeWindows() {
+    if (observing || surface !== "app" || typeof scope.MutationObserver !== "function") return;
+    const desktop = document.getElementById?.("mars-desktop");
+    if (!desktop) return;
+    observing = true;
+    const observer = new scope.MutationObserver(records => {
+      if (records.some(record => record.type === "childList")) observe();
+      sample();
+    });
+    function observe() {
+      observer.disconnect();
+      observer.observe(desktop, { childList: true });
+      for (const node of desktop.querySelectorAll(".desktop-window, #window-main .main-tab-panel")) {
+        observer.observe(node, { attributes: true, attributeFilter: ["class", "hidden"] });
       }
     }
-    if (ok === true) {
-      track("app_ready");
-      startWindowTime();
+    observe();
+  }
+  function markReady() {
+    if (documentReady || (surface === "app" && (startupFailed || !runtimeReady || !scriptsReady))) return;
+    if (surface === "app") recordStartup(true);
+    documentReady = true;
+    session.ready = true;
+    previousWindows = visibleWindows();
+    observeWindows();
+    save();
+    sendBatch("start");
+  }
+  function track(event, detail = "none") {
+    if (documentClosed) return false;
+    if (manual && event !== "manual_chapter_view" && event !== "page_view") return false;
+    if (event === "manual_chapter_view") {
+      if (!MANUAL_PARTS.has(detail)) return false;
+      countMap("manual", detail);
+    } else if (event === "tool_open" || event === "feature_use") {
+      if (!(event === "tool_open" ? TOOLS : FEATURES).has(detail)) return false;
+      countMap(event === "tool_open" ? "tools" : "features", detail);
+    } else if (event === "example_open") {
+      countMap("examples", EXAMPLES.has(detail) ? detail : "other");
+    } else if (event === "operation_error") {
+      if (!OPERATION_ERRORS.has(detail)) return false;
+      countMap("errors", detail);
+    } else if (ACTIONS.has(event)) {
+      if (AUTH_EVENTS.has(event) && !["password", "google", "facebook"].includes(detail)) return false;
+      countMap("actions", event);
+    } else return false;
+    save();
+    return true;
+  }
+  function trackOperationTime(detail, milliseconds) {
+    if (documentClosed || !OPERATION_TIMES.has(detail) || !integer(milliseconds, MAX_DURATION_MS)) return false;
+    const stats = (session.totals.operations ||= {})[detail] ||= {};
+    add(stats, "count");
+    add(stats, "total_ms", milliseconds, MAX_DURATION_MS);
+    stats.max_ms = Math.max(stats.max_ms || 0, milliseconds);
+    save();
+    return true;
+  }
+  async function trackBuildUpdate(phase, transition) {
+    if (documentClosed || !["attempted", "completed"].includes(phase)) return false;
+    const id = transition?.id, from = transition?.from, to = transition?.to;
+    if (!/^[a-f0-9]{32}$/.test(id || "") || !/^[a-f0-9]{64}$/.test(from || "")
+        || !/^[a-f0-9]{64}$/.test(to || "") || from === to
+        || (phase === "attempted" ? from : to) !== scope.WebMarsAppVersion?.id) return false;
+    const key = phase + ":" + id;
+    if (!session.seen_updates.includes(key)) {
+      session.seen_updates.push(key);
+      session.seen_updates = session.seen_updates.slice(-256);
+      countMap("updates", phase);
+      save();
     }
+    return true;
+  }
+  function closeVisit() {
+    if (documentClosed) return false;
+    sample();
+    documentClosed = true;
+    previousWindows.clear();
+    return sendBatch("close");
+  }
+  function newVisit() {
+    const next = freshSession(Date.now());
+    if (!next) return false;
+    session = next;
+    entries = [];
+    journalSequence = 0;
+    documentClosed = false;
+    lastInput = null;
+    previousMono = monotonic();
+    previousVisible = visible();
+    previousFocused = focused();
+    previousWindows = visibleWindows();
+    save();
+    journalChanged();
+    emit("webmars:metrics-session");
+    if (documentReady) {
+      session.ready = true;
+      sendBatch("start");
+    }
+    return true;
+  }
+  function setContext(value) {
+    if (!["public", "internal"].includes(value) || config?.context === "test") return false;
+    context = value;
+    write(local, CONTEXT_KEY, value);
+    try { document.cookie = "webmars_metrics_context=" + value + "; Path=/; SameSite=Lax; Max-Age=31536000" + (scope.location.protocol === "https:" ? "; Secure" : ""); } catch {}
+    save();
+    return true;
+  }
+  scope.WebMarsUsage = Object.freeze({
+    version: 4, track, trackBuildUpdate, trackOperationTime,
+    trackHeartbeat: value => Number.isFinite(value) && value >= 0,
+    trackHeartbeatMs: value => integer(value),
+    exampleOpened(id) {
+      const lesson = /^lesson(0[1-9]|1[0-5])(?:-|$)/.exec(String(id));
+      return track("example_open", lesson ? "lesson" + lesson[1] : "other");
+    },
+    getSessionId: () => session.id,
+    getAssociationId: () => session.association,
+    rotateAssociation() {
+      const next = randomId();
+      if (next) { session.association = next; save(); emit("webmars:metrics-association"); }
+      return session.association;
+    },
+    getContext: () => context, setContext,
+    rotateSession(options) {
+      if (options?.newVisit === true) { closeVisit(); newVisit(); }
+      return session.id;
+    },
+    getTransmissions: () => ({ entries: clone(entries) }),
+    clearTransmissions() { entries = []; journalChanged(); },
+    getSnapshot: () => ({ session: session.id, started_ms: session.started_ms, ready: session.ready,
+      meta: metadata(), totals: cleanTotals(session.totals) })
   });
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init, { once: true });
-  else init();
+
+  function input(event) {
+    if (event.isTrusted !== true || documentClosed) return;
+    sample();
+    lastInput = monotonic();
+    if (!session.trusted_input) {
+      session.trusted_input = true;
+      save();
+    }
+  }
+  scope.addEventListener("pointerdown", input, { capture: true, passive: true });
+  scope.addEventListener("keydown", input, { capture: true, passive: true });
+  scope.addEventListener("focus", sample);
+  scope.addEventListener("blur", sample);
+  document.addEventListener("visibilitychange", sample);
+  document.addEventListener("click", event => {
+    if (event.target?.closest?.("a[data-launch-app]")) track("launch_app");
+  });
+  scope.addEventListener("storage", event => {
+    if (event.key === CONTEXT_KEY && ["public", "internal"].includes(event.newValue)) setContext(event.newValue);
+  });
+  scope.addEventListener("webmars:ready", () => { runtimeReady = true; markReady(); });
+  scope.addEventListener("webmars:scripts-loaded", event => {
+    if (typeof event.detail?.ok !== "boolean") return;
+    scriptsReady = event.detail.ok;
+    if (event.detail.ok) markReady();
+    else startupFailure();
+  });
+  function startupFailure() {
+    if (surface !== "app" || documentReady) return;
+    startupFailed = true;
+    scriptsReady = false;
+    scope.__webMarsStartupFailed = true;
+    if (!Number.isFinite(scope.__webMarsStartupFailureAtMs)) scope.__webMarsStartupFailureAtMs = monotonic();
+    recordStartup(false);
+  }
+  scope.addEventListener("webmars:startup-failed", startupFailure);
+  scope.addEventListener("error", startupFailure);
+  scope.addEventListener("unhandledrejection", startupFailure);
+  scope.addEventListener("pagehide", closeVisit);
+  scope.addEventListener("pageshow", event => {
+    if (event.persisted === true) newVisit();
+  });
+  scope.setInterval(() => {
+    if (documentClosed) return;
+    sample();
+    if (documentReady && session.start_sent && session.ready && monotonic() >= hourlyDeadline) sendBatch("hour");
+  }, SAMPLE_MS);
+  if (manual) {
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", markReady, { once: true });
+    else markReady();
+  } else if (startupFailed) {
+    startupFailure();
+  } else if (runtimeReady && scriptsReady) {
+    recordStartup(true);
+    markReady();
+  }
+  emit("webmars:metrics-session");
 })(window);

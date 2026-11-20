@@ -1,0 +1,76 @@
+--- a/ops/raspberry-pi/webmars-metrics.py
++++ b/ops/raspberry-pi/webmars-metrics.py
+@@ -483,6 +483,7 @@
+     details = defaultdict(lambda: {"events": 0, "sessions": set()})
+     facets = {name: defaultdict(set) for name in ("source", "returning", "device", "language", "surface", "audience", "build")}
+     build_events = Counter()
++    build_updated = defaultdict(set)
+     build_engaged = defaultdict(set)
+     build_successful = defaultdict(set)
+     first_results = defaultdict(dict)
+@@ -511,6 +512,8 @@
+         facets["surface"][row["surface"]].add(sid)
+         facets["build"][row["build"]].add(sid)
+         build_events[row["build"]] += 1
++        if row["event"] == "build_update_completed":
++            build_updated[row["build"]].add(sid)
+         facets["audience"][classes[sid]].add(sid)
+         event_sessions[row["event"]].add(sid)
+         add_grouped_observation(details, row)
+@@ -607,7 +610,8 @@
+                            "sessions": len(value["sessions"])}
+                           for (kind, detail), value in sorted(resources.items(),
+                               key=lambda entry: (-len(entry[1]["sessions"]), entry[0]))],
+-            **{name: [{"key": value, "sessions": len(sids), **({"events": build_events[value]} if name == "build" else {})}
++            **{name: [{"key": value, "sessions": len(sids),
++                       **({"events": build_events[value], "updated_sessions": len(build_updated[value])} if name == "build" else {})}
+                 for value, sids in sorted(groups.items(),
+                 key=lambda entry: (-len(entry[1]), entry[0]))] for name, groups in facets.items()}
+         },
+--- a/ops/raspberry-pi/test_usage_metrics.py
++++ b/ops/raspberry-pi/test_usage_metrics.py
+@@ -32,6 +32,26 @@
+ 
+ 
+ class MetricsTests(unittest.TestCase):
++    def test_build_rows_count_distinct_confirmed_sessions_on_the_destination(self):
++        now = 1788600000
++        source, target = "202611.18.0228", "202611.18.0306"
++        metrics.record(self.database, build_update(build=source), now=now - 5)
++        completion = build_update(event="build_update_completed", build=target)
++        metrics.record(self.database, completion, now=now - 4)
++        metrics.record(self.database, {**completion, "update_id": "1" * 32}, now=now - 3)
++        metrics.record(self.database, event(session="b" * 32, build=target), now=now - 2)
++        metrics.record(self.database, {**completion, "update_id": "2" * 32, "session": "c" * 32,
++                       "context": "internal"}, now=now - 1)
++        metrics.record(self.database, {**completion, "update_id": "3" * 32, "session": "e" * 32},
++                       now=now - 7200)
++        public = metrics.public_statistics(self.database, now=now, audience="public")
++        self.assertEqual(public["breakdowns"]["build"], [
++            {"key": target, "sessions": 2, "events": 3, "updated_sessions": 1},
++            {"key": source, "sessions": 1, "events": 1, "updated_sessions": 0},
++        ])
++        self.assertEqual(metrics.public_statistics(self.database, now=now, audience="internal")
++                         ["breakdowns"]["build"][0]["updated_sessions"], 1)
++
+     def test_manual_views_are_grouped_and_do_not_count_as_simulator_sessions(self):
+         now = 1788600000
+         base = dict(v=2, surface="manual", context="public", automation="none", interaction="not_seen", visit="none")
+@@ -478,12 +498,13 @@
+                                             interaction="trusted", visit="none", build="202611082315"), now=now)
+         result = metrics.public_statistics(self.database, now=now)
+         self.assertEqual(result["breakdowns"]["build"], [
+-            {"key": "202611082315", "sessions": 2, "events": 3},
+-            {"key": "202611082316", "sessions": 1, "events": 1},
+-            {"key": "unknown", "sessions": 1, "events": 1}])
++            {"key": "202611082315", "sessions": 2, "events": 3, "updated_sessions": 0},
++            {"key": "202611082316", "sessions": 1, "events": 1, "updated_sessions": 0},
++            {"key": "unknown", "sessions": 1, "events": 1, "updated_sessions": 0}])
+         self.assertEqual(result["totals"]["sessions"], 3)
+         internal = metrics.public_statistics(self.database, now=now, audience="internal")
+-        self.assertEqual(internal["breakdowns"]["build"], [{"key": "202611082315", "sessions": 1, "events": 1}])
++        self.assertEqual(internal["breakdowns"]["build"], [
++            {"key": "202611082315", "sessions": 1, "events": 1, "updated_sessions": 0}])
+         self.assertTrue(metrics.validate_event(event(build="202611.10.2137")))
+         self.assertFalse(metrics.validate_event(event(build="name@example.test")))
+         self.assertFalse(metrics.validate_event(event(build=202611082315)))

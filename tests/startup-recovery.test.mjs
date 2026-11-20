@@ -8,6 +8,179 @@ const metadataSource = await read("17-mini-c-interface.js");
 const compilerSource = await read("17-mini-c-compiler.js");
 const bootstrapSource = await read("20-project-bootstrap.js");
 const runtime = await read("20-app-runtime.js");
+const loaderSource = await readFile(new URL("../assets/js/app.bundle.js", import.meta.url), "utf8");
+
+const settleLoader = () => new Promise(resolve => setImmediate(resolve));
+const languageManifest = "./assets/js/i18n/languages.json";
+const earlyModule = "./assets/js/app-modules/00-core.js";
+const lastModule = "./assets/js/app-modules/20-app-runtime.js";
+
+function loaderHarness({ fetch: fetchOverride, brokenScript = null } = {}) {
+  const scripts = [], requests = [], events = [], timers = new Map();
+  let time = 0, timerId = 0;
+  const window = {
+    WebMarsI18n: { getLanguage: () => "pt" },
+    WebMarsAppVersion: { withVersion: path => path },
+    dispatchEvent: event => events.push(event),
+    setTimeout(callback, delay) { timers.set(++timerId, { callback, at: time + delay }); return timerId; },
+    clearTimeout(id) { timers.delete(id); },
+    fetch(src, options) {
+      requests.push({ src, options });
+      return fetchOverride?.(src, options, requests) ?? Promise.resolve(new Response(
+        src === languageManifest ? JSON.stringify({ languages: ["en.js", "pt.js"] }) : "/* script */"
+      ));
+    }
+  };
+  const document = {
+    createElement: tag => ({ tag, style: {} }),
+    querySelector: () => ({ appendChild() {} }),
+    head: { appendChild(node) {
+      assert.equal(node.tag, "script");
+      assert.equal(node.async, false);
+      scripts.push(node.src);
+      queueMicrotask(() => node.src === brokenScript ? node.onerror() : node.onload());
+    } }
+  };
+  vm.runInNewContext(loaderSource, { window, document, Blob, AbortController,
+    console: { error() {} },
+    CustomEvent: class { constructor(type, { detail }) { this.type = type; this.detail = detail; } }
+  });
+  return { window, scripts, requests, events, timers,
+    async advance(ms) {
+      time += ms;
+      for (const [id, timer] of [...timers]) {
+        if (timer.at <= time) { timers.delete(id); timer.callback(); }
+      }
+      await settleLoader();
+    }
+  };
+}
+
+test("startup downloads ahead, evaluates dependencies in order and stops on a module failure", async () => {
+  for (const brokenScript of [null, earlyModule]) {
+    const env = loaderHarness({ brokenScript });
+    assert.ok(env.requests.some(request => request.src === lastModule));
+    assert.equal(env.scripts.length, 0);
+    await settleLoader();
+    assert.ok(env.scripts.indexOf("./assets/js/i18n/pt.js") < env.scripts.indexOf(earlyModule));
+    if (brokenScript) {
+      assert.equal(env.scripts.at(-1), brokenScript);
+      assert.equal(env.window.__marsWebAppBootstrapped, undefined);
+      assert.equal(env.events.find(event => event.type === "webmars:scripts-loaded").detail.ok, false);
+    } else {
+      assert.equal(env.scripts.at(-1), lastModule);
+      assert.equal(env.window.__marsWebAppBootstrapped, true);
+      assert.equal(env.events.filter(event => event.type === "webmars:scripts-loaded").length, 1);
+    }
+    assert.equal(env.timers.size, 0);
+  }
+});
+
+function abortedDownload(signal) {
+  return new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }));
+}
+
+test("startup skips a request after 4000 ms and retries only after normal downloads finish", async () => {
+  let finishNormal;
+  const env = loaderHarness({ fetch(src, options, requests) {
+    const attempts = requests.filter(row => row.src === src).length;
+    if (src === earlyModule && attempts === 1) return abortedDownload(options.signal);
+    if (src === lastModule && attempts === 1) return new Promise(resolve => { finishNormal = resolve; });
+  } });
+  await settleLoader();
+  await env.advance(3999);
+  assert.equal(env.requests.filter(row => row.src === earlyModule).length, 1);
+  finishNormal(new Response("normal download completed"));
+  await settleLoader();
+  await env.advance(1);
+  assert.equal(env.requests.filter(row => row.src === earlyModule).length, 2);
+  assert.equal(env.requests.findLast(row => row.src === earlyModule).options.cache, "reload");
+  assert.equal(env.scripts.filter(src => src === earlyModule).length, 1);
+  assert.equal(env.window.__marsWebAppBootstrapped, true);
+});
+
+test("startup defers HTTP failures until the remaining normal downloads finish", async () => {
+  let finishNormal;
+  const env = loaderHarness({ fetch(src, options, requests) {
+    if (src === earlyModule && requests.filter(row => row.src === src).length === 1) {
+      return Promise.resolve(new Response("", { status: 503 }));
+    }
+    if (src === lastModule) return new Promise(resolve => { finishNormal = resolve; });
+  } });
+  await settleLoader();
+  assert.equal(env.requests.filter(row => row.src === earlyModule).length, 1);
+  finishNormal(new Response("normal"));
+  await settleLoader();
+  assert.equal(env.requests.filter(row => row.src === earlyModule).length, 2);
+  assert.equal(env.window.__marsWebAppBootstrapped, true);
+});
+
+test("body progress keeps a slow download alive beyond 4000 ms", async () => {
+  let stream;
+  const env = loaderHarness({ fetch(src, options) {
+    if (src === earlyModule) return Promise.resolve(new Response(new ReadableStream({
+      start(controller) {
+        stream = controller;
+        options.signal.addEventListener("abort", () => controller.error(new Error("aborted")));
+      }
+    })));
+  } });
+  await settleLoader();
+  for (let index = 0; index < 3; index++) {
+    await env.advance(3000);
+    stream.enqueue(new Uint8Array([32]));
+    await settleLoader();
+  }
+  stream.close();
+  await settleLoader();
+  assert.equal(env.requests.filter(row => row.src === earlyModule).length, 1);
+  assert.equal(env.window.__marsWebAppBootstrapped, true);
+});
+
+test("a stalled body is skipped even when its response headers arrived", async () => {
+  let aborted = false;
+  const env = loaderHarness({ fetch(src, options, requests) {
+    if (src === earlyModule && requests.filter(row => row.src === src).length === 1) {
+      return Promise.resolve(new Response(new ReadableStream({ start(controller) {
+        options.signal.addEventListener("abort", () => {
+          aborted = true;
+          controller.error(new Error("aborted"));
+        });
+      } })));
+    }
+  } });
+  await settleLoader();
+  await env.advance(4000);
+  assert.equal(aborted, true);
+  assert.equal(env.requests.filter(row => row.src === earlyModule).length, 2);
+  assert.equal(env.window.__marsWebAppBootstrapped, true);
+});
+
+test("persistent module failures stop evaluation and report one startup failure", async () => {
+  const env = loaderHarness({ fetch(src, options) {
+    if (src === earlyModule) return abortedDownload(options.signal);
+  } });
+  await settleLoader();
+  await env.advance(4000);
+  assert.equal(env.requests.filter(row => row.src === earlyModule).length, 2);
+  await env.advance(10000);
+  assert.equal(env.window.__marsWebAppBootstrapped, undefined);
+  assert.ok(!env.scripts.includes(earlyModule));
+  assert.ok(!env.scripts.includes(lastModule));
+  assert.equal(env.events.filter(event => event.type === "webmars:startup-failed").length, 1);
+  assert.equal(env.timers.size, 0);
+});
+
+test("an unavailable language manifest is retried and retains the English fallback", async () => {
+  const env = loaderHarness({ fetch(src) {
+    if (src === languageManifest) return Promise.resolve(new Response("", { status: 503 }));
+  } });
+  await settleLoader();
+  assert.equal(env.requests.filter(row => row.src === languageManifest).length, 2);
+  assert.ok(env.scripts.includes("./assets/js/i18n/en.js"));
+  assert.ok(!env.scripts.includes("./assets/js/i18n/pt.js"));
+  assert.equal(env.window.__marsWebAppBootstrapped, true);
+});
 
 function lazyCompiler() {
   const scripts = [], timers = new Map();

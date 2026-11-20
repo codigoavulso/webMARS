@@ -1,0 +1,95 @@
+{
+  "synthetic_sessions": 1000,
+  "session_duration": "5 to under 15 minutes",
+  "http_latency_measured": false,
+  "anchor_connections": true,
+  "query_runs": 3,
+  "semantics": "Only completed cohorts entirely within both windows are compared. Activity timelines and lifetime cohort timelines differ.",
+  "v3": {
+    "reports": 47465,
+    "json_bytes": 14352857,
+    "ingest_ms": 136920.579,
+    "db_rows": 47465,
+    "session_rows": null,
+    "receipt_rows": null,
+    "database_bytes": 9842688
+  },
+  "v4": {
+    "reports": 2000,
+    "json_bytes": 1224000,
+    "ingest_ms": 6299.248,
+    "db_rows": 3000,
+    "session_rows": 1000,
+    "receipt_rows": 2000,
+    "database_bytes": 1318912
+  },
+  "queries": {
+    "v3": {
+      "7d": {
+        "runs_ms": [
+          257.675,
+          251.512,
+          246.975
+        ],
+        "median_ms": 251.512
+      },
+      "30d": {
+        "runs_ms": [
+          250.32,
+          247.425,
+          260.606
+        ],
+        "median_ms": 250.32
+      }
+    },
+    "v4": {
+      "7d": {
+        "runs_ms": [
+          26.692,
+          22.993,
+          23.52
+        ],
+        "median_ms": 23.52
+      },
+      "30d": {
+        "runs_ms": [
+          22.836,
+          22.832,
+          30.562
+        ],
+        "median_ms": 22.836
+      }
+    }
+  },
+  "comparable_counters_equal": {
+    "7d": {
+      "sessions": 1000,
+      "interacting_sessions": 1000,
+      "visible_ms": 598500000,
+      "active_ms": 299250000,
+      "successful_runs": 2000,
+      "errors": 1000
+    },
+    "30d": {
+      "sessions": 1000,
+      "interacting_sessions": 1000,
+      "visible_ms": 598500000,
+      "active_ms": 299250000,
+      "successful_runs": 2000,
+      "errors": 1000
+    }
+  },
+  "environment": {
+    "location": "local development PC; not Raspberry Pi",
+    "os": "Windows",
+    "python": "3.13.14",
+    "transport": "direct SQLite collector APIs; not HTTP"
+  },
+  "generator": "ops/raspberry-pi/benchmark_session_metrics.py (included in docs/patches/webmars-processing-pipeline.patch)",
+  "reductions_percent": {
+    "reports": 95.79,
+    "json_bytes": 91.47,
+    "db_rows": 93.68,
+    "database_bytes": 86.6
+  }
+}

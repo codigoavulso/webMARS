@@ -25,12 +25,12 @@
   <meta name="twitter:image" content="https://webmars.nfiles.top/assets/images/screenshot-main.png">
 
   <link rel="icon" href="./assets/images/favicon.ico" type="image/x-icon" />
-  <link rel="stylesheet" href="./assets/css/styles.css?v=0.7.5&amp;b=202611.18.0228" />
-  <script src="./webmars-config.js?b=202611.18.0228"></script>
-  <script defer src="./assets/js/usage-metrics.js?b=202611.18.0228"></script>
-  <script defer src="./assets/js/active-heartbeat.js?b=202611.18.0228"></script>
-  <script src="./assets/js/app-version.js?v=0.7.5&amp;b=202611.18.0228"></script>
-  <script src="./assets/js/build-update.js?b=202611.18.0228"></script>
+  <link rel="stylesheet" href="./assets/css/styles.css?v=0.7.5&amp;b=202611.19.2248" />
+  <script src="./webmars-config.js?b=202611.19.2248"></script>
+  <script defer src="./assets/js/usage-metrics.js?b=202611.19.2248"></script>
+  <script defer src="./assets/js/active-heartbeat.js?b=202611.19.2248"></script>
+  <script src="./assets/js/app-version.js?v=0.7.5&amp;b=202611.19.2248"></script>
+  <script src="./assets/js/build-update.js?b=202611.19.2248"></script>
   <script>
     /*
      * Pick the theme before first paint so the splash and the interface never
@@ -173,6 +173,12 @@
       }
 
       function showLoaderFailure(title, message) {
+        if (window.__webMarsStartupFailed !== true) {
+          window.__webMarsStartupFailed = true;
+          window.__webMarsStartupFailureAtMs = window.performance.now();
+          // The metrics script is deferred and can observe this flag later.
+          window.dispatchEvent(new CustomEvent("webmars:startup-failed", { detail: { category: "startup" } }));
+        }
         loaderFailed = true;
         if (splashTimer !== null) { window.clearTimeout(splashTimer); splashTimer = null; }
         setLoaderTitle(title || "Startup error");

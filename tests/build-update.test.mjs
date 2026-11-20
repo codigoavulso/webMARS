@@ -105,28 +105,33 @@ function browser(options = {}) {
   };
 }
 
-test("a retained tab discovers the next build on return and confirms it after runtime startup", async () => {
+test("a document checks the build once and leaves a later deployment for the next reload", async () => {
   let published = A;
+  const env = browser({ published: () => published });
+  env.ready();
+  await flush();
+  published = B;
+  env.advance(3 * 24 * 60 * 60 * 1000);
+  env.show(false);
+  env.show(true);
+  for (const event of ["focus", "pageshow", "online"]) env.emit(event);
+  await flush();
+  assert.equal(env.requests.length, 1);
+  assert.deepEqual(env.navigations, []);
+});
+
+test("an initial mismatch reloads once and confirms the destination after startup", async () => {
+  const published = B;
   const href = `${BASE}p/intro@2?lang=pt#editor`;
   const before = browser({ href, published: () => published });
   before.emit("pageshow");
   assert.equal(before.requests.length, 0);
   before.ready();
   await flush();
-  assert.deepEqual(before.navigations, []);
-  before.show(false);
-  before.advance(3 * 24 * 60 * 60 * 1_000);
   assert.equal(before.requests.length, 1);
-
-  published = B;
-  before.show(true);
-  before.emit("focus");
-  before.emit("pageshow");
-  await flush();
-  assert.equal(before.requests.length, 2);
-  assert.equal(before.requests[1].url, `${BASE}build.json`);
-  assert.equal(before.requests[1].request.cache, "no-store");
-  assert.equal(before.requests[1].request.redirect, "error");
+  assert.equal(before.requests[0].url, `${BASE}build.json`);
+  assert.equal(before.requests[0].request.cache, "no-store");
+  assert.equal(before.requests[0].request.redirect, "error");
   assert.deepEqual(before.navigations, [`${BASE}p/intro@2?lang=pt&${UPDATE_PARAM}=${B}#editor`]);
   const transition = { id: "07".repeat(16), from: A, to: B };
   assert.deepEqual(before.events, [{ phase: "attempted", ...transition }]);
@@ -152,16 +157,20 @@ test("a stale HTML response restores the handoff without repeatedly navigating o
   assert.equal(stale.window.location.href, BASE);
   stale.ready();
   await flush();
-  stale.advance(30_000);
+  stale.advance(60_000);
   await flush();
-  assert.equal(stale.requests.length, 2);
+  assert.equal(stale.requests.length, 1);
   assert.deepEqual(stale.navigations, []);
   assert.deepEqual(stale.events, []);
 
   published = C;
-  stale.advance(30_000);
+  stale.advance(60_000);
   await flush();
-  assert.deepEqual(stale.navigations, [`${BASE}?${UPDATE_PARAM}=${C}`]);
+  assert.deepEqual(stale.navigations, []);
+  const reload = browser({ session: stale.session, published: () => published });
+  reload.ready();
+  await flush();
+  assert.deepEqual(reload.navigations, [`${BASE}?${UPDATE_PARAM}=${C}`]);
 });
 
 test("a third build served during navigation restores the handoff without confirming the requested target", async () => {
@@ -184,9 +193,10 @@ test("the reload waits for a safe runtime and an available tab marker", async ()
   assert.deepEqual(env.navigations, []);
   assert.deepEqual(env.events, []);
   safe = true;
-  env.advance(30_000);
+  env.advance(60_000);
   await flush();
   assert.equal(env.navigations.length, 1);
+  assert.equal(env.requests.length, 1);
 
   const blocked = browser({ published: () => B, blockStorage: true });
   blocked.ready();
@@ -195,7 +205,7 @@ test("the reload waits for a safe runtime and an available tab marker", async ()
   assert.deepEqual(blocked.events, []);
 });
 
-test("the online event rechecks while a timeout or invalid response never starts an update", async () => {
+test("a timeout stays a single attempt until reload, including after reconnecting", async () => {
   let connected = false;
   const env = browser({ fetch: ({ signal }) => new Promise((resolve, reject) => {
     if (connected) resolve({ ok: true, json: () => ({ id: B, build: BUILD }) });
@@ -214,7 +224,8 @@ test("the online event rechecks while a timeout or invalid response never starts
   env.window.navigator.onLine = true;
   env.emit("online");
   await flush();
-  assert.equal(env.navigations.length, 1);
+  assert.equal(env.navigations.length, 0);
+  assert.equal(env.requests.length, 1);
 
   for (const manifest of [{ id: [B], build: BUILD }, { id: B, build: "not a build" }, { id: "bad", build: BUILD }]) {
     const invalid = browser({ fetch: () => Promise.resolve({ ok: true, json: () => manifest }) });
@@ -249,7 +260,7 @@ test("confirmation can be retried after reload and collector failure never delay
   assert.deepEqual(after.events.map(({ phase }) => phase), ["completed"]);
   assert.equal(after.session.has(MARKER), true);
   ack = true;
-  after.advance(30_000);
+  after.advance(60_000);
   await flush();
   assert.deepEqual(after.events.map(({ phase }) => phase), ["completed", "completed"]);
   assert.equal(after.events[0].id, after.events[1].id);
@@ -264,7 +275,7 @@ test("an unavailable collector cannot trigger unbounded completion retries", asy
   after.ready();
   await flush();
   for (let poll = 0; poll < 7; poll += 1) {
-    after.advance(30_000);
+    after.advance(60_000);
     await flush();
   }
   assert.deepEqual(after.events.map(({ phase }) => phase), Array(5).fill("completed"));

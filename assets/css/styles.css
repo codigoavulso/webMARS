@@ -892,6 +892,12 @@ circle.usage-stats-chart-cursor,
 .usage-stats-workflow .usage-stats-table th:not(:first-child),
 .usage-stats-workflow .usage-stats-table td { text-align: end; font-variant-numeric: tabular-nums; }
 .usage-stats-table-wrap { max-block-size: 240px; overflow: auto; margin-block-start: 6px; }
+[data-stat-role="transmissions"] { max-block-size: none; }
+[data-stat-role="transmissions"] pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-inline-size: min(520px, 72vw);
+}
 .usage-stats-table { inline-size: 100%; border-collapse: collapse; font-size: 11px; }
 .usage-stats-table th,
 .usage-stats-table td { padding: 5px 7px; border-bottom: 1px solid var(--line-soft); text-align: start; overflow-wrap: anywhere; }

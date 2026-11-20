@@ -1,64 +1,70 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
-import vm from "node:vm";
-import { webcrypto } from "node:crypto";
+import { batchHarness, flushMetrics } from "./helpers/session-metrics.mjs";
 
-const source = await readFile(new URL("../assets/js/usage-metrics.js", import.meta.url), "utf8");
-function harness({ webdriver = false, cookie = "", config = {}, store = new Map() } = {}) {
-  const sent = [], listeners = new Map();
-  const storage = { getItem: k => store.get(k) ?? null, setItem: (k,v) => store.set(k,v), removeItem: k => store.delete(k) };
-  const document = { cookie, referrer: "", readyState: "complete", documentElement: { lang: "en" },
-    querySelector: () => null, addEventListener() {} };
-  const window = { document, location: new URL("https://webmars.test/"), navigator: { webdriver }, crypto: webcrypto,
-    WebMarsConfig: { metrics: { enabled: true, endpoint: "/_metrics/events", ...config } },
-    localStorage: storage, sessionStorage: storage, setInterval() {},
-    addEventListener: (name, callback) => listeners.set(name, callback),
-    fetch: (_url, options) => { sent.push(JSON.parse(options.body)); return Promise.resolve({ok: true}); } };
-  vm.runInNewContext(source, { window, URL, Uint8Array, Date, Promise });
-  return { sent, api: window.WebMarsUsage, emit: (name, event) => listeners.get(name)?.(event), document, store };
-}
-
-test("only trusted input supplies probable-human evidence; webdriver stays explicit", () => {
-  const env = harness({ webdriver: true, cookie: `webmars_visit=${"a".repeat(32)}` });
-  assert.equal(env.sent[0].v, 2);
-  assert.equal(env.sent[0].automation, "webdriver");
-  assert.equal(env.sent[0].interaction, "not_seen");
-  env.emit("pointerdown", {isTrusted: false});
+test("trusted input changes pending session evidence without a separate request", async () => {
+  const env = batchHarness({ navigator: { webdriver: true } });
+  env.ready();
+  assert.equal(env.sent[0].body.v, 4);
+  assert.equal(env.sent[0].body.meta.automation, "webdriver");
+  assert.equal(env.sent[0].body.meta.trusted_input, false);
+  env.input(false);
+  assert.equal(env.api.getSnapshot().meta.trusted_input, false);
+  env.input(true);
+  env.run(5000);
   assert.equal(env.sent.length, 1);
-  env.emit("pointerdown", {isTrusted: true});
-  assert.equal(env.sent.at(-1).event, "interaction");
-  assert.equal(env.sent.at(-1).interaction, "trusted");
-  assert.equal(env.sent.at(-1).visit, "a".repeat(32));
+  env.emit("pagehide");
+  await flushMetrics();
+  assert.equal(env.sent[1].body.meta.trusted_input, true);
+  assert.equal(env.sent[1].body.meta.automation, "webdriver");
+  assert.equal(env.sent[1].body.totals.active_ms, 5000);
 });
 
-test("internal marker persists and starts a fresh session; test deployment cannot be relabelled public", () => {
-  const env = harness();
-  const before = env.sent[0].session;
+test("an internal marker changes pending classification and preserves the visit across authentication", () => {
+  const env = batchHarness();
+  env.ready();
+  const session = env.api.getSessionId();
   assert.equal(env.api.setContext("internal"), true);
+  assert.equal(env.api.getSessionId(), session);
+  assert.equal(env.api.rotateSession(), session);
   assert.equal(env.sent.length, 1);
-  env.api.track("app_ready");
-  assert.equal(env.sent.at(-1).context, "internal");
-  assert.notEqual(env.sent.at(-1).session, before);
-  assert.equal(env.store.get("webmars-metrics-context-v1"), "internal");
+  assert.equal(env.api.getSnapshot().meta.context, "internal");
+  assert.equal(env.localStorage.getItem("webmars-metrics-context-v1"), "internal");
   assert.equal(env.api.setContext("account@example.com"), false);
-  const preview = harness({config: {context: "test"}});
-  assert.equal(preview.api.setContext("public"), false);
-  assert.equal(preview.api.getContext(), "test");
+  env.emit("pagehide");
+  assert.equal(env.sent[1].body.meta.context, "internal");
 });
 
-test("account events accept only provider categories, never emails or account IDs", () => {
-  const env = harness();
+test("a test deployment cannot be relabelled as public", () => {
+  const env = batchHarness({ context: "test" });
+  assert.equal(env.api.setContext("public"), false);
+  env.ready();
+  assert.equal(env.sent[0].body.meta.context, "test");
+});
+
+test("account activity accumulates as fixed counters without provider identities", () => {
+  const env = batchHarness();
+  env.ready();
   assert.equal(env.api.track("login_success", "google"), true);
   assert.equal(env.api.track("account_created", "password"), true);
   assert.equal(env.api.track("account_created", "person@example.com"), false);
   assert.equal(env.api.track("account_created", "12345"), false);
+  assert.equal(env.sent.length, 1);
+  env.emit("pagehide");
+  const body = env.sent[1].body;
+  assert.equal(body.totals.actions.login_success, 1);
+  assert.equal(body.totals.actions.account_created, 1);
+  assert.doesNotMatch(JSON.stringify(body), /google|password|person@/);
 });
 
-test("the internal marker follows changes from another tab", () => {
-  const env = harness();
-  env.emit("storage", {key:"webmars-metrics-context-v1", newValue:"internal"});
+test("the internal marker follows another tab without a classification request", () => {
+  const env = batchHarness();
+  env.ready();
+  const session = env.api.getSessionId();
+  env.emit("storage", { key: "webmars-metrics-context-v1", newValue: "internal" });
   assert.equal(env.api.getContext(), "internal");
-  env.api.track("app_ready");
-  assert.equal(env.sent.at(-1).context, "internal");
+  assert.equal(env.api.getSessionId(), session);
+  assert.equal(env.sent.length, 1);
+  env.emit("pagehide");
+  assert.equal(env.sent[1].body.meta.context, "internal");
 });

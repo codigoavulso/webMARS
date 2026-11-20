@@ -5,9 +5,9 @@ import vm from "node:vm";
 
 const source = await readFile(new URL("../assets/js/app-modules/13-ui-menu-system.js", import.meta.url), "utf8");
 const definitions = source.slice(source.indexOf("  const definitions ="), source.indexOf("  let activeMenu"));
-function menu(authenticated, isOpen = true, emailVerified = false) {
+function menu(authenticated, isOpen = true, emailVerified = false, isAdmin = false) {
   const context = vm.createContext({ handlers: {}, refs: {}, toolManager: { getTools: () => [] }, translateText: s => s,
-    getState: () => ({ cloud: { authenticated, user: { username: "sample", emailVerified } }, project: { isOpen }, files: [] }) });
+    getState: () => ({ cloud: { authenticated, user: { username: "sample", emailVerified, isAdmin } }, project: { isOpen }, files: [] }) });
   return vm.runInContext(`${definitions}; definitions();`, context);
 }
 function commands(items) {
@@ -37,5 +37,11 @@ test("Online leaves browsing public and restricts mutations to their context", (
     assert.equal(enabled("cloudSyncAllProjects"), authenticated);
     assert.equal(enabled("publicManage"), authenticated);
     assert.equal(enabled("publicPublish"), isOpen);
+  }
+});
+
+test("usage statistics appears only for a signed-in administrator", () => {
+  for (const [authenticated, isAdmin] of [[false,false],[false,true],[true,false],[true,true]]) {
+    assert.equal(commands(menu(authenticated,true,true,isAdmin).Help).some(item => item.command === "helpUsageStatistics"), authenticated && isAdmin);
   }
 });

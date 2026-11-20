@@ -648,21 +648,26 @@ export const operationChapters = [
         id: "estatisticas",
         title: "Instalar e manter as estatísticas",
         content: html`
-          <p>O painel de <strong>Ajuda → Estatísticas de utilização</strong> é público e independente do BackMars. O ZIP estático contém a interface; a recolha e os agregados exigem um serviço separado na mesma origem. A instalação oficial ativa-o automaticamente; noutra instalação, a configuração pertence ao operador.</p>
+          <p>O painel de <strong>Ajuda → Estatísticas de utilização</strong> exige sessão BackMars na conta com ID 1, que é a administradora independentemente do seu nome ou email. O ZIP estático contém a interface; a recolha usa um coletor separado e a leitura administrativa passa pelo BackMars. Um marcador de utilização interna não concede essa permissão a outras contas.</p>
           ${table(["Configuração", "Função"], [
             ["metrics.enabled", "Ativa a recolha desta instalação"],
-            ["metrics.endpoint", "Destino dos eventos, incluindo heartbeat; normalmente <code>/_metrics/events</code>"],
-            ["metrics.publicEndpoint", "Leitura agregada; normalmente <code>/_metrics/public</code>"]
+            ["metrics.endpoint", "Destino dos relatórios de sessão; normalmente <code>/_metrics/events</code>"],
+            ["backMarsApiBase", "API de contas e leitura administrativa em <code>/api/statistics/metrics</code>"],
+            ["metrics.statisticsEndpoint", "Opcional: leitura administrativa, com a origem e o caminho esperados na API BackMars configurada"],
+            ["BACKMARS_METRICS_COLLECTOR_URL", "Configuração do servidor: coletor HTTP em loopback; normalmente <code>http://127.0.0.1:8766</code>"]
           ])}
           ${steps([
             "Instale o coletor e configure o proxy da sua instância antes de publicar o frontend que os usa.",
             "Mantenha Python/SQLite em loopback e a base de métricas privada, separada da base de contas/projetos do BackMars.",
             "Inclua o snippet de métricas no servidor HTTPS, valide Nginx e confirme os limites de pedidos e a política de logs.",
-            "Verifique a leitura pública para <code>?window=60m</code>, <code>24h</code> e <code>30d</code>, sem sessões ou linhas individuais na resposta.",
+            "Identifique a conta com ID 1, independentemente do nome ou email. Confirme que visitantes anónimos recebem 401 e as outras contas recebem 403 na API; o menu deve estar oculto nesses casos.",
+            "Inicie sessão como administrador e verifique <code>/api/statistics/metrics?part=sessions</code> com <code>window=60m</code>, <code>24h</code> e <code>30d</code>, sem sessões ou linhas individuais na resposta.",
             "Use uma base de dados isolada para eventos sintéticos; confirme o painel e a atualização sem poluir os dados públicos.",
             "Registe a data de alteração da política de recolha e conserve essa referência ao comparar tendências."
           ])}
-          <p>O coletor conserva registos durante 35 dias, elimina os expirados periodicamente e disponibiliza agregados com cache de 30 segundos. Os eventos e o heartbeat atual partilham o mesmo fluxo; o antigo endpoint separado mantém compatibilidade com clientes anteriores. O guia técnico é <code>docs/usage-metrics.md</code>. O <a href="#/estatisticas-utilizacao">capítulo de estatísticas</a> explica o que cada medida permite concluir.</p>
+          <p>O coletor conserva registos de sessão durante 35 dias. O cliente envia resumos acumulados no arranque, de hora a hora e no fecho; se existirem resumos sem confirmação, pode juntá-los ao próximo envio normal num envelope v5. O coletor aceita os relatórios v4 individuais e não duplica uso em reenvios. Os eventos antigos ficam preservados e separados dos novos agregados. A leitura pública anterior em <code>/_metrics/public</code> é recusada.</p>
+          <p>Os períodos representam atividade comunicada ao servidor, incluindo sessões que começaram antes. O resumo da sessão mantém os totais acumulados; cada novo relatório guarda apenas o crescimento relevante para os intervalos. Recibos antigos sem esse detalhe são indicados como cobertura parcial e não são reconstruídos a partir dos totais atuais. A janela reutiliza leituras recentes durante 30 segundos.</p>
+          <p>O separador de processamento conserva detalhes operacionais das últimas 24 horas, persistentes entre reinícios, e resumos por hora durante 35 dias. A consulta anterior é paginada. Rejeições no coletor e no Nginx são contabilizadas com campos limitados; os registos de rejeição do proxy não incluem IP, cookies, cabeçalhos completos, parâmetros de consulta ou o conteúdo enviado. O guia técnico é <code>docs/usage-metrics.md</code>. O <a href="#/estatisticas-utilizacao">capítulo de estatísticas</a> explica o que cada medida permite concluir.</p>
         `
       },
       {
@@ -864,18 +869,20 @@ export const operationChapters = [
             ["Estado de sessão", "Endpoint Cloud", "Pedido <code>/me</code> no arranque"],
             ["Username/email/password", "Endpoint Cloud", "Registo/login"],
             ["Documento de projeto", "Endpoint Cloud", "Abrir/sincronizar"],
-            ["Eventos, categorias e sessão temporária", "Coletor da instalação", "Automaticamente na instalação oficial; sem conteúdo de fontes ou identificadores de conta"],
-            ["Interação e presença visível", "Mesmo fluxo de eventos estatísticos", "Amostras de interação e heartbeat de presença a cada 60 segundos"],
-            ["Faixa de tempo ou falha de arranque, motivo de fim e categoria de erro de execução", "Mesmo fluxo de eventos estatísticos", "Primeira tentativa de arranque comunicada por página e resultados de execução observados"],
-            ["Tempo visível por categoria de janela", "Mesmo fluxo de eventos estatísticos", "Amostras de janelas visíveis, agrupadas em incrementos de segundos"],
-            ["Tempos de compilação e montagem, categorias detalhadas de erro", "Mesmo fluxo de eventos estatísticos", "Após a operação medida ou o erro categorizado"],
-            ["Gráficos públicos", "Endpoint de agregados da instalação", "Ao abrir/atualizar as estatísticas; sem registos individuais"],
+            ["Contadores, categorias e sessão temporária", "Coletor da instalação", "Relatórios acumulados no arranque, de hora a hora e no fecho; sem conteúdo de fontes ou identificadores de conta"],
+            ["Relatórios sem confirmação", "Armazenamento local limitado do navegador", "Conservados para recuperação no próximo envio normal, dentro dos limites de espaço e retenção"],
+            ["Interação e presença visível", "Relatórios de sessão", "Medição local em milissegundos; enviada com o relatório acumulado"],
+            ["Tempo ou falha de arranque e pontos fixos de erro", "Relatórios de sessão", "Contagens e durações acumuladas, sem mensagens de erro ou dados do programa"],
+            ["Tempo visível por categoria de janela", "Relatórios de sessão", "Milissegundos acumulados das janelas visíveis"],
+            ["Tempos de compilação e montagem, categorias detalhadas de erro", "Relatórios de sessão", "Contagem, soma e máximo atualizados localmente; enviados no relatório seguinte"],
+            ["Gráficos administrativos", "API autenticada BackMars", "Ao abrir/atualizar as estatísticas numa conta autorizada; sem registos individuais"],
+            ["Processamento e rejeições", "Metadados operacionais do coletor/proxy", "Durações, estados e contagens limitados; sem conteúdos dos relatórios ou identificadores de sessão"],
             ["Bench", "Só memória/UI local", "Compilar/montar/executar"],
             ["Manual: pesquisa", "Só browser", "Ao escrever nesta pesquisa"],
             ["Manual: aberturas e visualizações por parte", "Coletor da instalação", "Ao consultar o Manual incluído no webMARS com métricas ativas"]
           ])}
-          <p>A área de privacidade de Ajuda/Sobre e o apêndice de privacidade do Manual explicam a recolha automática. As preferências de interface não controlam o envio. O token temporário liga eventos de uma visita, mas não é publicado no painel; <a href="#/estatisticas-utilizacao/o-que-e-enviado">Que informação alimenta os gráficos</a> descreve os campos e exclusões.</p>
-          <p>Os logs do servidor web podem registar pedidos e endereços conforme a política do operador; são separados da base de métricas. O coletor de referência não guarda IP, cookies ou cabeçalhos completos, e expira os seus registos após 35 dias. Não inclua credenciais ou dados pessoais em screenshots, exports ou relatórios públicos.</p>
+          <p>A área de privacidade de Ajuda/Sobre e o apêndice de privacidade do Manual explicam a recolha automática. As preferências de interface não controlam o envio. O token temporário associa os relatórios acumulados de uma visita, mas não é publicado nos agregados; <a href="#/estatisticas-utilizacao/o-que-e-enviado">Que informação alimenta os gráficos</a> descreve os campos e exclusões. O separador local de métricas enviadas permite consultar os pedidos da sessão atual deste navegador.</p>
+          <p>Os logs gerais do servidor web podem registar pedidos e endereços conforme a política do operador; são separados da base de métricas e do registo reduzido de rejeições. O coletor de referência não guarda IP, cookies ou cabeçalhos completos. Os relatórios de sessão e resumos por hora expiram após 35 dias; os detalhes de processamento têm uma janela de 24 horas. Não inclua credenciais ou dados pessoais em screenshots, exports ou relatórios públicos.</p>
         `
       },
       {

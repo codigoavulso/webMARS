@@ -34,6 +34,8 @@
     "./assets/js/app-modules/20-app-runtime.js"
   ];
   const LANGUAGE_MANIFEST_PATH = "./assets/js/i18n/languages.json";
+  const DOWNLOAD_IDLE_MS = 4_000;
+  const RETRY_IDLE_MS = 10_000;
 
   if (window.__marsWebAppBootstrapped) return;
 
@@ -72,9 +74,55 @@
     });
   }
 
+  const downloads = new Map();
+
+  async function download(src, retry = false) {
+    const controller = new AbortController();
+    let timer;
+    const armTimeout = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => controller.abort(), retry ? RETRY_IDLE_MS : DOWNLOAD_IDLE_MS);
+    };
+    armTimeout();
+    try {
+      const response = await window.fetch(withAppVersion(src), {
+        signal: controller.signal, cache: retry ? "reload" : "default"
+      });
+      if (!response.ok) return { ok: false };
+      armTimeout();
+      const reader = response.body.getReader();
+      const chunks = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        armTimeout();
+      }
+      const text = await new Blob(chunks).text();
+      return { ok: true, text };
+    } catch {
+      return { ok: false };
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  async function prepareDownloads(moduleScripts) {
+    const pending = [...new Set(moduleScripts)].filter(src => !downloads.has(src));
+    for (const src of pending) downloads.set(src, download(src));
+    const firstPass = await Promise.all(pending.map(src => downloads.get(src)));
+    // Let all normal downloads finish before retrying skipped requests. Fetching
+    // ahead never evaluates a module before its dependencies have executed.
+    firstPass.forEach((result, index) => {
+      if (!result.ok) downloads.set(pending[index], download(pending[index], true));
+    });
+    await Promise.all(pending.map(src => downloads.get(src)));
+  }
+
   async function loadSequential(moduleScripts) {
     for (const src of moduleScripts) {
-      if (!await loadScript(src)) {
+      if (!(await downloads.get(src))?.ok || !await loadScript(src)) {
+        downloads.clear();
         reportModuleFailure(src);
         return false;
       }
@@ -84,9 +132,9 @@
 
   async function readLanguageManifest() {
     try {
-      const response = await fetch(withAppVersion(LANGUAGE_MANIFEST_PATH));
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const manifest = await response.json();
+      const result = await downloads.get(LANGUAGE_MANIFEST_PATH);
+      if (!result?.ok) return [];
+      const manifest = JSON.parse(result.text);
       const entries = Array.isArray(manifest) ? manifest : manifest?.languages;
       if (!Array.isArray(entries)) return [];
       return entries.map((entry) => String(entry || "").trim()).filter(Boolean);
@@ -111,10 +159,15 @@
   }
 
   async function bootstrap() {
-    const manifestEntries = await readLanguageManifest();
+    // A stalled download is deferred after 4000 ms without progress, including
+    // a stalled body after successful headers. The second pass refreshes cache.
+    await prepareDownloads([...CORE_MODULE_SCRIPTS, ...APP_MODULE_SCRIPTS, LANGUAGE_MANIFEST_PATH]);
     if (!await loadSequential(CORE_MODULE_SCRIPTS)) return;
-    if (!await loadSequential(bootLanguageModules(manifestEntries))) return;
+    const languages = bootLanguageModules(await readLanguageManifest());
+    await prepareDownloads(languages);
+    if (!await loadSequential(languages)) return;
     if (!await loadSequential(APP_MODULE_SCRIPTS)) return;
+    downloads.clear();
     window.__marsWebAppBootstrapped = true;
     dispatchLoaderEvent("webmars:scripts-loaded", { ok: true });
   }

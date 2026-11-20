@@ -386,7 +386,8 @@ function buildCloudStoreState() {
         username: String(cloudUser.username || ""),
         displayName: getCloudUserDisplayName(cloudUser),
         email: String(cloudUser.email || ""),
-        emailVerified: cloudUser.emailVerified === true
+        emailVerified: cloudUser.emailVerified === true,
+        isAdmin: cloudUser.isAdmin === true
       }
       : null,
     syncInFlight: cloudSyncInFlight === true,
@@ -1659,13 +1660,14 @@ let metricsAccountId = null;
 let retriedMetricsOwnership = false;
 function linkCloudMetricsSession() {
   if (cloudAuthState !== "authenticated" || !cloudUser?.id) return;
-  const token = window.WebMarsUsage?.getSessionId?.();
+  const token = window.WebMarsUsage?.getAssociationId?.() || window.WebMarsUsage?.getSessionId?.();
+  const appSession = window.WebMarsUsage?.getSessionId?.();
   if (!token) return;
   const key = `${cloudApiBase}:${cloudUser.id}:${token}`;
   if (linkedMetricsSession === key || linkingMetricsSession === key) return;
   linkingMetricsSession = key;
   const send = () => cloudRequestJson("/statistics/session", {
-    method: "POST", body: { session: token }, signal: AbortSignal.timeout(5000)
+    method: "POST", body: { session: token, app_session: appSession }, signal: AbortSignal.timeout(5000)
   });
   void send().catch(async (error) => {
     if (error.status && error.status < 500) throw error;
@@ -1682,7 +1684,8 @@ function linkCloudMetricsSession() {
     // Another tab may have switched accounts since this token was issued.
     if (error.status === 409 && linkingMetricsSession === key && !retriedMetricsOwnership) {
       retriedMetricsOwnership = true;
-      window.WebMarsUsage?.rotateSession?.();
+      if (typeof window.WebMarsUsage?.rotateAssociation === "function") window.WebMarsUsage.rotateAssociation();
+      else window.WebMarsUsage?.rotateSession?.();
     }
   })
     .finally(() => { if (linkingMetricsSession === key) linkingMetricsSession = ""; });
@@ -1714,11 +1717,13 @@ function setCloudSessionState(nextState, user = null, errorMessage = "") {
       linkedMetricsSession = "";
       linkingMetricsSession = "";
       retriedMetricsOwnership = false;
-      window.WebMarsUsage?.rotateSession?.();
+      if (typeof window.WebMarsUsage?.rotateAssociation === "function") window.WebMarsUsage.rotateAssociation();
+      else window.WebMarsUsage?.rotateSession?.();
     }
     metricsAccountId = nextAccount;
   }
   linkCloudMetricsSession();
+  if (cloudAuthState !== "authenticated" || cloudUser?.isAdmin !== true) usageStatisticsWindow?.revoke?.();
   window.dispatchEvent(new CustomEvent("webmars:cloud-session-changed"));
 }
 
@@ -5836,7 +5841,7 @@ function postExecutionSuccess(actionLabel, haltReason) {
 function postExecutionError(actionLabel, message, faultGroup, faultDetail = "run_other") {
   window.WebMarsFeedback?.outcome("run", message || "run_error");
   window.WebMarsUsage?.track("run_error");
-  if (faultGroup) window.WebMarsUsage?.track("run_fault_group", faultGroup);
+  window.WebMarsUsage?.track("run_fault_group", faultGroup || "other");
   window.WebMarsUsage?.track("operation_error", faultDetail);
   if (message) {
     postMarsRaw("{message}\n", {
@@ -9400,10 +9405,12 @@ async function openWelcomeDialog() {
 
 let usageStatisticsWindow = null;
 function openUsageStatistics() {
+  if (cloudAuthState !== "authenticated" || cloudUser?.isAdmin !== true) return false;
   if (!usageStatisticsWindow) {
-    usageStatisticsWindow = usageStatisticsModule.createUsageStatisticsWindow(refs, windowManager, translateText, () => toolManager.getTools());
+    usageStatisticsWindow = usageStatisticsModule.createUsageStatisticsWindow(refs, windowManager, translateText, () => toolManager.getTools(), () => cloudApiBase);
   }
   usageStatisticsWindow.open();
+  return true;
 }
 
 const commands = {
@@ -11568,6 +11575,15 @@ window.addEventListener("hashchange", () => {
   void handleLaunchRoute();
 });
 window.addEventListener("webmars:metrics-session", linkCloudMetricsSession);
+window.addEventListener("webmars:metrics-association", linkCloudMetricsSession);
+window.addEventListener("webmars:statistics-access-denied", () => {
+  if (cloudUser?.isAdmin === true) {
+    cloudUser = { ...cloudUser, isAdmin: false };
+    updateCloudStoreState();
+  }
+  usageStatisticsWindow?.revoke?.();
+  void refreshCloudSession({ silent: true });
+});
 window.WebMarsFeedback = moduleRegistry.feedback?.create({
   translate: translateText, dialog: runDialogForm, getApi: () => cloudApiBase,
   getProjectKey: () => projectIsOpen() ? String(projectState.id || projectState.rootPath) : "",

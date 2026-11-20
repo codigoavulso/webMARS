@@ -379,6 +379,7 @@ test("fatal module failures remain visible with a working reload button", async 
   const listeners = new Map(), timers = new Map();
   let reloads = 0;
   const window = {
+    performance: { now: () => 123 },
     addEventListener(name, callback) { listeners.set(name, callback); },
     dispatchEvent(event) { listeners.get(event.type)?.(event); },
     setTimeout(callback) { timers.set(1, callback); return 1; }, clearTimeout(id) { timers.delete(id); },
@@ -393,6 +394,8 @@ test("fatal module failures remain visible with a working reload button", async 
   vm.runInContext(bootstrap, context);
   vm.runInContext(fn(bundle, "dispatchLoaderEvent", "  ") + fn(bundle, "reportModuleFailure", "  ") + '; reportModuleFailure("broken.js")', context);
   assert.match(elements.get("webmars-loader-text").textContent, /broken.js/);
+  assert.equal(window.__webMarsStartupFailed, true);
+  assert.equal(window.__webMarsStartupFailureAtMs, 123);
   assert.equal(timers.size, 0);
   window.dispatchEvent({ type: "webmars:tools-ready" });
   const retry = document.getElementById("webmars-loader-retry");

@@ -1,15 +1,18 @@
 /* Ephemeral session heartbeat: no account identity, storage, UI, or runtime/program data. */
 (() => {
   "use strict";
+  // Version 4 owns local sampling and emits only session batches.
+  if (window.WebMarsUsage?.version === 4) return;
   if (typeof window.WebMarsUsage?.trackHeartbeat !== "function") return;
 
   const now = () => window.performance.now();
   const isActive = () => document.visibilityState === "visible";
   let lastSample = now();
+  const samplingStartedAt = lastSample;
   let lastPing = lastSample;
   let active = isActive();
   let activeMs = 0;
-  let sentSeconds = 0;
+  let sentMilliseconds = 0;
   let running = true;
   // Sampling also bounds time counted across browser/OS suspension. Reading
   // without typing counts; hidden tabs do not. A visible background tab still
@@ -23,19 +26,24 @@
   }
   function tick() {
     const time = sample();
-    if (!running || !active || time - lastPing < 60000) return;
+    const interval = lastPing - samplingStartedAt < 300000 ? 60000 : 300000;
+    if (!running || !active || time - lastPing < interval) return;
     lastPing = time;
     flush();
   }
   function flush() {
-    const activeSeconds = Math.floor(activeMs / 1000);
-    if (activeSeconds <= sentSeconds) return;
-    sentSeconds = activeSeconds;
+    const activeMilliseconds = Math.round(activeMs);
+    if (activeMilliseconds <= sentMilliseconds) return;
+    sentMilliseconds = activeMilliseconds;
     try {
-      window.WebMarsUsage.trackHeartbeat(activeSeconds);
+      if (typeof window.WebMarsUsage.trackHeartbeatMs === "function") {
+        window.WebMarsUsage.trackHeartbeatMs(activeMilliseconds);
+      } else {
+        window.WebMarsUsage.trackHeartbeat(activeMilliseconds / 1000);
+      }
     } catch { /* A failed metric must never affect the simulator. */ }
   }
-  document.addEventListener("visibilitychange", () => { sample(); if (!isActive()) flush(); });
+  document.addEventListener("visibilitychange", sample);
   window.addEventListener("webmars:metrics-session-ending", () => { lastPing = sample(); flush(); });
   window.addEventListener("pagehide", () => { sample(); flush(); running = false; active = false; });
   window.addEventListener("pageshow", () => {

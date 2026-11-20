@@ -14,6 +14,12 @@ experimental WASM/hybrid backend is no longer part of the application.
     URL so browser caches follow the release version.
 
 - `assets/js/app.bundle.js`
+  - Downloads known resources in parallel before evaluating scripts. A request
+    with no progress for 4000 ms is skipped temporarily; only after the normal
+    pass finishes are skipped or failed requests retried with refreshed cache.
+    Progress includes body chunks, so a long but advancing download is retained.
+    The retry allows 10000 ms of inactivity. Persistent script failures use the
+    existing startup error; an unavailable language manifest falls back to English.
   - Loads the script graph sequentially because modules share browser globals
     and must be initialized in a fixed order.
   - Loads the i18n core and generated MARS reference data first.
@@ -275,6 +281,14 @@ LEDs, seven-segment displays and the ANSI palette - deliberately stay literal so
 a device keeps looking like the hardware it emulates.
 
 ## Supporting directories
+
+Session telemetry is accumulated in `assets/js/usage-metrics.js`. Its v4
+transport emits only successful start, hourly and close summaries; local actions
+and five-second timing samples never send individual requests. The statistics
+window reads the separate compact-session aggregate (`part=sessions`), with
+period/audience caching. Legacy event aggregation remains available for older
+clients. See [usage-metrics.md](usage-metrics.md) for session boundaries,
+cohort interpretation, migration and processing diagnostics.
 
 - `assets/js/i18n/`: UI language packs and their manifest.
 - `tools/`: pluggable MARS-style tools registered through `MarsWebTools`;
