@@ -29,7 +29,7 @@ import {
 } from "./locale-catalogs.mjs";
 import { readBoundedJson } from "./read-bounded-json.mjs";
 import { readRegularLocaleFile, writeRegularLocaleFile } from "./locale-input-safety.mjs";
-import { fetchTranslationWithTimeout, retryAfterDelayMs } from "./translation-http.mjs";
+import { cancelResponseBody, fetchTranslationWithTimeout, retryAfterDelayMs } from "./translation-http.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sourceLanguage = "en";
@@ -116,6 +116,7 @@ async function requestTranslation(text, target, attempt = 0) {
   try {
     const response = await fetchTranslationWithTimeout(url, { headers: { "User-Agent": "webMARS locale generator" } });
     if (!response.ok) {
+      cancelResponseBody(response);
       if (!useAlternate && response.status === 429) {
         primaryThrottledUntil = Date.now() + 10 * 60 * 1000;
       }

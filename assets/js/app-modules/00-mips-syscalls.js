@@ -6,6 +6,7 @@
   if (registry.mipsSyscalls) return;
 
   const SYSCALL_MAX_FILES = 32;
+  const MAX_RANDOM_STREAMS = 65_536;
   const STDIN_FD = 0;
   const STDOUT_FD = 1;
   const STDERR_FD = 2;
@@ -144,10 +145,16 @@
   function createMipsSyscallDispatcher({
     localizeSyscallText, toHex, clamp32, cloneByteArray, textToBytes, MarsMemoryAccessError, syscallException
   }) {
+    const BYTE_TO_STRING_CHUNK_SIZE = 0x4000;
+
     function bytesToText(bytes) {
-      const payload = cloneByteArray(bytes);
+      // All call sites pass engine-owned snapshots or fresh syscall buffers;
+      // reading a Uint8Array is safe without cloning it first.
+      const payload = bytes instanceof Uint8Array ? bytes : cloneByteArray(bytes);
       let out = "";
-      for (let i = 0; i < payload.length; i += 1) out += String.fromCharCode(payload[i]);
+      for (let offset = 0; offset < payload.length; offset += BYTE_TO_STRING_CHUNK_SIZE) {
+        out += String.fromCharCode(...payload.subarray(offset, offset + BYTE_TO_STRING_CHUNK_SIZE));
+      }
       return out;
     }
 
@@ -239,17 +246,31 @@
       const writeBufferBytes = (address, values) => {
         const sourceLength = machine.getByteArrayLength(values);
         machine.assertBoundedSyscallAddressRange(address, sourceLength, "buffer");
-        const bytes = Array.from(values ?? [], (value) => value & 0xff);
+        const isNativeByteArray = values instanceof Uint8Array
+          && values[Symbol.iterator] === Uint8Array.prototype[Symbol.iterator];
+        const bytes = isNativeByteArray ? values : Array.from(values ?? [], (value) => value & 0xff);
         if (!bytes.length) return;
         machine.writeBytesAtomic(address, bytes);
-        bytes.forEach((value, index) => {
-          machine.notifyMemoryObservers("write", ((address >>> 0) + index) >>> 0, 1, value);
-        });
+        if (machine.activeRuntimeMemoryAccesses || (machine.memoryAccessObservers?.size ?? 0) > 0) {
+          for (let index = 0; index < bytes.length; index += 1) {
+            machine.notifyMemoryObservers("write", ((address >>> 0) + index) >>> 0, 1, bytes[index] & 0xff);
+          }
+        }
       };
 
       const streamKey = machine.registers[4] | 0;
+      const assertRandomStreamCapacity = () => {
+        if (machine.randomStreams.size >= MAX_RANDOM_STREAMS && !machine.randomStreams.has(streamKey)) {
+          machine.assertBoundedSyscallLength(
+            machine.randomStreams.size + 1,
+            MAX_RANDOM_STREAMS,
+            "random stream"
+          );
+        }
+      };
       const getStream = () => {
         if (!machine.randomStreams.has(streamKey)) {
+          assertRandomStreamCapacity();
           machine.markRandomStreamsDirty(streamKey);
           machine.randomStreams.set(
             streamKey,
@@ -259,6 +280,7 @@
         return machine.randomStreams.get(streamKey);
       };
       const setStream = (value) => {
+        assertRandomStreamCapacity();
         machine.markRandomStreamsDirty(streamKey);
         machine.randomStreams.set(streamKey, Math.trunc(Number(value)));
       };
@@ -884,9 +906,13 @@
       case 54: {
         const bufferAddress = machine.registers[5] >>> 0;
         const maxLength = machine.registers[6] | 0;
+        if (maxLength < 1) {
+          machine.setRegisterValue(5, -4);
+          return {};
+        }
         machine.assertBoundedSyscallAddressRange(
           bufferAddress,
-          Math.max(0, maxLength),
+          maxLength,
           "input string buffer"
         );
         const inputResult = promptInput(readMessage(4), "", { kind: "input-string", maxLength, forcePopup: true });
@@ -901,10 +927,6 @@
           return {};
         }
         const maxChars = Math.max(0, maxLength - 1);
-        if (maxLength < 1) {
-          machine.setRegisterValue(5, -4);
-          return {};
-        }
         const payload = input.slice(0, maxChars);
         const output = Array.from(
           { length: payload.length },
@@ -1299,6 +1321,7 @@
   registry.mipsSyscalls = Object.freeze({
     createMipsSyscallDispatcher,
     STDIN_FD, STDOUT_FD, STDERR_FD, FILE_OPEN_RDONLY, FILE_OPEN_WRONLY, SYSCALL_MAX_FILES,
+    maxRandomStreams: MAX_RANDOM_STREAMS,
     maxRandomState: Number(JAVA_RANDOM_MASK)
   });
 })(typeof window !== "undefined" ? window : globalThis);

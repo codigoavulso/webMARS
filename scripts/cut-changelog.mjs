@@ -27,9 +27,10 @@ import { hasUnmaskedHtmlElement } from "./changelog-translation-safety.mjs";
 import { commitChangelogUpdates } from "./changelog-commit.mjs";
 import { parseChangelogArguments } from "./cut-changelog-arguments.mjs";
 import { readBoundedJson } from "./read-bounded-json.mjs";
-import { fetchTranslationWithTimeout, retryAfterDelayMs } from "./translation-http.mjs";
+import { cancelResponseBody, fetchTranslationWithTimeout, retryAfterDelayMs } from "./translation-http.mjs";
 import { newChangelogBullets } from "./changelog-bullets.mjs";
 
+async function main() {
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const languages = [
@@ -100,6 +101,7 @@ async function requestTranslation(text, target, attempt = 0) {
   try {
     const response = await fetchTranslationWithTimeout(url, { headers: { "User-Agent": "webMARS locale generator" } });
     if (!response.ok) {
+      cancelResponseBody(response);
       if (!useAlternate && response.status === 429) {
         primaryThrottledUntil = Date.now() + 10 * 60 * 1000;
       }
@@ -238,3 +240,8 @@ if (checkOnly && needsCut > 0) {
 }
 if (!checkOnly) await commitChangelogUpdates(plannedUpdates, pending, changelogFileOperations(projectRoot));
 console.log(checkOnly ? "\nAll changelogs are already cut." : `\n${updated} changelog(s) cut to ${version}.`);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}

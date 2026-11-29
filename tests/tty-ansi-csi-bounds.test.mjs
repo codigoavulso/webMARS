@@ -62,3 +62,15 @@ test("an unterminated oversized CSI sequence is discarded without growing termin
   assert.equal(state.csiBuffer, "");
   assert.equal(state.cells[0].ch, "Z", "bytes after the discarded CSI terminator remain visible");
 });
+
+test("ESC cancels an incomplete CSI before starting the next escape sequence", () => {
+  const terminal = createTerminal();
+  terminal.feed("\x1b[1\x1b[31mZ");
+  const state = terminal.readTerminal();
+
+  assert.equal(state.parserState, "normal");
+  assert.equal(state.csiBuffer, "");
+  assert.equal(state.currentFg, 1, "the CSI after ESC must be parsed independently");
+  assert.equal(state.currentBold, false, "parameters from the cancelled CSI must be discarded");
+  assert.equal(state.cells[0].ch, "Z");
+});

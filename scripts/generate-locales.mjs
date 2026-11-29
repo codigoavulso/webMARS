@@ -8,11 +8,12 @@ import {
   technicalTokenSource, unmaskTechnicalText
 } from "./locale-catalogs.mjs";
 import { readBoundedJson } from "./read-bounded-json.mjs";
-import { fetchTranslationWithTimeout } from "./translation-http.mjs";
+import { cancelResponseBody, fetchTranslationWithTimeout } from "./translation-http.mjs";
 import {
   collectSharedExamplePaths, listRegularLocaleFiles, readRegularLocaleFile, writeRegularLocaleFile
 } from "./locale-input-safety.mjs";
 
+async function main() {
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sourceLanguage = "en";
 const uiOverrides = {
@@ -120,7 +121,10 @@ async function requestTranslation(text, target, attempt = 0) {
     const response = await fetchTranslationWithTimeout(url, {
       headers: { "User-Agent": "webMARS locale generator" }
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) {
+      cancelResponseBody(response);
+      throw new Error(`HTTP ${response.status}`);
+    }
     const translated = translatedPayload(await readBoundedJson(response));
     if (!translated) throw new Error("empty translation response");
     await delay(70);
@@ -502,3 +506,8 @@ for (const locale of generatedLocales) {
 }
 await updateLanguageManifests();
 console.log("Locale generation complete.");
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}

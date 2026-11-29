@@ -19,8 +19,8 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { access, lstat, mkdir, mkdtemp, open, readdir, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, relative, resolve, sep } from "node:path";
+import { access, lstat, mkdir, mkdtemp, open, opendir, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, parse, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { fetchWithTimeout } from "./translation-http.mjs";
@@ -31,6 +31,12 @@ const vendorRoot = resolve(projectRoot, "vendor/mars");
 const jarPath = resolve(vendorRoot, "Mars4_5.jar");
 const extractedRoot = resolve(vendorRoot, "extracted");
 const sourceManifestName = ".webmars-reference.json";
+export const MAX_REFERENCE_SOURCE_ENTRIES = 32_768;
+export const MAX_REFERENCE_SOURCE_FILES = 16_384;
+export const MAX_REFERENCE_SOURCE_DEPTH = 64;
+export const MAX_REFERENCE_RESPONSE_CHUNKS = 65_536;
+export const MAX_REFERENCE_SOURCE_FILE_BYTES = 16 * 1024 * 1024;
+export const MAX_REFERENCE_SOURCE_TOTAL_BYTES = 256 * 1024 * 1024;
 
 export const MARS_REFERENCE = Object.freeze({
   name: "MARS",
@@ -68,6 +74,20 @@ function assertPhysicalDirectory(info, path) {
   }
 }
 
+async function assertPhysicalDirectoryChain(path) {
+  const absolute = resolve(path);
+  const volumeRoot = parse(absolute).root;
+  let current = volumeRoot;
+  let info = await pathInfo(current);
+  assertPhysicalDirectory(info, current);
+  for (const segment of absolute.slice(volumeRoot.length).split(sep).filter(Boolean)) {
+    current = resolve(current, segment);
+    info = await pathInfo(current);
+    assertPhysicalDirectory(info, current);
+  }
+  return info;
+}
+
 function assertRegularFile(info, path) {
   if (!info || info.isSymbolicLink() || !info.isFile() || info.nlink !== 1) {
     throw new Error(`Reference path must be a regular, unlinked file: ${path}`);
@@ -75,7 +95,7 @@ function assertRegularFile(info, path) {
 }
 
 async function ensureVendorRoot(create = false) {
-  assertPhysicalDirectory(await pathInfo(projectRoot), projectRoot);
+  await assertPhysicalDirectoryChain(projectRoot);
   let directory = projectRoot;
   for (const segment of ["vendor", "mars"]) {
     directory = resolve(directory, segment);
@@ -131,15 +151,34 @@ async function readRegularFile(path, maximumBytes = 16 * 1024 * 1024) {
   }
 }
 
-export async function hashFile(path) {
+export async function hashFile(path, maximumBytes = MAX_REFERENCE_SOURCE_FILE_BYTES) {
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 0) {
+    throw new TypeError("Reference file byte limit must be a non-negative safe integer.");
+  }
+  const before = await lstat(path);
+  assertRegularFile(before, path);
+  if (before.size < 0 || before.size > maximumBytes) {
+    throw new Error(`Reference file exceeds ${maximumBytes} bytes: ${path}`);
+  }
   const handle = await openRegularFile(path);
   try {
+    const opened = await handle.stat();
+    if (opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== before.size) {
+      throw new Error(`Reference file changed while opening: ${path}`);
+    }
     const digest = createHash("sha256");
+    let size = 0;
     while (true) {
       const chunk = Buffer.alloc(1024 * 1024);
       const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
       if (!bytesRead) break;
+      size += bytesRead;
+      if (size > maximumBytes) throw new Error(`Reference file exceeds ${maximumBytes} bytes: ${path}`);
       digest.update(chunk.subarray(0, bytesRead));
+    }
+    const after = await handle.stat();
+    if (after.size !== opened.size || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs) {
+      throw new Error(`Reference file changed while reading: ${path}`);
     }
     return digest.digest("hex");
   } finally {
@@ -147,9 +186,24 @@ export async function hashFile(path) {
   }
 }
 
-export async function atomicReplaceFile(path, bytes) {
-  const parent = dirname(path);
-  assertPhysicalDirectory(await pathInfo(parent), parent);
+export async function atomicReplaceFile(path, bytes, root = projectRoot) {
+  path = resolve(path);
+  root = resolve(root);
+  const relativeTarget = relative(root, path);
+  if (!relativeTarget || relativeTarget === ".." || relativeTarget.startsWith(`..${sep}`) || isAbsolute(relativeTarget)) {
+    throw new Error(`Reference replacement target must be inside its trusted root: ${path}`);
+  }
+
+  // Check every directory component from the trusted root to the target's
+  // parent. lstat(parent) alone follows a linked ancestor (for example,
+  // vendor -> another directory, with a real mars/ below that link).
+  await assertPhysicalDirectoryChain(root);
+  let currentDirectory = root;
+  const parentSegments = relative(root, dirname(path)).split(sep).filter(Boolean);
+  for (const segment of parentSegments) {
+    currentDirectory = resolve(currentDirectory, segment);
+    assertPhysicalDirectory(await pathInfo(currentDirectory), currentDirectory);
+  }
   const target = await pathInfo(path);
   if (target && (target.isSymbolicLink() || !target.isFile() || target.nlink !== 1)) {
     throw new Error(`Refusing to replace an unsafe reference target: ${path}`);
@@ -166,10 +220,20 @@ export async function atomicReplaceFile(path, bytes) {
 }
 
 export async function buildSourceManifest(root, { allowReservedManifest = false } = {}) {
-  assertPhysicalDirectory(await pathInfo(root), root);
+  root = resolve(root);
+  await assertPhysicalDirectoryChain(root);
   const files = [];
-  async function visit(directory) {
-    const entries = await readdir(directory, { withFileTypes: true });
+  const inventory = { entries: 0, files: 0, bytes: 0 };
+  async function visit(directory, depth) {
+    const entries = [];
+    const directoryStream = await opendir(directory);
+    for await (const entry of directoryStream) {
+      inventory.entries += 1;
+      if (inventory.entries > MAX_REFERENCE_SOURCE_ENTRIES) {
+        throw new Error(`Reference source tree exceeds ${MAX_REFERENCE_SOURCE_ENTRIES} entries.`);
+      }
+      entries.push(entry);
+    }
     entries.sort((left, right) => left.name.localeCompare(right.name, "en"));
     for (const entry of entries) {
       const path = resolve(directory, entry.name);
@@ -181,16 +245,32 @@ export async function buildSourceManifest(root, { allowReservedManifest = false 
         continue;
       }
       if (entry.isDirectory()) {
+        if (depth >= MAX_REFERENCE_SOURCE_DEPTH) {
+          throw new Error(`Reference source tree exceeds the ${MAX_REFERENCE_SOURCE_DEPTH}-level depth limit.`);
+        }
         assertPhysicalDirectory(await lstat(path), path);
-        await visit(path);
+        await visit(path, depth + 1);
       } else if (entry.isFile()) {
+        const info = await lstat(path);
+        assertRegularFile(info, path);
+        if (info.size < 0 || info.size > MAX_REFERENCE_SOURCE_FILE_BYTES) {
+          throw new Error(`Reference source file exceeds ${MAX_REFERENCE_SOURCE_FILE_BYTES} bytes: ${name}`);
+        }
+        inventory.files += 1;
+        inventory.bytes += info.size;
+        if (inventory.files > MAX_REFERENCE_SOURCE_FILES) {
+          throw new Error(`Reference source tree exceeds ${MAX_REFERENCE_SOURCE_FILES} files.`);
+        }
+        if (inventory.bytes > MAX_REFERENCE_SOURCE_TOTAL_BYTES) {
+          throw new Error(`Reference source tree exceeds ${MAX_REFERENCE_SOURCE_TOTAL_BYTES} total bytes.`);
+        }
         files.push({ path: name, sha256: await hashFile(path) });
       } else {
         throw new Error(`Extracted reference contains an unsupported entry: ${name}`);
       }
     }
   }
-  await visit(root);
+  await visit(root, 0);
   return files;
 }
 
@@ -296,10 +376,15 @@ export async function readExactResponseBody(response, expectedBytes) {
   const reader = response.body.getReader();
   const chunks = [];
   let size = 0;
+  let chunkCount = 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      chunkCount += 1;
+      if (chunkCount > MAX_REFERENCE_RESPONSE_CHUNKS) {
+        throw new Error(`Download exceeds the ${MAX_REFERENCE_RESPONSE_CHUNKS}-chunk limit.`);
+      }
       if (size + value.byteLength > expectedBytes) {
         throw new Error(`Download exceeds expected size of ${expectedBytes} bytes.`);
       }
@@ -457,6 +542,6 @@ export function parseFetchMarsArguments(args) {
   return { verifyOnly: mode === "--verify", statusOnly: mode === "--status" };
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/").split("/").pop())) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await main();
 }

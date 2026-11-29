@@ -215,7 +215,7 @@ export const TOOL_DATA = [
     controls: "O mapa de endereços fica à esquerda nas janelas largas. Em janelas estreitas, os separadores dão acesso ao mapa, à memória, às chamadas e à atividade. Na memória, pode ir para um endereço, inspecionar uma palavra e passar de blocos a bits. Use Executar até para parar numa chamada, num retorno, num movimento de <code>$sp</code> ou quando uma palavra mudar.",
     interpretation: "O tamanho de um frame corresponde aos bytes que a função tem reservados naquele momento. Um frame pode ocupar 0 B. Abra um frame para ver as palavras e selecione uma para saltar para a memória. O gráfico usa os passos de execução no eixo horizontal.",
     protocol: "Observa instruções, registos e memória; também controla o runtime dentro das ações autorizadas.",
-    limits: "Assembly arbitrário pode usar convenções não reconhecidas e produzir frames heurísticos. Valide sempre com PC, <code>$sp</code> e fonte."
+    limits: "O Stack Visualizer acompanha até 4 096 frames em simultâneo. Se uma nova chamada ultrapassar esse limite, a ferramenta apresenta um aviso e suspende o seguimento das chamadas. O simulador continua a executar o programa. Em código com convenções de chamada próprias, confirme os frames indicados pelo PC, por <code>$sp</code> e pelas instruções da função."
   },
   {
     id: "system-clock",

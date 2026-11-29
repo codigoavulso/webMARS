@@ -34,6 +34,8 @@
   }
 
   const MAX_IMPORT_BYTES = 8 * 1024 * 1024;
+  const MAX_PROJECT_FILE_COUNT = 4096;
+  const MAX_PROJECT_METADATA_PATH_LENGTH = 1024;
   const MAX_PROJECT_PATH_SEGMENTS = 32 * 1024;
 
   function localRootPath(value) {
@@ -58,8 +60,23 @@
 
   function validateImportedProject(source, options = {}) {
     if (!source || typeof source !== "object" || Array.isArray(source) || !Array.isArray(source.files)
-      || source.files.length > 4096
-      || (source.folderPaths != null && (!Array.isArray(source.folderPaths) || source.folderPaths.length > 4096))) throw new Error(t("Failed to load file."));
+      || source.files.length > MAX_PROJECT_FILE_COUNT
+      || (source.folderPaths != null && (!Array.isArray(source.folderPaths) || source.folderPaths.length > MAX_PROJECT_FILE_COUNT))) throw new Error(t("Failed to load file."));
+    for (const field of ["name", "rootPath"]) {
+      if (source[field] == null) continue;
+      const value = String(source[field]);
+      if (value.length > MAX_PROJECT_METADATA_PATH_LENGTH || /[\x00-\x1f\x7f]/.test(value)) {
+        throw new Error(t("Failed to load file."));
+      }
+    }
+    if (source.rootPath != null && String(source.rootPath).trim()) {
+      const rootPath = String(source.rootPath).trim().replaceAll("\\", "/");
+      const rootSegments = rootPath.split("/");
+      if (rootPath.startsWith("/") || /^[a-z]:/i.test(rootPath)
+        || rootSegments.some((segment) => !segment.trim() || segment !== segment.trim() || [".", ".."].includes(segment))) {
+        throw new Error(t("Failed to load file."));
+      }
+    }
     let totalPathSegments = 0;
     for (const folder of source.folderPaths ?? []) {
       if (typeof folder !== "string" || folder.length > 1024 || /[\x00-\x1f\x7f]/.test(folder)) {
@@ -97,6 +114,19 @@
     const candidate = { ...project, files };
     validateImportedProject(candidate, { allowLegacyFiles: true });
     return { files, folderPaths: candidate.folderPaths ?? [] };
+  }
+
+  function projectFilesFromMap(files) {
+    if (!files || typeof files !== "object" || Array.isArray(files)) {
+      throw new Error(t("Failed to load file."));
+    }
+    const entries = [];
+    for (const path in files) {
+      if (!Object.prototype.hasOwnProperty.call(files, path)) continue;
+      if (entries.length >= MAX_PROJECT_FILE_COUNT) throw new Error(t("Failed to load file."));
+      entries.push({ path, source: files[path] });
+    }
+    return entries;
   }
 
   function localProject(entry, index = 0) {
@@ -176,6 +206,19 @@
     return String(root.WebMarsModules?.publicLibrary?.config?.backMarsApiBase || root.WebMarsConfig?.backMarsApiBase || "").replace(/\/$/, "");
   }
 
+  function cloudProjectApiPath(id) {
+    const makePath = root.WebMarsModules?.cloudClient?.cloudProjectPath;
+    if (typeof makePath !== "function") throw new Error("Cloud project path validator is unavailable.");
+    return makePath(id);
+  }
+
+  function publicationApiPath(slug, revision) {
+    const makePath = root.WebMarsModules?.publicLibrary?.publicationApiPath;
+    const path = typeof makePath === "function" ? makePath(slug, revision) : "";
+    if (!path) throw new Error(t("Failed to load file."));
+    return path;
+  }
+
   async function requestJson(path, { signal, cloudScope, ...options } = {}) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
@@ -219,9 +262,9 @@
 
   async function loadPublication(item, signal) {
     if (item.source?.project) return item.source;
-    const path = `/publications/${encodeURIComponent(item.path)}`;
+    const path = publicationApiPath(item.path);
     const pinned = item.location === "mine" && item.source?.latestRevision
-      ? `${path}/revisions/${encodeURIComponent(item.source.latestRevision)}` : null;
+      ? publicationApiPath(item.path, item.source.latestRevision) : null;
     const options = { signal, cloudScope: item.cloudScope, credentials: item.location === "mine" ? "include" : "omit" };
     if (pinned && item.source.status === "archived") return (await requestJson(pinned, options)).publication;
     try { return (await requestJson(path, options)).publication; }
@@ -434,7 +477,7 @@
           let project;
           let metadata = null;
           if (item.location === "cloud") {
-            const result = await requestJson(`/projects/${encodeURIComponent(item.source.id)}`, {
+            const result = await requestJson(cloudProjectApiPath(item.source.id), {
               cloudScope: item.cloudScope, signal: controller.signal
             });
             project = result?.project?.project;
@@ -445,7 +488,7 @@
           } else project = item.source;
           if (!isCurrent()) return;
           let files = project?.files;
-          if (files && !Array.isArray(files)) files = Object.entries(files).map(([path, source]) => ({ path, source }));
+          if (files && !Array.isArray(files)) files = projectFilesFromMap(files);
           if (!Array.isArray(files)) throw new Error(t("Failed to load file."));
           documents.set(node.key, { ...prepareRemoteProjectDocument(project, files), metadata });
         }
@@ -708,16 +751,29 @@
 
     async function restore(item) {
       if (!item || item.location !== "trash") return;
+      const request = state.request;
       if (!await root.WebMarsProjectManagerBridge?.hydrateLocalTrash?.()) {
-        state.error = t("Could not restore the project."); renderList(); return;
+        if (request === state.request && state.location === "trash") {
+          state.error = t("Could not restore the project."); renderList();
+        }
+        return;
       }
       const library = (await readLocalProjectsAsync()).map((entry) => entry.source);
       const current = readTrash().find(entry => entry.id === item.id);
       if (!current || !root.WebMarsProjectManagerBridge?.restoreLocal?.(prepareLocalCopy(current.source, library), current.id)) {
-        state.error = t("Could not restore the project."); renderList(); return;
+        if (request === state.request && state.location === "trash") {
+          state.error = t("Could not restore the project."); renderList();
+        }
+        return;
       }
-      state.location = "local";
-      void load();
+      if (request === state.request && state.location === "trash") {
+        state.location = "local";
+        void load();
+      } else if (state.location === "trash" || state.location === "local") {
+        // The restore is a user-initiated storage action, so let it finish, but
+        // refresh the current local view without overriding newer navigation.
+        void load();
+      }
     }
 
     function startBlobDownload(blob, filename) {
@@ -736,7 +792,7 @@
       try {
         let project = item.source;
         if (item.location === "cloud") {
-          const record = await requestJson(`/projects/${encodeURIComponent(item.source?.id ?? item.source?.numericId)}`, {
+          const record = await requestJson(cloudProjectApiPath(item.source?.id ?? item.source?.numericId), {
             cloudScope: item.cloudScope, signal: state.controller?.signal
           });
           project = record?.project?.project || record?.project;

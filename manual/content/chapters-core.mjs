@@ -707,6 +707,7 @@ int main(void) {
         title: "Tipo, espaçamento e realce",
         content: html`
           <p><strong>Definições → Interface…</strong> controla tamanho de letra, altura/espaçamento e opções de realce. Estes valores afetam apresentação, não a semântica do programa. O tema aplica-se à área de trabalho, ferramentas e ajuda incorporada.</p>
+          <p>Se a fonte ultrapassar 20 000 linhas ou 262 144 unidades de código UTF-16, o editor passa a texto simples. Pode continuar a editar o ficheiro e a consultar a linha e a coluna do cursor na barra de estado. O realce de sintaxe e a numeração na margem reaparecem quando a fonte volta a ficar dentro de ambos os limites.</p>
           <p>Para projeção, aumente o tipo e use o Screen Magnifier para uma região pequena. Para screenshots do manual, mantenha 100% de zoom e o perfil documentado em <code>SCREENSHOTS.md</code>.</p>
         `
       },

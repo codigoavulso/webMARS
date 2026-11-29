@@ -7,6 +7,84 @@
     ));
   }
 
+  function shouldProcessResolvedStep(access, countingInstructions, queuedInputCanProgress) {
+    return Boolean(access) || countingInstructions || queuedInputCanProgress;
+  }
+
+  function createKeyQueue(initialCapacity = 16) {
+    if (!Number.isSafeInteger(initialCapacity) || initialCapacity < 1) {
+      throw new RangeError("Keyboard queue capacity must be a positive safe integer.");
+    }
+    let values = new Array(initialCapacity);
+    let head = 0;
+    let length = 0;
+
+    function ensureSpace() {
+      if (length < values.length) return;
+      const expanded = new Array(values.length * 2);
+      for (let index = 0; index < length; index += 1) {
+        expanded[index] = values[(head + index) % values.length];
+      }
+      values = expanded;
+      head = 0;
+    }
+
+    return {
+      get length() { return length; },
+      get(index) {
+        return Number.isInteger(index) && index >= 0 && index < length
+          ? values[(head + index) % values.length]
+          : undefined;
+      },
+      push(value) {
+        ensureSpace();
+        values[(head + length) % values.length] = value;
+        length += 1;
+        return length;
+      },
+      shift() {
+        if (length === 0) return undefined;
+        const value = values[head];
+        values[head] = undefined;
+        head = (head + 1) % values.length;
+        length -= 1;
+        if (length === 0) head = 0;
+        return value;
+      },
+      pop() {
+        if (length === 0) return undefined;
+        const index = (head + length - 1) % values.length;
+        const value = values[index];
+        values[index] = undefined;
+        length -= 1;
+        if (length === 0) head = 0;
+        return value;
+      },
+      unshift(value) {
+        ensureSpace();
+        head = (head + values.length - 1) % values.length;
+        values[head] = value;
+        length += 1;
+        return length;
+      }
+    };
+  }
+
+  function recordKeyQueueChange(delta, type, value) {
+    if (!delta) return;
+    if (!Array.isArray(delta.keyQueueChanges)) delta.keyQueueChanges = [];
+    delta.keyQueueChanges.push({ type, value: value & 0xff });
+  }
+
+  function applyInverseKeyQueueChanges(queue, changes) {
+    if (!Array.isArray(changes)) return;
+    for (let index = changes.length - 1; index >= 0; index -= 1) {
+      const change = changes[index];
+      if (change?.type === "enqueue") queue.pop();
+      else if (change?.type === "dequeue") queue.unshift(change.value & 0xff);
+    }
+  }
+
   const i18n = host.i18n || window.WebMarsI18n;
   const t = i18n?.t?.bind(i18n)
     || (typeof translateText === "function" ? translateText : formatFallback);
@@ -180,7 +258,7 @@
       let cursorX = 0;
       let cursorY = 0;
       let terminalBuffer = [];
-      let keyQueue = [];
+      let keyQueue = createKeyQueue();
       let countingInstructions = false;
       let instructionCount = 0;
       let delayLimit = 0;
@@ -201,7 +279,7 @@
           rows = Math.max(1, Number(delta.rows) || rows || 1);
           cursorX = Math.max(0, Math.min(columns - 1, Number(delta.cursorX) || 0));
           cursorY = Math.max(0, Math.min(rows - 1, Number(delta.cursorY) || 0));
-          keyQueue = Array.isArray(delta.keyQueue) ? delta.keyQueue.map((value) => value & 0xff) : [];
+          applyInverseKeyQueueChanges(keyQueue, delta.keyQueueChanges);
           countingInstructions = delta.countingInstructions === true;
           instructionCount = Number(delta.instructionCount) || 0;
           delayLimit = Number(delta.delayLimit) || 0;
@@ -367,7 +445,6 @@
           cursorY,
           selectionStart: Number(displayArea.selectionStart) || 0,
           selectionEnd: Number(displayArea.selectionEnd) || 0,
-          keyQueue: keyQueue.slice(),
           countingInstructions,
           instructionCount,
           delayLimit,
@@ -547,12 +624,13 @@
         updateTitles();
       }
 
-      function feedReceiverFromQueue() {
+      function feedReceiverFromQueue(delta = activeDisplayDelta) {
         if (!connected || !keyQueue.length) return;
         const { RECEIVER_CONTROL, RECEIVER_DATA } = addresses();
         if (isReadyBitSet(RECEIVER_CONTROL)) return;
 
         const value = keyQueue.shift() | 0;
+        recordKeyQueueChange(delta, "dequeue", value);
         writeByteSafe(RECEIVER_DATA, value & 0xff);
         writeByteSafe(RECEIVER_CONTROL, readyBitSet(RECEIVER_CONTROL));
         if ((readByteSafe(RECEIVER_CONTROL) & 0x2) !== 0) {
@@ -562,15 +640,18 @@
 
       function queueKey(value) {
         if (!Number.isFinite(value)) return;
-        ensureHistoryDelta(getSnapshotStep());
-        keyQueue.push(value & 0xff);
-        feedReceiverFromQueue();
+        const delta = ensureHistoryDelta(getSnapshotStep());
+        const byte = value & 0xff;
+        keyQueue.push(byte);
+        recordKeyQueueChange(delta, "enqueue", byte);
+        feedReceiverFromQueue(delta);
       }
 
       function processResolvedStep(access, targetStep, tickInstruction = true) {
         if (!connected) return;
         const { RECEIVER_DATA, RECEIVER_CONTROL, TRANSMITTER_DATA, TRANSMITTER_CONTROL } = addresses();
-        const mayMutate = Boolean(access) || countingInstructions || keyQueue.length > 0;
+        const queuedInputCanProgress = keyQueue.length > 0 && !isReadyBitSet(RECEIVER_CONTROL);
+        const mayMutate = shouldProcessResolvedStep(access, countingInstructions, queuedInputCanProgress);
         if (!mayMutate) return;
         const delta = ensureHistoryDelta(targetStep);
         activeDisplayDelta = delta;
@@ -651,7 +732,7 @@
 
       function doReset() {
         history.clear(getSnapshotStep());
-        keyQueue = [];
+        keyQueue = createKeyQueue();
         countingInstructions = false;
         instructionCount = 0;
         delayLimit = 0;

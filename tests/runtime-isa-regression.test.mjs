@@ -533,7 +533,7 @@ test("assembler rejects immediate operands outside their encoded field domains",
   }
 });
 
-test("BGEZAL and BLTZAL write the link register even when the branch is not taken", async () => {
+test("BGEZAL and BLTZAL preserve the link register when the branch is not taken", async () => {
   const cases = [
     ["bgezal", -1],
     ["bltzal", 0]
@@ -565,10 +565,7 @@ target:
       const result = engine.step({ includeSnapshot: false });
       assert.equal(result.ok, true);
       assert.equal(result.exception, false);
-      assert.equal(
-        registers(engine)[31] >>> 0,
-        ((branch.address >>> 0) + (delayedBranching ? 8 : 4)) >>> 0
-      );
+      assert.equal(registers(engine)[31], 99);
       assert.equal(engine.getSnapshot().pc >>> 0, ((branch.address >>> 0) + 4) >>> 0);
     }
   }

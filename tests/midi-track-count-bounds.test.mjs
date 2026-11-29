@@ -18,5 +18,5 @@ test("MIDI track counts are bounded before allocating tracks or exporting", () =
   ]);
   assert.throws(() => midi.readMidi(header), /cannot exceed 1024 tracks/);
   const oversized = { ...midi.emptyMidi(), tracks: Array.from({ length: midi.MAX_TRACKS + 1 }, () => ({ endTick: 0, events: [] })) };
-  assert.throws(() => midi.writeMidi(oversized), /Track count/);
+  assert.throws(() => midi.writeMidi(oversized), /MIDI projects cannot exceed 1024 tracks/);
 });

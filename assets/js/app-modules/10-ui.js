@@ -3415,7 +3415,7 @@ function createDialogSystem(windowManager, desktop, options = {}) {
           </label>`);
       }).join("");
       return `
-        <section class="${sectionClasses}">
+        <section class="${escapeHtml(sectionClasses)}">
           ${title ? `<h3 class="dialog-form-section-title">${escapeHtml(title)}</h3>` : ""}
           ${description ? `<p class="dialog-form-section-description">${escapeHtml(description)}</p>` : ""}
           <div class="dialog-form-fields">${fieldsMarkup}</div>
@@ -4592,6 +4592,9 @@ function createMessagesPane(refs, limit) {
     return text.slice(Math.max(trimCut, overflow));
   };
   const queuedInputs = [];
+  const MAX_QUEUED_INPUT_COUNT = 1024;
+  const MAX_QUEUED_INPUT_CHARACTERS = 1024 * 1024;
+  let queuedInputCharacters = 0;
   let pendingPrompt = "";
   let onInputSubmitted = null;
   const buffers = new Map();
@@ -4656,6 +4659,49 @@ function createMessagesPane(refs, limit) {
     scheduleFlush();
   };
 
+  const appendMany = (node, messages) => {
+    if (!node || !Array.isArray(messages) || messages.length === 0) return;
+    const parts = messages.map((message) => String(message ?? ""));
+    const current = getBuffer(node);
+    let retainedLength = current.length;
+    let droppedLength = 0;
+    for (const part of parts) {
+      retainedLength += part.length;
+      if (retainedLength > limit) {
+        // Mirror trim() after each append without repeatedly concatenating the
+        // full buffer. Keep its hysteresis so existing output trimming stays
+        // unchanged when many small messages arrive in one tick.
+        const drop = Math.min(retainedLength, Math.max(trimCut, retainedLength - limit));
+        droppedLength += drop;
+        retainedLength -= drop;
+      }
+    }
+    if (droppedLength === 0) {
+      setBuffer(node, `${current}${parts.join("")}`);
+    } else {
+      // Retain only the final suffix, without first creating a potentially
+      // huge current-buffer-plus-output string.
+      let skip = droppedLength;
+      const suffix = [];
+      if (skip < current.length) {
+        suffix.push(current.slice(skip));
+        skip = 0;
+      } else {
+        skip -= current.length;
+      }
+      for (const part of parts) {
+        if (skip >= part.length) {
+          skip -= part.length;
+          continue;
+        }
+        suffix.push(part.slice(skip));
+        skip = 0;
+      }
+      setBuffer(node, suffix.join(""));
+    }
+    scheduleFlush();
+  };
+
   const refreshInputPlaceholder = () => {
     if (!refs.messages.runInput) return;
     const suffix = pendingPrompt
@@ -4676,7 +4722,15 @@ function createMessagesPane(refs, limit) {
     const field = refs.messages.runInput;
     if (!(field instanceof HTMLInputElement)) return;
     const value = field.value;
+    if (queuedInputs.length >= MAX_QUEUED_INPUT_COUNT
+        || value.length > MAX_QUEUED_INPUT_CHARACTERS - queuedInputCharacters) {
+      field.setCustomValidity?.(translateText("Input queue is full. Wait for the program to consume queued input."));
+      field.reportValidity?.();
+      return;
+    }
+    field.setCustomValidity?.("");
     queuedInputs.push(value);
+    queuedInputCharacters += value.length;
     field.value = "";
     pendingPrompt = "";
     refreshInputPlaceholder();
@@ -4695,6 +4749,9 @@ function createMessagesPane(refs, limit) {
     scheduleFlush();
   });
   refs.messages.runSend?.addEventListener("click", queueInput);
+  refs.messages.runInput?.addEventListener("input", () => {
+    refs.messages.runInput?.setCustomValidity?.("");
+  });
   refs.messages.runInput?.addEventListener("keydown", (event) => {
     if (event.key !== "Enter") return;
     event.preventDefault();
@@ -4711,6 +4768,17 @@ function createMessagesPane(refs, limit) {
     postRun: (msg, options = {}) => {
       append(refs.messages.run, maybeTranslate(msg, options.translate !== false));
       if (options.activate !== false) refs.tabs.messages.activate("panel-run-io");
+    },
+    postRunBatch: (entries) => {
+      if (!Array.isArray(entries) || entries.length === 0) return;
+      const messages = entries.map((entry) => {
+        if (entry && typeof entry === "object") {
+          return maybeTranslate(entry.text || "", entry.translate !== false);
+        }
+        return maybeTranslate(entry || "");
+      });
+      appendMany(refs.messages.run, messages);
+      refs.tabs.messages.activate("panel-run-io");
     },
     clear() {
       if (activePanelId() === "panel-run-io") {
@@ -4740,13 +4808,19 @@ function createMessagesPane(refs, limit) {
     },
     consumeInput() {
       if (!queuedInputs.length) return null;
-      return queuedInputs.shift();
+      const value = queuedInputs.shift();
+      queuedInputCharacters = Math.max(0, queuedInputCharacters - value.length);
+      return value;
     },
     clearInputRequest({ discardQueued = false } = {}) {
       pendingPrompt = "";
-      if (discardQueued) queuedInputs.length = 0;
+      if (discardQueued) {
+        queuedInputs.length = 0;
+        queuedInputCharacters = 0;
+      }
       if (refs.messages.runInput instanceof HTMLInputElement) {
         if (discardQueued) refs.messages.runInput.value = "";
+        refs.messages.runInput.setCustomValidity("");
         refs.messages.runInput.inputMode = "text";
         refs.messages.runInput.enterKeyHint = "send";
       }

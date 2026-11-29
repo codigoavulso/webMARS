@@ -252,6 +252,10 @@
 
     function flushRunOutputMessages(entries) {
       if (!Array.isArray(entries) || !entries.length) return;
+      if (typeof messagesPane.postRunBatch === "function") {
+        messagesPane.postRunBatch(entries);
+        return;
+      }
       entries.forEach((entry) => {
         if (entry && typeof entry === "object") {
           messagesPane.postRun(entry.text || "", { translate: entry.translate !== false });

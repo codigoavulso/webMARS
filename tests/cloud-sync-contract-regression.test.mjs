@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadScripts } from "./helpers/engines.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const runtimePath = resolve(projectRoot, "assets/js/app-modules/20-app-runtime.js");
@@ -41,6 +42,21 @@ test("legacy cloud file maps round-trip through the current project envelope", (
   assert.equal(envelope.kind, "webmars-project");
   assert.equal(envelope.version, 1);
   assert.deepEqual(cloud.deserializeProjectFromCloudDocument(envelope), project);
+});
+
+test("legacy cloud file maps stop at the project limit without reading overflow values", () => {
+  const cloud = createCloudProjects(createWorkspace());
+  const files = {};
+  for (let index = 0; index < 4096; index += 1) files[`file-${index}.s`] = "nop";
+  let overflowRead = false;
+  Object.defineProperty(files, "overflow.s", {
+    enumerable: true,
+    get() { overflowRead = true; throw new Error("read beyond the project file limit"); }
+  });
+
+  const project = cloud.deserializeProjectFromCloudDocument({ name: "bounded", files });
+  assert.equal(project.files.length, 4096);
+  assert.equal(overflowRead, false);
 });
 
 test("the cached cloud document and its version token change together", () => {
@@ -85,10 +101,12 @@ test("Cloud recycling sends the selected item's version", async () => {
   const source = await readFile(runtimePath, "utf8");
   const request = source.match(/^async function requestProjectManagerCloudJson\([\s\S]*?\n\}/m)[0];
   const action = source.match(/^  async action\(action, item\) \{[\s\S]*?\n  \}/m)[0];
+  const { WebMarsModules } = await loadScripts(["assets/js/app-modules/19-cloud-client.js"]);
   const scope = {};
   const calls = [];
   const context = vm.createContext({
     projectManagerCloudScope: scope, DOMException,
+    cloudProjectPath: WebMarsModules.cloudClient.cloudProjectPath,
     translateText: String, requestConfirmDialog: async () => true,
     async cloudRequestJson(path, options) {
       calls.push([path, options.method, options.headers["If-Match"]]);

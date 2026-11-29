@@ -25,13 +25,13 @@
 //   node scripts/mutation-test.mjs --no-write     leave docs/mutation-report.md alone
 
 import { execFile } from "node:child_process";
-import { writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { writeDocumentationReport } from "./write-documentation-report.mjs";
 import { parseMutationTestArguments } from "./mutation-test-arguments.mjs";
+import { readMutationFile, writeMutationFile as writeMutationTarget } from "./mutation-file-safety.mjs";
 
 const run = promisify(execFile);
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -215,9 +215,9 @@ async function runSlice(files) {
 // that could finish after the original source has been put back.
 let activeMutation = null;
 
-function writeMutationFile(path, content) {
+function writeMutationFile(path, content, identity = activeMutation?.identity) {
   for (let attempt = 0; ; attempt += 1) {
-    try { writeFileSync(path, content, "utf8"); return; }
+    try { writeMutationTarget(path, content, identity); return; }
     catch (error) {
       // Windows scanners can briefly lock a source file after the test worker
       // exits. Restoration must finish before the next mutant or normal test.
@@ -230,7 +230,7 @@ function writeMutationFile(path, content) {
 
 function restoreMutation(mutation = activeMutation) {
   if (!mutation) return;
-  writeMutationFile(mutation.path, mutation.original);
+  writeMutationFile(mutation.path, mutation.original, mutation.identity);
   if (activeMutation === mutation) activeMutation = null;
 }
 
@@ -269,12 +269,12 @@ function applyEdits(source, edits) {
 
 async function evaluate(mutant) {
   const path = resolve(projectRoot, mutant.file);
-  const original = await readFile(path, "utf8");
+  const { content: original, identity } = readMutationFile(path);
   const edits = mutant.edits || [{ find: mutant.find, replace: mutant.replace }];
   const { mutated, error } = applyEdits(original, edits);
   if (error) return { ...mutant, outcome: "invalid", detail: error };
 
-  const mutation = { file: mutant.file, path, original };
+  const mutation = { file: mutant.file, path, original, identity };
   activeMutation = mutation;
   try {
     writeMutationFile(path, mutated);
@@ -419,11 +419,13 @@ async function main() {
   if (survived.length || invalid.length) process.exitCode = 1;
 }
 
-try {
-  await main();
-} catch (error) {
-  process.stderr.write(`[mutation] ${error instanceof Error ? error.message : String(error)}\n`);
-  process.exitCode = 1;
-} finally {
-  restoreMutation();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    await main();
+  } catch (error) {
+    process.stderr.write(`[mutation] ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
+  } finally {
+    restoreMutation();
+  }
 }

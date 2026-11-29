@@ -8,7 +8,7 @@ const { WebMarsModules } = await loadScripts([
   "assets/js/app-modules/19-http-response.js",
   "assets/js/app-modules/19-public-library.js",
   "assets/js/app-modules/19-cloud-client.js"
-], { URL, URLSearchParams, TextDecoder, fetch: (...args) => publicFetch(...args) });
+], { URL, URLSearchParams, TextDecoder, AbortController, setTimeout, clearTimeout, fetch: (...args) => publicFetch(...args) });
 const { parseTimestampValue } = createCloudProjects(createWorkspace());
 
 function client(overrides = {}) {
@@ -53,9 +53,10 @@ test("JSON requests preserve credentials, context, version headers, cancellation
   const [first] = calls;
   assert.equal(first.url, "/api/projects/17");
   assert.deepEqual({ ...first.options }, {
-    method: "PUT", credentials: "include", mode: "same-origin", redirect: "error", signal, body: '{"name":"lab.p"}',
+    method: "PUT", credentials: "include", mode: "same-origin", redirect: "error", signal: first.options.signal, body: '{"name":"lab.p"}',
     headers: first.options.headers
   });
+  assert.notEqual(first.options.signal, signal);
   assert.deepEqual({ ...first.options.headers }, {
     Accept: "application/json", "X-WebMARS-Context": "internal", "If-Match": "v2", "Content-Type": "application/json"
   });

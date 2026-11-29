@@ -14,6 +14,10 @@ const projectRoot = resolve(import.meta.dirname, "..");
 const runtime = await readFile(resolve(projectRoot, "assets/js/app-modules/20-app-runtime.js"), "utf8");
 const manager = await readFile(resolve(projectRoot, "assets/js/app-modules/21-project-manager.js"), "utf8");
 const repository = await readFile(resolve(projectRoot, "assets/js/app-modules/20-project-repository.js"), "utf8");
+const { WebMarsModules } = await loadScripts([
+  "assets/js/app-modules/19-cloud-client.js",
+  "assets/js/app-modules/19-public-library.js"
+]);
 const LIBRARY = "mars45-web-project-library-v1", ACTIVE = "mars45-web-project-v1", TRASH = "webmars-project-trash-v1";
 const sample = (name = "test") => ({ id: name, rootPath: `${name}.p`, name, files: [{ path: "main.s", source: "nop" }] });
 const fn = (source, name, indent = "") => {
@@ -165,6 +169,33 @@ test("remote project documents enforce path and tree complexity limits before re
   assert.throws(() => context.prepareRemoteProjectDocument(complexTree, complexTree.files), /Failed to load file/);
 });
 
+test("project text classification preserves replacement-character corruption thresholds", () => {
+  const context = vm.createContext({
+    normalizeProjectPath: value => value,
+    isSupportedProjectFilePath: value => value.endsWith(".s")
+  });
+  vm.runInNewContext(fn(runtime, "classifyProjectFileContent"), context);
+
+  assert.equal(context.classifyProjectFileContent("main.s", "\uFFFD".repeat(13)).reason, "corrupted");
+  assert.equal(context.classifyProjectFileContent("main.s", "\uFFFD" + "a".repeat(198)).reason, "corrupted");
+  assert.equal(context.classifyProjectFileContent("main.s", "\uFFFD".repeat(12) + "a".repeat(2988)).ok, true);
+});
+
+test("remote file-map conversion rejects overflow before reading its values", () => {
+  const context = vm.createContext({ t: value => value, MAX_PROJECT_FILE_COUNT: 4096 });
+  vm.runInNewContext(fn(manager, "projectFilesFromMap", "  "), context);
+  const files = {};
+  for (let index = 0; index < 4096; index += 1) files[`file-${index}.s`] = "nop";
+  let overflowRead = false;
+  Object.defineProperty(files, "overflow.s", {
+    enumerable: true,
+    get() { overflowRead = true; throw new Error("read beyond the project file limit"); }
+  });
+
+  assert.throws(() => context.projectFilesFromMap(files), /Failed to load file/);
+  assert.equal(overflowRead, false);
+});
+
 test("disk project import does not open the incoming project if saving the active project fails", async () => {
   const start = runtime.indexOf('fileInput.addEventListener("change", async (event) => {');
   const end = runtime.indexOf("\nexecutePane.onToggleBreakpoint", start);
@@ -248,6 +279,7 @@ test("manager Cloud open must keep the current editor when local persistence fai
   const context = vm.createContext({
     window: { addEventListener(_type, callback) { handler = callback; } },
     projectManagerCloudScope: cloudScope,
+    cloudProjectPath: WebMarsModules.cloudClient.cloudProjectPath,
     requestProjectManagerCloudJson: async () => ({ project: { project: sample("incoming") } }),
     deserializeProjectFromCloudDocument: project => project,
     projectIsOpen: () => true,
@@ -859,8 +891,11 @@ test("project descriptor import rejects file paths that normalize ambiguously", 
 
 test("archived publications use the same pinned loader for browsing, opening and exporting", async () => {
   const calls = [];
-  const context = vm.createContext({ requestJson: async path => { calls.push(path); return { publication: { project: sample() } }; } });
-  vm.runInContext(fn(manager, "loadPublication", "  "), context);
+  const context = vm.createContext({
+    root: { WebMarsModules: { publicLibrary: WebMarsModules.publicLibrary } },
+    requestJson: async path => { calls.push(path); return { publication: { project: sample() } }; }
+  });
+  vm.runInContext(fn(manager, "publicationApiPath", "  ") + "\n" + fn(manager, "loadPublication", "  "), context);
   context.item = { location: "mine", path: "example", source: { status: "archived", latestRevision: 3 } };
   await vm.runInContext("loadPublication(item)", context);
   assert.equal(calls[0], "/publications/example/revisions/3");

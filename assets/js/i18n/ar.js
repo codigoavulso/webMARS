@@ -297,6 +297,7 @@
   "No labels": "لا تسميات",
   "Condition Flags:": "أعلام الحالة:",
   "Type input for syscall and press Enter": "اكتب إدخال syscall ثم اضغط على Enter",
+  "Input queue is full. Wait for the program to consume queued input.": "قائمة انتظار الإدخال ممتلئة. انتظر حتى يقرأ البرنامج البيانات الموجودة فيها.",
   "Clear the Mars Messages area": "قم بمسح منطقة رسائل المريخ",
   "Clear the Run I/O area": "امسح منطقة تشغيل الإدخال/الإخراج",
   " ({prompt})": "({prompt})",
@@ -2197,6 +2198,8 @@
     "$sp is outside the stack region.": "$sp موجود خارج منطقة المكدس.",
     "{address} changed from {before} to {after}": "تم تغيير {address} من {before} إلى {after}",
     "Read {address} below $sp ({sp}): this address is outside the currently reserved stack.": "اقرأ {address} أدناه $sp ({sp}): هذا العنوان خارج المكدس المحجوز حاليًا.",
-    "Possible pointer to {segment}{label}.": "مؤشر محتمل إلى {segment} {label}."
+    "Possible pointer to {segment}{label}.": "مؤشر محتمل إلى {segment} {label}.",
+    "[{fileName}] {reason}": "[ملف {fileName}] {reason}",
+    "Maximum execution steps must be a non-negative integer.": "يجب أن يكون الحد الأقصى لخطوات التنفيذ عددًا صحيحًا غير سالب."
   });
 })();

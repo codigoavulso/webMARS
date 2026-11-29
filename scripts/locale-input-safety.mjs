@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, open, opendir, rename, rm, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { parse, resolve, sep } from "node:path";
 
 const MAX_LOCALE_INPUT_BYTES = 16 * 1024 * 1024;
 const MAX_LOCALE_PATH_DEPTH = 64;
@@ -47,9 +47,19 @@ export function collectSharedExamplePaths(manifest) {
 }
 
 async function inspectRoot(root) {
-  const info = await lstat(root);
+  const absolute = resolve(root);
+  const volumeRoot = parse(absolute).root;
+  let current = volumeRoot;
+  let info = await lstat(current);
   if (info.isSymbolicLink() || !info.isDirectory()) {
     throw new Error(`Locale input root must be a real directory: ${root}`);
+  }
+  for (const part of absolute.slice(volumeRoot.length).split(sep).filter(Boolean)) {
+    current = resolve(current, part);
+    info = await lstat(current);
+    if (info.isSymbolicLink() || !info.isDirectory()) {
+      throw new Error(`Locale input root must be a real directory: ${root}`);
+    }
   }
   return info;
 }

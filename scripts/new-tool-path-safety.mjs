@@ -1,5 +1,5 @@
 import { lstat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { parse, resolve, sep } from "node:path";
 
 const scaffoldDirectories = [
   "tools",
@@ -24,9 +24,20 @@ async function assertRealDirectory(path, label) {
   }
 }
 
+async function assertRealDirectoryChain(path, label) {
+  const absolute = resolve(path);
+  const volumeRoot = parse(absolute).root;
+  let current = volumeRoot;
+  await assertRealDirectory(current, label);
+  for (const part of absolute.slice(volumeRoot.length).split(sep).filter(Boolean)) {
+    current = resolve(current, part);
+    await assertRealDirectory(current, label);
+  }
+}
+
 export async function assertScaffoldDirectories(root) {
   const absoluteRoot = resolve(root);
-  await assertRealDirectory(absoluteRoot, "workspace root");
+  await assertRealDirectoryChain(absoluteRoot, "workspace root");
 
   const checked = new Set();
   for (const directory of scaffoldDirectories) {

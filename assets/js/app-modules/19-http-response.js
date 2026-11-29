@@ -2,12 +2,23 @@
   "use strict";
   const registry = root.WebMarsModules || (root.WebMarsModules = {});
   const MAX_HTTP_RESPONSE_BYTES = 16 * 1024 * 1024;
+  const MAX_HTTP_RESPONSE_CHUNKS = 65_536;
   const DEFAULT_HTTP_RESPONSE_TIMEOUT_MS = 30_000;
 
   function tooLargeError(limit) {
     const error = new RangeError(`HTTP response exceeds the ${limit}-byte limit.`);
     error.code = "ERR_RESPONSE_TOO_LARGE";
     return error;
+  }
+
+  function tooFragmentedError() {
+    const error = new RangeError(`HTTP response exceeds the ${MAX_HTTP_RESPONSE_CHUNKS}-chunk limit.`);
+    error.code = "ERR_RESPONSE_TOO_LARGE";
+    return error;
+  }
+
+  function cancelQuietly(cancel) {
+    try { Promise.resolve(cancel()).catch(() => {}); } catch { /* preserve the request error */ }
   }
 
   function validateLimit(maximumBytes) {
@@ -52,7 +63,7 @@
     const declaredLength = response?.headers?.get?.("content-length");
     const body = response?.body;
     if (declaredLengthExceeds(declaredLength, maximumBytes)) {
-      try { await body?.cancel(); } catch { /* preserve the size-limit error */ }
+      if (typeof body?.cancel === "function") cancelQuietly(() => body.cancel());
       throw tooLargeError(maximumBytes);
     }
     if (!body) return "";
@@ -61,11 +72,14 @@
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let size = 0;
+    let chunkCount = 0;
     let text = "";
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        chunkCount += 1;
+        if (chunkCount > MAX_HTTP_RESPONSE_CHUNKS) throw tooFragmentedError();
         const chunkSize = value?.byteLength;
         if (!Number.isSafeInteger(chunkSize) || chunkSize < 0) {
           throw new TypeError("HTTP response stream yielded a non-byte chunk.");
@@ -76,7 +90,7 @@
       }
       return text + decoder.decode();
     } catch (error) {
-      try { await reader.cancel(error); } catch { /* preserve the original error */ }
+      cancelQuietly(() => reader.cancel(error));
       throw error;
     } finally {
       reader.releaseLock();
@@ -194,6 +208,7 @@
 
   registry.httpResponse = Object.freeze({
     MAX_HTTP_RESPONSE_BYTES,
+    MAX_HTTP_RESPONSE_CHUNKS,
     DEFAULT_HTTP_RESPONSE_TIMEOUT_MS,
     readBoundedResponseText,
     readBoundedXhrText,

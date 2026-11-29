@@ -63,8 +63,78 @@ test("reference replacement refuses a symbolic-link destination parent", async (
     throw error;
   }
 
-  await assert.rejects(atomicReplaceFile(join(linked, "reference.jar"), Buffer.from("new")), /real directory/);
+  await assert.rejects(atomicReplaceFile(join(linked, "reference.jar"), Buffer.from("new"), tempRoot), /real directory/);
   assert.deepEqual(await readdir(outside), []);
+});
+
+test("reference replacement rejects a linked ancestor before writing through it", async (t) => {
+  const tempRoot = await mkdtemp(join(tmpdir(), "webmars-reference-output-ancestor-link-"));
+  t.after(() => rm(tempRoot, { recursive: true, force: true }));
+  const outside = join(tempRoot, "outside");
+  const linked = join(tempRoot, "linked");
+  await mkdir(join(outside, "nested"), { recursive: true });
+  try {
+    await symlink(outside, linked, process.platform === "win32" ? "junction" : "dir");
+  } catch (error) {
+    if (["EACCES", "EPERM", "ENOTSUP", "UV_ENOENT"].includes(error.code)) {
+      t.skip(`directory links unavailable: ${error.code}`);
+      return;
+    }
+    throw error;
+  }
+
+  await assert.rejects(
+    atomicReplaceFile(join(linked, "nested", "reference.jar"), Buffer.from("new"), tempRoot),
+    /real directory/
+  );
+  assert.deepEqual(await readdir(join(outside, "nested")), []);
+});
+
+test("reference source inventory rejects a root reached through a linked ancestor", async (t) => {
+  const tempRoot = await mkdtemp(join(tmpdir(), "webmars-reference-root-ancestor-link-"));
+  t.after(() => rm(tempRoot, { recursive: true, force: true }));
+  const actualParent = join(tempRoot, "actual");
+  const linkedParent = join(tempRoot, "linked");
+  const actualRoot = join(actualParent, "workspace");
+  const linkedRoot = join(linkedParent, "workspace");
+  await mkdir(actualRoot, { recursive: true });
+  await writeFile(join(actualRoot, "source.java"), "protected source", "utf8");
+  try {
+    await symlink(actualParent, linkedParent, process.platform === "win32" ? "junction" : "dir");
+  } catch (error) {
+    if (["EACCES", "EPERM", "ENOTSUP", "UV_ENOENT"].includes(error.code)) {
+      t.skip(`directory links unavailable: ${error.code}`);
+      return;
+    }
+    throw error;
+  }
+
+  await assert.rejects(buildSourceManifest(linkedRoot), /real directory/);
+});
+
+test("reference replacement refuses a trusted root reached through a linked ancestor", async (t) => {
+  const tempRoot = await mkdtemp(join(tmpdir(), "webmars-reference-output-root-ancestor-link-"));
+  t.after(() => rm(tempRoot, { recursive: true, force: true }));
+  const actualParent = join(tempRoot, "actual");
+  const linkedParent = join(tempRoot, "linked");
+  const actualRoot = join(actualParent, "workspace");
+  const linkedRoot = join(linkedParent, "workspace");
+  await mkdir(actualRoot, { recursive: true });
+  try {
+    await symlink(actualParent, linkedParent, process.platform === "win32" ? "junction" : "dir");
+  } catch (error) {
+    if (["EACCES", "EPERM", "ENOTSUP", "UV_ENOENT"].includes(error.code)) {
+      t.skip(`directory links unavailable: ${error.code}`);
+      return;
+    }
+    throw error;
+  }
+
+  await assert.rejects(
+    atomicReplaceFile(join(linkedRoot, "reference.jar"), Buffer.from("replacement"), linkedRoot),
+    /real directory/
+  );
+  assert.deepEqual(await readdir(actualRoot), []);
 });
 
 test("reference download aborts a stalled fetch using a simulated transport", async () => {

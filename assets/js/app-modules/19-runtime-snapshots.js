@@ -1,6 +1,10 @@
 (function registerRuntimeSnapshots(root) {
   "use strict";
   const registry = root.WebMarsModules || (root.WebMarsModules = {});
+  const EMPTY_SNAPSHOT_DIFF = Object.freeze({
+    changedRegisters: new Set(),
+    changedDataAddresses: new Set()
+  });
 
   function snapshotHasProgramRows(snapshot) {
     if (!snapshot || snapshot.assembled !== true) return false;
@@ -14,6 +18,18 @@
     const live = liveSnapshot && typeof liveSnapshot === "object" ? liveSnapshot : null;
     if (!preferred) return live;
     if (!live) return preferred;
+
+    const preferredRevision = preferred.runtimeRevision;
+    const liveRevision = live.runtimeRevision;
+    if (
+      Number.isFinite(preferredRevision)
+      && Number.isFinite(liveRevision)
+      && preferredRevision !== liveRevision
+    ) {
+      // Step counts restart with each machine lifecycle, so a snapshot from an
+      // older assembly must never outrank the current engine's live snapshot.
+      return live;
+    }
 
     const preferredSteps = Number(preferred.steps) || 0;
     const liveSteps = Number(live.steps) || 0;
@@ -58,29 +74,53 @@
       return resolved;
     }
 
-    function computeSnapshotDiff(snapshot, options = {}) {
+    function computeSnapshotDiff(snapshot, fastMode = false, skipDiff = false, focusDataAddress = null) {
+      if (skipDiff) return EMPTY_SNAPSHOT_DIFF;
+
       const changedRegisters = new Set();
       const changedDataAddresses = new Set();
-      const fastMode = options.fastMode === true;
-      const skipDiff = options.skipDiff === true;
 
-      if (skipDiff || !previousSnapshot) {
+      if (!previousSnapshot) {
         return { changedRegisters, changedDataAddresses };
       }
 
-      const previousRegisters = new Map(previousSnapshot.registers.map((register) => [String(register.index), register.value]));
-      snapshot.registers.forEach((register) => {
-        const key = String(register.index);
-        const before = previousRegisters.get(key);
+      const previousRegisters = previousSnapshot.registers;
+      let previousRegistersByIndex = null;
+      const currentRegisters = snapshot.registers;
+      for (let index = 0, length = currentRegisters.length; index < length; index += 1) {
+        if (!(index in currentRegisters)) continue;
+        const register = currentRegisters[index];
+        const previousIndex = index * 2;
+        let before;
+        if (previousRegisters[previousIndex] === register.index) {
+          before = previousRegisters[previousIndex + 1];
+        } else {
+          // Engine snapshots keep a stable register order. Retain the keyed
+          // fallback for externally supplied or differently shaped snapshots.
+          if (!previousRegistersByIndex) {
+            previousRegistersByIndex = new Map();
+            for (let previousIndex = 0; previousIndex < previousRegisters.length; previousIndex += 2) {
+              previousRegistersByIndex.set(
+                String(previousRegisters[previousIndex]),
+                previousRegisters[previousIndex + 1]
+              );
+            }
+          }
+          before = previousRegistersByIndex.get(String(register.index));
+        }
         if (before !== register.value) {
+          const key = String(register.index);
           changedRegisters.add(key);
           changedRegisters.add(register.name);
         }
-      });
+      }
 
       if (fastMode) {
-        if (Number.isFinite(snapshot.lastMemoryWriteAddress)) {
-          changedDataAddresses.add(snapshot.lastMemoryWriteAddress >>> 0);
+        const writeAddress = Number.isFinite(focusDataAddress)
+          ? (focusDataAddress >>> 0)
+          : snapshot.lastMemoryWriteAddress;
+        if (Number.isFinite(writeAddress)) {
+          changedDataAddresses.add(writeAddress >>> 0);
         }
         return { changedRegisters, changedDataAddresses };
       }
@@ -89,9 +129,11 @@
       const currentSteps = Number(snapshot?.steps) || 0;
       const previousData = previousSnapshot.memoryWords ?? new Map();
       const currentData = snapshot.memoryWords ?? new Map();
-      const lastWriteAddress = Number.isFinite(snapshot?.lastMemoryWriteAddress)
-        ? (snapshot.lastMemoryWriteAddress >>> 0)
-        : null;
+      const lastWriteAddress = Number.isFinite(focusDataAddress)
+        ? (focusDataAddress >>> 0)
+        : (Number.isFinite(snapshot?.lastMemoryWriteAddress)
+          ? (snapshot.lastMemoryWriteAddress >>> 0)
+          : null);
 
       if (lastWriteAddress != null) {
         const before = previousData.get(lastWriteAddress) ?? 0;
@@ -104,11 +146,13 @@
         return { changedRegisters, changedDataAddresses };
       }
 
-      const candidateAddresses = new Set([...previousData.keys(), ...currentData.keys()]);
-      candidateAddresses.forEach((address) => {
-        const before = previousData.get(address) ?? 0;
+      previousData.forEach((before, address) => {
         const after = currentData.get(address) ?? 0;
         if (before !== after) changedDataAddresses.add(address >>> 0);
+      });
+      currentData.forEach((after, address) => {
+        if (previousData.has(address)) return;
+        if ((after ?? 0) !== 0) changedDataAddresses.add(address >>> 0);
       });
 
       return { changedRegisters, changedDataAddresses };
@@ -119,12 +163,20 @@
       const previousMemoryWords = previousSnapshot?.memoryWords instanceof Map
         ? previousSnapshot.memoryWords
         : new Map();
+      const snapshotRegisterRows = snapshot.registers;
+      const snapshotRegisters = Array.isArray(snapshotRegisterRows) ? snapshotRegisterRows : [];
+      const registers = new Array(snapshotRegisters.length * 2);
+      for (let index = 0; index < snapshotRegisters.length; index += 1) {
+        if (!(index in snapshotRegisters)) continue;
+        const register = snapshotRegisters[index];
+        const previousIndex = index * 2;
+        registers[previousIndex] = register.index;
+        registers[previousIndex + 1] = register.value;
+      }
 
       return {
         steps: Number(snapshot?.steps) || 0,
-        registers: Array.isArray(snapshot.registers)
-          ? snapshot.registers.map((register) => ({ ...register }))
-          : [],
+        registers,
         memoryWords: fastMode
           ? previousMemoryWords
           : (snapshot.memoryWords instanceof Map ? new Map(snapshot.memoryWords) : new Map())
@@ -160,21 +212,38 @@
       const captureSyncError = (error) => {
         const message = error instanceof Error ? (error.stack || error.message) : String(error);
         if (!syncError) syncError = message;
-        logError(error);
+        try {
+          logError(error);
+        } catch {
+          // Error reporting must not abort the remaining snapshot synchronization.
+        }
       };
-      const diff = computeSnapshotDiff(snapshot, {
-        ...options,
-        skipDiff: skipHeavyRender
-      });
-      const currentPreferences = getPreferences();
+      const diff = computeSnapshotDiff(
+        snapshot,
+        options.fastMode === true,
+        skipHeavyRender,
+        options.focusDataAddress
+      );
+      let currentPreferences = {};
+      try {
+        currentPreferences = getPreferences() || {};
+      } catch (error) {
+        captureSyncError(error);
+      }
 
-      updateControls(snapshot);
+      try {
+        updateControls(snapshot);
+      } catch (error) {
+        captureSyncError(error);
+      }
 
       if (!skipHeavyRender) {
         try {
           executePane.render(snapshot, {
             changedDataAddresses: diff.changedDataAddresses,
-            focusDataAddress: snapshot.lastMemoryWriteAddress,
+            focusDataAddress: Number.isFinite(options.focusDataAddress)
+              ? (options.focusDataAddress >>> 0)
+              : snapshot.lastMemoryWriteAddress,
             disableHighlights: noInteraction,
             disableAutoScroll: noInteraction,
             displayAddressesHex: currentPreferences.displayAddressesHex === true
@@ -206,6 +275,10 @@
       try {
         if (skipToolSync) deliverToTools(snapshot, { snapshotOnly: true });
         else deliverToTools(snapshot);
+      } catch (error) {
+        captureSyncError(error);
+      }
+      try {
         updateStore(snapshot);
       } catch (error) {
         captureSyncError(error);
@@ -215,8 +288,12 @@
       } catch (error) {
         captureSyncError(error);
       }
+      try {
+        recoverControls(snapshot);
+      } catch (error) {
+        captureSyncError(error);
+      }
       lastError = syncError;
-      recoverControls(snapshot);
     }
 
     return Object.freeze({

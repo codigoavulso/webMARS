@@ -3,9 +3,11 @@
   const registry = scope.WebMarsModules || (scope.WebMarsModules = {});
 
   const MAX_PUBLIC_FILES = 128;
+  const MAX_PUBLIC_FILE_BYTES = 512 * 1024;
 
   function validateIncomingPublicPath(pathValue) {
     const raw = String(pathValue || "");
+    if (raw.length > 256) return "";
     if (!raw || raw !== raw.trim() || raw.startsWith("/") || raw.startsWith("\\") || /^[a-z]:/i.test(raw)) return "";
     if (/[\u0000-\u001f\u007f]/.test(raw)) return "";
     const normalized = raw.replace(/\\/g, "/");
@@ -13,7 +15,6 @@
     if (segments.length > 8 || segments.some((segment) => (
       !segment || segment !== segment.trim() || segment === "." || segment === ".."
     ))) return "";
-    if (normalized.length > 256) return "";
     return normalized;
   }
 
@@ -28,18 +29,24 @@
         if (!entry || typeof entry !== "object") throw new Error(translateText("This publication contains an invalid file."));
         const path = validateIncomingPublicPath(entry.path);
         const source = String(entry.source ?? "");
-        const classification = classifyProjectFileContent(path, source);
         const pathKey = path.toLowerCase();
-        if (!path || !classification.ok || usedPaths.has(pathKey)) {
+        if (!path || usedPaths.has(pathKey)) {
           throw new Error(translateText(unsafeMessage));
         }
-        usedPaths.add(pathKey);
+        // Reject oversized content and project totals before classification;
+        // an untrusted publication must not force expensive text inspection.
+        if (source.length > MAX_PUBLIC_FILE_BYTES) {
+          throw new Error(translateText("A published file is too large to open safely."));
+        }
         const bytes = textEncoder ? textEncoder.encode(source).byteLength : source.length;
-        if (bytes > 512 * 1024) throw new Error(translateText("A published file is too large to open safely."));
-        totalBytes += bytes;
-        if (totalBytes > maxProjectBytes) {
+        if (bytes > MAX_PUBLIC_FILE_BYTES) throw new Error(translateText("A published file is too large to open safely."));
+        if (totalBytes + bytes > maxProjectBytes) {
           throw new Error(translateText("This publication is larger than the local project limit."));
         }
+        const classification = classifyProjectFileContent(path, source);
+        if (!classification.ok) throw new Error(translateText(unsafeMessage));
+        usedPaths.add(pathKey);
+        totalBytes += bytes;
         return { path, source };
       });
     }
@@ -145,7 +152,9 @@
     }
 
     function publicationPath(slug) {
-      return `/publications/${encodeURIComponent(slug)}`;
+      const path = publicLibrary.publicationApiPath(slug);
+      if (!path) throw new Error(translateText("Invalid public project link."));
+      return path;
     }
 
     function update(publication, values) {

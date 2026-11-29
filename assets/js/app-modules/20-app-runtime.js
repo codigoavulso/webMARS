@@ -337,7 +337,7 @@ const cloudClient = createCloudClient({
 });
 const {
   resolveDefaultCloudApiBase, resolveCloudApiBase, cloudRequestJson,
-  refreshCloudSession, invalidateSessionCheck, listCloudProjects, loadCloudProject
+  refreshCloudSession, invalidateSessionCheck, listCloudProjects, loadCloudProject, cloudProjectPath
 } = cloudClient;
 let cloudApiBase = resolveCloudApiBase(preferences);
 let cloudAuthState = "unknown";
@@ -571,6 +571,7 @@ let runStopRequested = false;
 let runBenchmarkSession = null;
 let runLastTickAt = 0;
 let runStepCarry = 0;
+let runPendingMemoryWriteAddress = null; // Carry writes across batched ticks until the UI can follow them.
 let runLastUiSyncAt = 0;
 let runPausedForInput = false;
 let resumeRunAfterInput = false;
@@ -579,7 +580,7 @@ let allowPageUnload = false;
 let suppressPersistenceForResetReload = false;
 let pendingLaunchRoutes = 0;
 const RUN_LOOP_INTERVAL_MS = 16;
-const RUN_LOOP_MAX_IDLE_DELAY_MS = 50;
+const RUN_LOOP_MAX_IDLE_DELAY_MS = 250;
 const RUN_LOOP_MAX_BATCH = 240;
 const RUN_LOOP_MAX_BATCH_UNLIMITED = 2048;
 const RUN_LOOP_COOPERATIVE_CHECK_INTERVAL_INTERACTIVE = 24;
@@ -3137,13 +3138,14 @@ function classifyProjectFileContent(pathValue, sourceText) {
   if (text.includes("\u0000")) {
     return { ok: false, reason: "binary", path };
   }
-  const replacementMatches = text.match(/\uFFFD/g);
-  const replacementCount = replacementMatches ? replacementMatches.length : 0;
-  if (replacementCount > 0) {
-    const ratio = replacementCount / Math.max(1, text.length);
-    if (ratio > 0.005 || replacementCount > 12) {
-      return { ok: false, reason: "corrupted", path };
-    }
+  let replacementCount = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    if (text.charCodeAt(index) !== 0xfffd) continue;
+    replacementCount += 1;
+    if (replacementCount > 12) return { ok: false, reason: "corrupted", path };
+  }
+  if (replacementCount > 0 && replacementCount / Math.max(1, text.length) > 0.005) {
+    return { ok: false, reason: "corrupted", path };
   }
   return { ok: true, reason: "", path };
 }
@@ -4089,7 +4091,11 @@ function markPausedForInput(autoResume = false) {
   resetRunScheduling();
   runPausedForInput = true;
   resumeRunAfterInput = autoResume === true;
-  syncSnapshot(engine.getSnapshot(), { force: true });
+  syncSnapshot(engine.getSnapshot(), {
+    force: true,
+    focusDataAddress: runPendingMemoryWriteAddress
+  });
+  runPendingMemoryWriteAddress = null;
 }
 
 function tryResumeRunAfterInput() {
@@ -4109,6 +4115,7 @@ function tryResumeRunAfterInput() {
   runPausedForInput = false;
   runStopRequested = false;
   runActive = true;
+  runPendingMemoryWriteAddress = null;
   runLastTickAt = performance.now();
   runStepCarry = 0;
   runLastUiSyncAt = 0;
@@ -4560,7 +4567,8 @@ function applyPreferences(nextPreferences) {
 function stopRunLoop() {
   resetRunScheduling();
   discardRunInput();
-  syncSnapshot(engine.getSnapshot());
+  syncSnapshot(engine.getSnapshot(), { focusDataAddress: runPendingMemoryWriteAddress });
+  runPendingMemoryWriteAddress = null;
   finishRunBenchmark("interrupted");
 }
 
@@ -4571,6 +4579,7 @@ function resetProjectExecution() {
   discardRunInput();
   finishRunBenchmark("interrupted");
   engine.reset();
+  runPendingMemoryWriteAddress = null;
   backstepDepthEstimate = 0;
   lastSuccessfulAssemblyContext = null;
   lastSuccessfulAssemblySelection = { fileId: "", sourceName: "" };
@@ -4586,7 +4595,11 @@ function terminateRunByUser() {
   const result = engine.stop();
   if (result?.ok && wasExecuting) window.WebMarsUsage?.track("run_stopped");
   const snapshot = resolveStableRuntimeSnapshot(result?.snapshot);
-  syncSnapshot(snapshot, { force: true });
+  syncSnapshot(snapshot, {
+    force: true,
+    focusDataAddress: runPendingMemoryWriteAddress
+  });
+  runPendingMemoryWriteAddress = null;
   postMarsSystemLine("{action}: execution terminated by user.", { action: translateText("Go") });
   messagesPane.selectMarsTab?.();
   finishRunBenchmark("user", { haltReason: "user" });
@@ -4626,16 +4639,6 @@ function finishRunBenchmark(outcome = "completed", metadata = {}) {
       endStep: Number(snapshot?.steps) || 0
     }
   });
-}
-
-function executeRunStepWithRuntimeEvent(engineInstance, captureRuntimeEvent = false) {
-  const result = engineInstance.step(
-    captureRuntimeEvent ? RUN_STEP_OPTIONS_TRACED : RUN_STEP_OPTIONS_PLAIN
-  );
-  return {
-    result,
-    runtimeEvent: captureRuntimeEvent ? (result?.runtimeEvent ?? null) : null
-  };
 }
 
 function getNextRunLoopDelay(speed, now = performance.now()) {
@@ -4680,21 +4683,25 @@ function runLoopTick() {
     return;
   }
 
-  const runOutputMessages = [];
+  let runOutputMessages = null;
   let waitingForInput = false;
   let deferredDelayMs = 0;
+  // This estimate is consumed at UI sync points, so accumulate updates across
+  // the tick instead of reparsing the backstep setting for every instruction.
+  let deferredBackstepEstimateIncrements = 0;
   let stopReason = "";
   let lastStepResult = null;
   const runtimeEventTraceEnabled = typeof toolManager.hasRuntimeEventConsumers === "function"
     && toolManager.hasRuntimeEventConsumers();
   const toolTraceEnabled = runtimeEventTraceEnabled;
-  const toolRuntimeEvents = [];
+  let toolRuntimeEvents = null;
   {
     const loopStart = performance.now();
     const timeBudgetMs = interactive ? RUN_LOOP_TIME_BUDGET_MS_INTERACTIVE : RUN_LOOP_TIME_BUDGET_MS_FAST;
     const cooperativeCheckInterval = interactive
       ? RUN_LOOP_COOPERATIVE_CHECK_INTERVAL_INTERACTIVE
       : RUN_LOOP_COOPERATIVE_CHECK_INTERVAL_FAST;
+    let stepsUntilCooperativeCheck = cooperativeCheckInterval;
 
     for (let i = 0; i < stepBudget; i += 1) {
       if (runStopRequested) {
@@ -4704,13 +4711,15 @@ function runLoopTick() {
 
       let result;
       if (runtimeEventTraceEnabled) {
-        const tracedStep = executeRunStepWithRuntimeEvent(engine, true);
-        result = tracedStep.result;
-        if (tracedStep.runtimeEvent) toolRuntimeEvents.push(tracedStep.runtimeEvent);
+        result = engine.step(RUN_STEP_OPTIONS_TRACED);
+        if (result?.runtimeEvent) (toolRuntimeEvents ??= []).push(result.runtimeEvent);
       } else {
         result = engine.step(RUN_STEP_OPTIONS_PLAIN);
       }
       lastStepResult = result;
+      // The engine's marker is per instruction, while interactive snapshots are batched.
+      const memoryWriteAddress = engine.lastMemoryWriteAddress;
+      if (memoryWriteAddress != null) runPendingMemoryWriteAddress = memoryWriteAddress >>> 0;
       if (!result.ok) {
         postExecutionError(translateText("Go"), result.message, result.faultGroup, result.faultDetail);
         stopReason = "error";
@@ -4718,7 +4727,7 @@ function runLoopTick() {
         break;
       }
       if (result.runIo && result.message) {
-        runOutputMessages.push({ text: result.message, translate: false });
+        (runOutputMessages ??= []).push({ text: result.message, translate: false });
       }
 
       if (result.waitingForInput) {
@@ -4728,7 +4737,7 @@ function runLoopTick() {
 
       if (!result.stoppedOnBreakpoint) benchmarkExecutedInstructions += 1;
 
-      incrementBackstepEstimate(1);
+      deferredBackstepEstimateIncrements += 1;
 
       if (interactive) {
         const nowSync = performance.now();
@@ -4738,6 +4747,10 @@ function runLoopTick() {
           || result.waitingForInput
           || ((nowSync - runLastUiSyncAt) >= RUN_LOOP_UI_SYNC_INTERVAL_MS_INTERACTIVE);
         if (shouldSyncNow) {
+          if (deferredBackstepEstimateIncrements > 0) {
+            incrementBackstepEstimate(deferredBackstepEstimateIncrements);
+            deferredBackstepEstimateIncrements = 0;
+          }
           syncSnapshot(engine.getSnapshot({
             includeTextRows: false,
             includeLabels: false,
@@ -4747,9 +4760,11 @@ function runLoopTick() {
             fastMode: true,
             incrementalRuntime: true,
             suppressPulse: true,
-            skipToolSync: toolTraceEnabled
+            skipToolSync: toolTraceEnabled,
+            focusDataAddress: runPendingMemoryWriteAddress
           });
-          runLastUiSyncAt = nowSync;
+          runPendingMemoryWriteAddress = null;
+          runLastUiSyncAt = performance.now();
         }
       }
 
@@ -4770,14 +4785,24 @@ function runLoopTick() {
         break;
       }
 
-      if (((i + 1) % cooperativeCheckInterval) === 0 && (performance.now() - loopStart) >= timeBudgetMs) {
-        break;
+      stepsUntilCooperativeCheck -= 1;
+      if (stepsUntilCooperativeCheck === 0) {
+        stepsUntilCooperativeCheck = cooperativeCheckInterval;
+        if ((performance.now() - loopStart) >= timeBudgetMs) {
+          break;
+        }
       }
     }
   }
 
-  if (toolRuntimeEvents.length && typeof toolManager.onRuntimeEventBatch === "function") {
-    toolManager.onRuntimeEventBatch(toolRuntimeEvents);
+  if (deferredBackstepEstimateIncrements > 0) {
+    incrementBackstepEstimate(deferredBackstepEstimateIncrements);
+    deferredBackstepEstimateIncrements = 0;
+  }
+
+  if (toolRuntimeEvents?.length && typeof toolManager.onRuntimeEventBatch === "function") {
+    // Only truthy runtimeEvent values are appended above; let the manager reuse this array.
+    toolManager.onRuntimeEventBatch(toolRuntimeEvents, true);
   }
   flushRunOutputMessages(runOutputMessages);
 
@@ -4793,7 +4818,11 @@ function runLoopTick() {
   if (runStopRequested) {
     resetRunScheduling();
     clearInputPauseState();
-    syncSnapshot(engine.getSnapshot(), { force: true });
+    syncSnapshot(engine.getSnapshot(), {
+      force: true,
+      focusDataAddress: runPendingMemoryWriteAddress
+    });
+    runPendingMemoryWriteAddress = null;
     if (stopReason === "user") {
       window.WebMarsUsage?.track("run_stopped");
       postMarsSystemLine("{action}: execution terminated by user.", { action: translateText("Go") });
@@ -4832,13 +4861,18 @@ function runLoopTick() {
         suppressPulse: true,
         noInteraction: true,
         preservePreviousSnapshot: true,
-        skipToolSync: toolTraceEnabled
+        skipToolSync: toolTraceEnabled,
+        focusDataAddress: runPendingMemoryWriteAddress
       });
-      runLastUiSyncAt = nowSync;
+      runLastUiSyncAt = performance.now();
     }
   }
   addRunBenchmarkCpu(performance.now() - benchmarkTickStartedAt, benchmarkExecutedInstructions);
   if (deferredDelayMs > 0) {
+    // A blocking syscall pause is not execution time. Exclude it from the next
+    // tick's elapsed interval so the speed controller does not burst through
+    // the steps that would have accrued while the program was asleep.
+    if (runLastTickAt > 0) runLastTickAt += deferredDelayMs;
     scheduleRunLoop(deferredDelayMs);
   } else if (speed === RUN_SPEED_UNLIMITED) {
     scheduleRunLoop(0, true);
@@ -5677,7 +5711,7 @@ function materializePublicProject(publication) {
 async function previewPublicPublication(publication) {
   if (!publication || typeof publication !== "object") return false;
   const revision = Number(publication.revision || publication.latestRevision) || 1;
-  const url = publicLibraryModule.buildPublicationUrl(publication.slug, publication.revision || null);
+  const url = publicLibraryModule.buildPublicationUrl(publication.slug, publication.revision ?? null);
   const details = [
     String(publication.title || publication.slug || "Public project"),
     `${translateText("Author")}: ${String(publication.author?.username || "unknown")}`,
@@ -5875,7 +5909,7 @@ async function publishActiveProject() {
     if (!await revalidatePublicationSession(isCurrentSession) || !isCurrentSession()) return false;
     const publication = await publicProjects.publish(values, publicProject);
     const latestUrl = publicLibraryModule.buildPublicationUrl(publication?.slug);
-    const pinnedUrl = publicLibraryModule.buildPublicationUrl(publication?.slug, publication?.revision || 1);
+    const pinnedUrl = publicLibraryModule.buildPublicationUrl(publication?.slug, publication?.revision ?? 1);
     await copyPublicUrl(latestUrl, "Public project link copied to the clipboard.");
     await runDialogConfirm({
       title: translateText("Project Published"),
@@ -6786,6 +6820,7 @@ const commands = {
     window.WebMarsUsage?.track("feature_use", "run");
     runStopRequested = false;
     runActive = true;
+    runPendingMemoryWriteAddress = null;
     runLastTickAt = performance.now();
     runStepCarry = 0;
     runLastUiSyncAt = 0;
@@ -6810,7 +6845,11 @@ const commands = {
     window.WebMarsUsage?.track("feature_use", "pause");
     resetRunScheduling();
     clearInputPauseState();
-    syncSnapshot(engine.getSnapshot(), { force: true });
+    syncSnapshot(engine.getSnapshot(), {
+      force: true,
+      focusDataAddress: runPendingMemoryWriteAddress
+    });
+    runPendingMemoryWriteAddress = null;
     postMarsSystemLine("{action}: execution paused by user: {name}", {
       action: translateText("Go"),
       name: getCurrentProgramName()
@@ -6833,6 +6872,7 @@ const commands = {
     if (runActive || runPausedForInput) return;
     modeController.setMode("execute");
     resetRunScheduling();
+    runPendingMemoryWriteAddress = null;
     clearInputPauseState();
     windowManager.focusForExecution("window-text"); windowManager.focusForExecution("window-data");
     const snapshot = engine.getSnapshot();
@@ -6866,6 +6906,7 @@ const commands = {
     if (runActive || runPausedForInput) return;
     modeController.setMode("execute");
     resetRunScheduling();
+    runPendingMemoryWriteAddress = null;
     backstepDepthEstimate = 0;
     discardRunInput();
     benchmarkCollector.measure("reset", () => engine.reset(), {
@@ -7414,8 +7455,9 @@ window.addEventListener("webmars:project-open", async (event) => {
       return;
     }
     if (item.location === "cloud") {
-      const id = encodeURIComponent(item.source?.id ?? item.source?.numericId);
-      const payload = await requestProjectManagerCloudJson(`/projects/${id}`, item.cloudScope);
+      const payload = await requestProjectManagerCloudJson(
+        cloudProjectPath(item.source?.id ?? item.source?.numericId), item.cloudScope
+      );
       if (item.cloudScope !== projectManagerCloudScope) return;
       const record = payload?.project;
       const remote = deserializeProjectFromCloudDocument(record?.project, record?.name);
@@ -7498,10 +7540,11 @@ window.WebMarsProjectManagerBridge = {
     if (item.cloudScope !== projectManagerCloudScope) return false;
     const id = Number(item.source?.id);
     if (!Number.isSafeInteger(id) || id <= 0) return false;
+    const projectPath = cloudProjectPath(id);
     if (action === "rename") {
       const name = await requestTextDialog("Rename", "Name", item.name, { confirmLabel: "Rename", cancelLabel: "Cancel" });
       if (!name || name === item.name) return false;
-      await requestProjectManagerCloudJson(`/projects/${id}`, item.cloudScope, {
+      await requestProjectManagerCloudJson(projectPath, item.cloudScope, {
         method: "PUT", headers: { "If-Match": item.source.etag }, body: { name }
       });
       return true;
@@ -7509,7 +7552,7 @@ window.WebMarsProjectManagerBridge = {
     if (action === "delete") {
       const confirmed = await requestConfirmDialog("Delete Project", translateText("Delete project '{name}'?", { name: item.name }), { confirmLabel: "Delete", cancelLabel: "Cancel" });
       if (!confirmed) return false;
-      await requestProjectManagerCloudJson(`/v2/projects/${id}/trash`, item.cloudScope, {
+      await requestProjectManagerCloudJson(`/v2${projectPath}/trash`, item.cloudScope, {
         method: "POST", headers: { "If-Match": item.source.etag }
       });
       return true;
@@ -8280,7 +8323,7 @@ if (typeof window !== "undefined") {
 if (typeof window !== "undefined") {
   window.WebMarsRuntimeDebug = {
     getSnapshot(options = {}) {
-      return engine.getSnapshot(options);
+      return engine.getSnapshot({ ...options, shareMemoryWords: false });
     },
     getBenchmarks() {
       return benchmarkCollector.snapshot();

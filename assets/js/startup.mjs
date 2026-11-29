@@ -72,6 +72,7 @@ export const startupStages = {
 export const englishCatalogPath = "assets/js/i18n/en.js";
 export const resourcePackagePath = "assets/startup-resources.json";
 export const MAX_STARTUP_PACKAGE_BYTES = 16 * 1024 * 1024;
+const MAX_STARTUP_PACKAGE_CHUNKS = 65_536;
 const RESOURCE_PACKAGE_TIMEOUT_MS = 5_000;
 const LANGUAGE_STARTUP_TIMEOUT_MS = 5_000;
 const PROJECT_RECOVERY_TIMEOUT_MS = 2_500;
@@ -96,10 +97,15 @@ export async function readBoundedStartupJson(response, maximumBytes = MAX_STARTU
   const decoder = new TextDecoder();
   const chunks = [];
   let bytes = 0;
+  let chunkCount = 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (chunkCount >= MAX_STARTUP_PACKAGE_CHUNKS) {
+        throw new RangeError(`Startup package contains more than ${MAX_STARTUP_PACKAGE_CHUNKS} chunks.`);
+      }
+      chunkCount += 1;
       const size = value?.byteLength;
       if (!Number.isSafeInteger(size) || size < 0) {
         throw new TypeError("Startup package stream yielded a non-byte chunk.");

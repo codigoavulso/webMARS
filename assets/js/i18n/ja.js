@@ -297,6 +297,7 @@
   "No labels": "ラベルなし",
   "Condition Flags:": "状態フラグ:",
   "Type input for syscall and press Enter": "syscall の入力を入力して Enter キーを押します",
+  "Input queue is full. Wait for the program to consume queued input.": "入力キューがいっぱいです。プログラムがキュー内の入力を読み取るまでお待ちください。",
   "Clear the Mars Messages area": "火星のメッセージエリアをクリアする",
   "Clear the Run I/O area": "実行 I/O 領域をクリアします。",
   " ({prompt})": "({prompt})",
@@ -2197,6 +2198,8 @@
     "$sp is outside the stack region.": "$sp はスタック領域の外にあります。",
     "{address} changed from {before} to {after}": "{address} が {before} から {after} に変更されました",
     "Read {address} below $sp ({sp}): this address is outside the currently reserved stack.": "$sp の下の {address} ({sp}) を読み取ります: このアドレスは現在予約されているスタックの外にあります。",
-    "Possible pointer to {segment}{label}.": "{segment}{label} へのポインターの可能性。"
+    "Possible pointer to {segment}{label}.": "{segment}{label} へのポインターの可能性。",
+    "[{fileName}] {reason}": "[ファイル {fileName}] {reason}",
+    "Maximum execution steps must be a non-negative integer.": "最大実行ステップ数は、0以上の整数である必要があります。"
   });
 })();

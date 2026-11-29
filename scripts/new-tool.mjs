@@ -13,7 +13,13 @@
 import { lstat, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isValidNewToolId, parseNewToolArguments, toCamelToolId, toPascalToolId } from "./new-tool-arguments.mjs";
+import {
+  isValidNewToolId,
+  MAX_NEW_TOOL_ID_LENGTH,
+  parseNewToolArguments,
+  toCamelToolId,
+  toPascalToolId
+} from "./new-tool-arguments.mjs";
 import { assertScaffoldDirectories } from "./new-tool-path-safety.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -263,6 +269,7 @@ async function writeScaffoldTransaction(operations) {
         await writeFile(operation.path, operation.next, "utf8");
       }
       operation.applied = true;
+      operation.appliedIdentity = await lstat(operation.path);
       active = null;
     }
   } catch (error) {
@@ -272,13 +279,25 @@ async function writeScaffoldTransaction(operations) {
         if (operation.create) {
           // EEXIST means another process won the race after validation; its file
           // is not ours to remove. Any other failed create may have left a
-          // partial file behind and is safe to clean up because it was absent
-          // when the transaction started.
-          if (operation.applied || operation !== active || error?.code !== "EEXIST") {
-            await rm(operation.path, { force: true });
+          // partial file behind, but without a captured identity it is not safe
+          // to unlink a path that may now belong to another process.
+          if (!operation.applied) {
+            if (operation === active && error?.code === "EEXIST") continue;
+            if (await exists(operation.path)) {
+              throw new Error(`Created file could not be safely identified for rollback: ${operation.path}`);
+            }
+            continue;
           }
-        } else {
+          await assertScaffoldRollbackOwnership(operation);
+          await rm(operation.path, { force: true });
+        } else if (operation.applied) {
+          await assertScaffoldRollbackOwnership(operation);
           await writeFile(operation.path, operation.original, "utf8");
+        } else {
+          const current = await readFile(operation.path, "utf8");
+          if (current !== operation.original) {
+            throw new Error(`Uncommitted file changed before rollback; preserving it: ${operation.path}`);
+          }
         }
       } catch (rollbackError) {
         rollbackErrors.push(rollbackError);
@@ -294,6 +313,26 @@ async function writeScaffoldTransaction(operations) {
   }
 }
 
+async function assertScaffoldRollbackOwnership(operation) {
+  const before = await lstat(operation.path);
+  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) {
+    throw new Error(`Scaffold rollback target is no longer a regular unlinked file: ${operation.path}`);
+  }
+  const applied = operation.appliedIdentity;
+  if (applied && (before.dev !== applied.dev || before.ino !== applied.ino
+      || before.size !== applied.size || before.mtimeMs !== applied.mtimeMs || before.ctimeMs !== applied.ctimeMs)) {
+    throw new Error(`Scaffold file changed before rollback; preserving it: ${operation.path}`);
+  }
+  if (await readFile(operation.path, "utf8") !== operation.next) {
+    throw new Error(`Scaffold file contents changed before rollback; preserving it: ${operation.path}`);
+  }
+  const after = await lstat(operation.path);
+  if (after.dev !== before.dev || after.ino !== before.ino || after.size !== before.size
+      || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) {
+    throw new Error(`Scaffold file changed while checking rollback ownership; preserving it: ${operation.path}`);
+  }
+}
+
 async function main() {
   let options;
   try {
@@ -305,7 +344,7 @@ async function main() {
   }
   const { id, label, dryRun } = options;
   if (!isValidNewToolId(id)) {
-    process.stderr.write(`Invalid id '${id}': use lowercase letters and digits, with non-empty hyphen-separated segments.\n`);
+    process.stderr.write(`Invalid id: use at most ${MAX_NEW_TOOL_ID_LENGTH} lowercase letters/digits in non-empty hyphen-separated segments.\n`);
     process.exitCode = 1;
     return;
   }
@@ -422,4 +461,6 @@ async function main() {
   process.stdout.write("\nRead docs/tool-api.md before changing the generated contracts.\n");
 }
 
-await main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}

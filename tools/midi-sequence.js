@@ -1,7 +1,8 @@
-const MAX_EVENTS = 100_000;
+export const MAX_EVENTS = 100_000;
 export const MAX_TRACKS = 1_024;
 export const MAX_TICK = 0x7fffffff;
 const MAX_VLQ = 0x0fffffff;
+const MAX_MIDI_CHUNKS = 65_536;
 
 class MidiReader {
   constructor(bytes) {
@@ -60,6 +61,19 @@ function channelLength(status) {
   return (status & 0xe0) === 0xc0 ? 1 : 2;
 }
 
+export function validateEventCount(tracks) {
+  if (!Array.isArray(tracks) || tracks.length > MAX_TRACKS) {
+    throw new Error(`MIDI projects cannot exceed ${MAX_TRACKS} tracks.`);
+  }
+  let total = 0;
+  for (const track of tracks) {
+    if (!Array.isArray(track?.events)) throw new Error("Invalid MIDI track events.");
+    total += track.events.length;
+    if (total > MAX_EVENTS) throw new Error(`MIDI projects cannot exceed ${MAX_EVENTS.toLocaleString("en-US")} events.`);
+  }
+  return total;
+}
+
 export function validateEvent(event) {
   midiInteger(event.tick, 0, MAX_TICK, "Tick");
   const { status, meta, data } = event;
@@ -90,8 +104,13 @@ export function readMidi(bytes) {
   createClock({ division, tracks: [] });
   const tracks = [];
   let total = 0;
+  let chunkCount = 1;
 
   while (tracks.length < count) {
+    if (chunkCount >= MAX_MIDI_CHUNKS) {
+      throw new Error(`MIDI files cannot exceed ${MAX_MIDI_CHUNKS} chunks.`);
+    }
+    chunkCount += 1;
     const { type, data } = file.chunk();
     if (type !== "MTrk") continue;
     const events = [];
@@ -147,6 +166,8 @@ export function sortedEvents(events) {
 }
 
 export function writeMidi(song) {
+  if (!song || !Array.isArray(song.tracks)) throw new Error("Invalid MIDI project.");
+  validateEventCount(song.tracks);
   const header = [77, 84, 104, 100, 0, 0, 0, 6];
   appendNumber(header, song.tracks.length === 1 && song.format === 0 ? 0 : 1, 2);
   appendNumber(header, midiInteger(song.tracks.length, 1, MAX_TRACKS, "Track count"), 2);
@@ -223,6 +244,9 @@ export function readPianoMovement(source, title) {
       if (word < 0) tick = midiInteger(tick - word, 0, MAX_TICK, "Tick");
       else if (word === 0) ended = true;
       else {
+        if (events.length > MAX_EVENTS - 2) {
+          throw new Error(`MIDI projects cannot exceed ${MAX_EVENTS.toLocaleString("en-US")} events.`);
+        }
         const pitch = midiInteger(word & 255, 0, 127, "Pitch");
         const duration = word >>> 16;
         // MIDI cannot distinguish overlapping notes of the same pitch on one channel.

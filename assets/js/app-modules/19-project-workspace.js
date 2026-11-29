@@ -197,7 +197,7 @@
     }
 
     function normalizeProjectName(name) {
-      const raw = String(name || "").trim();
+      const raw = String(name || "").slice(0, MAX_PROJECT_PATH_LENGTH).trim();
       if (!raw) return "project";
       return raw.replace(/[\\/:*?"<>|]+/g, "_");
     }
@@ -207,10 +207,16 @@
     }
 
     function normalizeProjectRootPath(rootPath, fallbackName = "project") {
-      const safeFallback = `${normalizeProjectName(fallbackName)}.p`;
-      const raw = String(rootPath || "").trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/^\/+/, "");
-      if (!raw) return safeFallback;
-      return /\.p$/i.test(raw) ? raw : `${raw}.p`;
+      const fallbackNamePath = joinProjectPathSegments(
+        splitProjectPathSegments(normalizeProjectName(fallbackName))
+      ).slice(0, MAX_PROJECT_PATH_LENGTH - 2) || "project";
+      const safeFallback = `${fallbackNamePath}.p`;
+      const raw = String(rootPath || "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
+      if (!raw || raw.length > MAX_PROJECT_PATH_LENGTH || /^[a-z]:/i.test(raw)) return safeFallback;
+      const candidate = joinProjectPathSegments(splitProjectPathSegments(raw));
+      if (!candidate) return safeFallback;
+      const normalized = /\.p$/i.test(candidate) ? candidate : `${candidate}.p`;
+      return normalized.length <= MAX_PROJECT_PATH_LENGTH ? normalized : safeFallback;
     }
 
     function normalizeProjectPath(pathValue, fallbackName = "untitled.s") {
@@ -219,8 +225,11 @@
         .replace(/\\/g, "/")
         .replace(/^\.\/+/, "")
         .replace(/^\/+/, "");
-      const fallback = String(fallbackName || "untitled.s");
-      const candidate = raw || fallback;
+      const fallbackSource = String(fallbackName || "untitled.s");
+      const fallbackInput = fallbackSource.length <= MAX_PROJECT_PATH_LENGTH ? fallbackSource : "untitled.s";
+      const fallback = joinProjectPathSegments(splitProjectPathSegments(fallbackInput)) || "untitled.s";
+      if (raw.length > MAX_PROJECT_PATH_LENGTH) return normalizeFilename(fallback);
+      const candidate = joinProjectPathSegments(splitProjectPathSegments(raw)) || fallback;
       if (candidate.length > MAX_PROJECT_PATH_LENGTH) {
         return normalizeFilename(fallback.length <= MAX_PROJECT_PATH_LENGTH ? fallback : "untitled.s");
       }
@@ -228,12 +237,22 @@
     }
 
     function splitProjectPathSegments(pathValue = "") {
-      return String(pathValue || "")
+      const rawSegments = String(pathValue || "")
         .trim()
         .replace(/\\/g, "/")
         .split("/")
         .map((segment) => String(segment || "").trim())
         .filter(Boolean);
+      const segments = [];
+      for (const segment of rawSegments) {
+        if (segment === ".") continue;
+        if (segment === "..") {
+          if (segments.length) segments.pop();
+          continue;
+        }
+        segments.push(segment);
+      }
+      return segments;
     }
 
     function joinProjectPathSegments(segments = []) {

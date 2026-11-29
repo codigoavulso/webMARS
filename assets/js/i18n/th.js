@@ -297,6 +297,7 @@
   "No labels": "ไม่มีป้ายกำกับ",
   "Condition Flags:": "สถานะสถานะ:",
   "Type input for syscall and press Enter": "พิมพ์อินพุตสำหรับ syscall แล้วกด Enter",
+  "Input queue is full. Wait for the program to consume queued input.": "คิวข้อมูลเข้าเต็มแล้ว โปรดรอให้โปรแกรมอ่านข้อมูลที่อยู่ในคิว",
   "Clear the Mars Messages area": "ล้างพื้นที่ข้อความ Mars",
   "Clear the Run I/O area": "ล้างพื้นที่ Run I/O",
   " ({prompt})": "({prompt})",
@@ -2197,6 +2198,8 @@
     "$sp is outside the stack region.": "$sp อยู่นอกขอบเขตสแต็ก",
     "{address} changed from {before} to {after}": "{address} เปลี่ยนจาก {before} เป็น {after}",
     "Read {address} below $sp ({sp}): this address is outside the currently reserved stack.": "อ่าน {address} ด้านล่าง $sp ({sp}): ที่อยู่นี้อยู่นอกสแต็กที่สงวนไว้ในปัจจุบัน",
-    "Possible pointer to {segment}{label}.": "ตัวชี้ที่เป็นไปได้ไปที่ {segment}{label}"
+    "Possible pointer to {segment}{label}.": "ตัวชี้ที่เป็นไปได้ไปที่ {segment}{label}",
+    "[{fileName}] {reason}": "[ไฟล์ {fileName}] {reason}",
+    "Maximum execution steps must be a non-negative integer.": "จำนวนขั้นตอนการทำงานสูงสุดต้องเป็นจำนวนเต็มที่ไม่เป็นลบ"
   });
 })();

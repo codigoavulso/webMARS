@@ -361,7 +361,7 @@ test("Pipeline Lab is present in the primary and fallback tool catalogs", async 
 
 test("tool batches reach hidden tools in order and isolate failures", async () => {
   const source = await readFile(managerPath, "utf8");
-  const helperSource = sourceBetween(source, "function deliverToolSnapshotBatch", "\nfunction createToolManager");
+  const helperSource = sourceBetween(source, "function isRuntimeToolActive", "\nfunction createToolManager");
   const context = vm.createContext({});
   vm.runInContext(`
     ${helperSource}
@@ -399,7 +399,7 @@ test("tool batches reach hidden tools in order and isolate failures", async () =
 
 test("runtime event batches flush each tool once even when the final event is irrelevant", async () => {
   const source = await readFile(managerPath, "utf8");
-  const helperSource = sourceBetween(source, "function deliverToolSnapshotBatch", "\nfunction createToolManager");
+  const helperSource = sourceBetween(source, "function isRuntimeToolActive", "\nfunction createToolManager");
   const context = vm.createContext({});
   vm.runInContext(`
     ${helperSource}
@@ -429,7 +429,7 @@ test("runtime event batches flush each tool once even when the final event is ir
 
 test("runtime event batches identify only deltas inside the final backstep window", async () => {
   const source = await readFile(managerPath, "utf8");
-  const helperSource = sourceBetween(source, "function deliverToolSnapshotBatch", "\nfunction createToolManager");
+  const helperSource = sourceBetween(source, "function isRuntimeToolActive", "\nfunction createToolManager");
   const context = vm.createContext({});
   vm.runInContext(`
     ${helperSource}
@@ -475,7 +475,7 @@ test("runtime event batches identify only deltas inside the final backstep windo
 
 test("batched tool state processes every event but journals only the backsteppable suffix", async () => {
   const source = await readFile(managerPath, "utf8");
-  const helperSource = sourceBetween(source, "function deliverToolSnapshotBatch", "\nfunction createToolManager");
+  const helperSource = sourceBetween(source, "function isRuntimeToolActive", "\nfunction createToolManager");
   const context = vm.createContext({});
   vm.runInContext(`
     ${helperSource}
@@ -994,68 +994,12 @@ test("floating-point tool accepts register zero as a valid attachment", async ()
 
 test("Run requests compact runtime events without per-instruction snapshots", async () => {
   const source = await readFile(runtimePath, "utf8");
-  const helperSource = sourceBetween(source, "function executeRunStepWithRuntimeEvent", "\nfunction runLoopTick");
-  const context = vm.createContext({});
-  vm.runInContext(`
-    const RUN_STEP_OPTIONS_PLAIN = Object.freeze({
-      includeSnapshot: false,
-      includeMessage: false,
-      includeRuntimeEvent: false
-    });
-    const RUN_STEP_OPTIONS_TRACED = Object.freeze({
-      includeSnapshot: false,
-      includeMessage: false,
-      includeRuntimeEvent: true
-    });
-    ${helperSource}
-    let call = 0;
-    const options = [];
-    const engine = {
-      step(stepOptions) {
-        options.push(stepOptions);
-        call += 1;
-        return {
-          ok: true,
-          runtimeEvent: {
-            type: "instruction",
-            stepAfter: call,
-            executedInstruction: "sw $t0,0($t1)",
-            memoryAccesses: [{
-              kind: "write",
-              address: 0xffff000c,
-              size: 4,
-              value: 64 + call
-            }]
-          }
-        };
-      }
-    };
-    const first = executeRunStepWithRuntimeEvent(engine, true);
-    const second = executeRunStepWithRuntimeEvent(engine, true);
-    const plain = executeRunStepWithRuntimeEvent(engine, false);
-    globalThis.observed = {
-      firstInstruction: first.runtimeEvent.executedInstruction,
-      firstStep: first.runtimeEvent.stepAfter,
-      secondStep: second.runtimeEvent.stepAfter,
-      firstWord: first.runtimeEvent.memoryAccesses[0].value,
-      secondWord: second.runtimeEvent.memoryAccesses[0].value,
-      firstOptions: options[0],
-      plainOptions: options[2],
-      plainEvent: plain.runtimeEvent
-    };
-  `, context);
-
-  const observed = context.observed;
-  assert.equal(observed.firstInstruction, "sw $t0,0($t1)");
-  assert.equal(observed.firstStep, 1);
-  assert.equal(observed.secondStep, 2);
-  assert.equal(observed.firstWord, 65);
-  assert.equal(observed.secondWord, 66);
-  assert.equal(observed.firstOptions.includeSnapshot, false);
-  assert.equal(observed.firstOptions.includeRuntimeEvent, true);
-  assert.equal(observed.plainOptions.includeSnapshot, false);
-  assert.equal(observed.plainOptions.includeRuntimeEvent, false);
-  assert.equal(observed.plainEvent, null);
+  const loop = sourceBetween(source, "function runLoopTick()", "\nfunction togglePreference(");
+  assert.match(loop, /result = engine\.step\(RUN_STEP_OPTIONS_TRACED\);/);
+  assert.match(loop, /result = engine\.step\(RUN_STEP_OPTIONS_PLAIN\);/);
+  assert.match(loop, /if \(result\?\.runtimeEvent\) \(toolRuntimeEvents \?\?= \[\]\)\.push\(result\.runtimeEvent\);/);
+  assert.match(source, /const RUN_STEP_OPTIONS_PLAIN = Object\.freeze\(\{[\s\S]*?includeSnapshot: false,[\s\S]*?includeMessage: false,[\s\S]*?includeRuntimeEvent: false/);
+  assert.match(source, /const RUN_STEP_OPTIONS_TRACED = Object\.freeze\(\{[\s\S]*?includeSnapshot: false,[\s\S]*?includeMessage: false,[\s\S]*?includeRuntimeEvent: true/);
   assert.doesNotMatch(source, /runtimeTrace/);
 });
 

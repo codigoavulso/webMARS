@@ -297,6 +297,7 @@
   "No labels": "Tidak ada label",
   "Condition Flags:": "Bendera Kondisi:",
   "Type input for syscall and press Enter": "Ketik input untuk syscall dan tekan Enter",
+  "Input queue is full. Wait for the program to consume queued input.": "Antrean masukan penuh. Tunggu hingga program membaca masukan dalam antrean.",
   "Clear the Mars Messages area": "Kosongkan area Pesan Mars",
   "Clear the Run I/O area": "Kosongkan area Jalankan I/O",
   " ({prompt})": "({prompt})",
@@ -2197,6 +2198,8 @@
     "$sp is outside the stack region.": "$sp berada di luar wilayah tumpukan.",
     "{address} changed from {before} to {after}": "{address} diubah dari {before} menjadi {after}",
     "Read {address} below $sp ({sp}): this address is outside the currently reserved stack.": "Baca {address} di bawah $sp ({sp}): alamat ini berada di luar tumpukan yang saat ini dipesan.",
-    "Possible pointer to {segment}{label}.": "Kemungkinan penunjuk ke {segment}{label}."
+    "Possible pointer to {segment}{label}.": "Kemungkinan penunjuk ke {segment}{label}.",
+    "[{fileName}] {reason}": "[berkas {fileName}] {reason}",
+    "Maximum execution steps must be a non-negative integer.": "Jumlah langkah eksekusi maksimum harus berupa bilangan bulat nonnegatif."
   });
 })();

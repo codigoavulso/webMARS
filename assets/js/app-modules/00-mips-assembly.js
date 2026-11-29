@@ -198,41 +198,48 @@
       return /[\w.$]/.test(String(ch ?? ""));
     }
 
-    function replaceIdentifiersOutsideLiterals(statement, replacer) {
+    function replaceIdentifiersOutsideLiterals(statement, replacer, maximumLength = Number.MAX_SAFE_INTEGER) {
       const input = String(statement ?? "");
       if (!input) return "";
+      if (!Number.isSafeInteger(maximumLength) || maximumLength < 0) return null;
 
       let output = "";
+      let outputLength = 0;
       let current = "";
       const inLiteral = createLiteralScanner();
 
+      const append = (value) => {
+        const text = String(value ?? "");
+        if (text.length > maximumLength - outputLength) return false;
+        output += text;
+        outputLength += text.length;
+        return true;
+      };
+
       const flush = () => {
-        if (!current) return;
+        if (!current) return true;
         const replacement = typeof replacer === "function" ? replacer(current) : current;
-        output += replacement == null ? current : String(replacement);
+        if (!append(replacement == null ? current : replacement)) return false;
         current = "";
+        return true;
       };
 
       for (let i = 0; i < input.length; i += 1) {
         const ch = input[i];
         if (inLiteral(ch)) {
-          flush();
-          output += ch;
+          if (!flush() || !append(ch)) return null;
           continue;
         }
 
         if (ch === "#") {
-          flush();
-          output += input.slice(i);
+          if (!flush() || !append(input.slice(i))) return null;
           return output;
         }
 
         if (!current) {
           if (isAssemblerIdentifierStart(ch)) {
             current = ch;
-          } else {
-            output += ch;
-          }
+          } else if (!append(ch)) return null;
           continue;
         }
 
@@ -241,47 +248,52 @@
           continue;
         }
 
-        flush();
+        if (!flush()) return null;
         if (isAssemblerIdentifierStart(ch)) {
           current = ch;
-        } else {
-          output += ch;
-        }
+        } else if (!append(ch)) return null;
       }
 
-      flush();
-      return output;
+      return flush() ? output : null;
     }
 
-    function replaceMacroParametersOutsideLiterals(statement, replacements) {
+    function replaceMacroParametersOutsideLiterals(statement, replacements, maximumLength = Number.MAX_SAFE_INTEGER) {
       const input = String(statement ?? "");
       if (!input || !(replacements instanceof Map) || replacements.size === 0) return input;
+      if (!Number.isSafeInteger(maximumLength) || maximumLength < 0) return null;
 
       let output = "";
+      let outputLength = 0;
       const inLiteral = createLiteralScanner();
+      const append = (value) => {
+        const text = String(value ?? "");
+        if (text.length > maximumLength - outputLength) return false;
+        output += text;
+        outputLength += text.length;
+        return true;
+      };
 
       for (let i = 0; i < input.length; i += 1) {
         const ch = input[i];
         if (inLiteral(ch)) {
-          output += ch;
+          if (!append(ch)) return null;
           continue;
         }
 
         if (ch === "#") {
-          output += input.slice(i);
-          return output;
+          return append(input.slice(i)) ? output : null;
         }
 
         if ((ch === "%" || ch === "$") && i + 1 < input.length && isAssemblerIdentifierPart(input[i + 1])) {
           let end = i + 1;
           while (end < input.length && isAssemblerIdentifierPart(input[end])) end += 1;
           const token = input.slice(i, end);
-          output += replacements.has(token) ? String(replacements.get(token)) : token;
+          if (!append(replacements.has(token) ? replacements.get(token) : token)) return null;
           i = end - 1;
           continue;
         }
 
-        output += ch;
+        if (!append(ch)) return null;
       }
 
       return output;

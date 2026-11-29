@@ -200,6 +200,7 @@
 
   const MAX_NARRATION = 400;
   const MAX_CELLS = 20000;
+  const MAX_TRACKED_FRAMES = 4096;
   const MAX_FRAME_SLOTS = 32;
   const MAX_VISIBLE_FRAMES = 128;
   const ADDRESS_SPACE_END = 0x100000000;
@@ -223,6 +224,69 @@
   const MAX_SP_SAMPLES = 720;
   const MAX_DENSITY_SCAN = 60000;
   const DENSITY_REFRESH_MS = 250;
+
+  function createBoundedRingBuffer(capacity) {
+    if (!Number.isSafeInteger(capacity) || capacity < 1) {
+      throw new RangeError("Ring buffer capacity must be a positive safe integer.");
+    }
+    const values = new Array(capacity);
+    let head = 0;
+    let length = 0;
+
+    function get(index) {
+      return Number.isInteger(index) && index >= 0 && index < length
+        ? values[(head + index) % capacity]
+        : undefined;
+    }
+
+    return {
+      get length() { return length; },
+      get,
+      at(index) {
+        const offset = index < 0 ? length + index : index;
+        return get(offset);
+      },
+      push(value) {
+        if (length === capacity) {
+          const removed = values[head];
+          values[head] = value;
+          head = (head + 1) % capacity;
+          return removed;
+        }
+        values[(head + length) % capacity] = value;
+        length += 1;
+        return undefined;
+      },
+      pop() {
+        if (length === 0) return undefined;
+        const index = (head + length - 1) % capacity;
+        const removed = values[index];
+        values[index] = undefined;
+        length -= 1;
+        if (length === 0) head = 0;
+        return removed;
+      },
+      unshift(...items) {
+        if (items.length > capacity - length) {
+          throw new RangeError("Ring buffer restore exceeds its capacity.");
+        }
+        for (let index = items.length - 1; index >= 0; index -= 1) {
+          head = (head + capacity - 1) % capacity;
+          values[head] = items[index];
+          length += 1;
+        }
+        return length;
+      },
+      map(callback, thisArg) {
+        if (typeof callback !== "function") throw new TypeError("Ring buffer map callback must be a function.");
+        const result = new Array(length);
+        for (let index = 0; index < length; index += 1) {
+          result[index] = callback.call(thisArg, get(index), index, this);
+        }
+        return result;
+      }
+    };
+  }
 
   function toHex32(value) {
     return `0x${(value >>> 0).toString(16).padStart(8, "0")}`;
@@ -470,12 +534,14 @@
 
       // Provenance of the words the program wrote: who wrote them, when and why.
       let cells = new Map();
+      let stackWordCount = 0;
       let frames = [];
       let frameSeq = 0;
+      let frameTrackingLimitReached = false;
       let narration = [];
       let narrationSeq = 0;
       let narrationEpoch = 0;
-      let spSamples = [];
+      let spSamples = createBoundedRingBuffer(MAX_SP_SAMPLES);
       let deepestSp = null;
       let warnCount = 0;
       let lastWriteAddress = null;
@@ -652,6 +718,15 @@
         return region?.id === "free" && address32 >= stackEnd - 0x400000 && address32 < stackEnd;
       }
 
+      function isPotentialStackAddress(address) {
+        const map = memoryMap();
+        const stackEnd = ((map.stackBase ?? map.stackPointer) >>> 0) + 4;
+        const address32 = address >>> 0;
+        // Stack and argument regions, plus the adjacent free-space warning
+        // window, are all confined to the final 4 MiB below stackEnd.
+        return address32 >= stackEnd - 0x400000 && address32 < stackEnd;
+      }
+
       function labelFor(address) {
         return labelByAddress.get(address >>> 0) || null;
       }
@@ -678,11 +753,13 @@
       function resetTracking(preserveView = true) {
         history.clear(Number(latestSnapshot?.steps) | 0);
         cells = new Map();
+        stackWordCount = 0;
         frames = [];
         frameSeq = 0;
+        frameTrackingLimitReached = false;
         narration = [];
         narrationSeq = 0;
-        spSamples = [];
+        spSamples = createBoundedRingBuffer(MAX_SP_SAMPLES);
         deepestSp = null;
         warnCount = 0;
         lastWriteAddress = null;
@@ -712,6 +789,7 @@
           framesPushed: 0,
           framesPopped: [],
           frameSeq,
+          frameTrackingLimitReached,
           narrationAdded: 0,
           narrationShifted: [],
           narrationSeq,
@@ -732,8 +810,7 @@
       function applyInverseDelta(delta) {
         if (!delta) return;
         delta.cells.forEach((previous, address) => {
-          if (previous == null) cells.delete(address);
-          else cells.set(address, previous);
+          setCell(address, previous);
         });
         if (delta.narrationEpoch === narrationEpoch) {
           narration.length = Math.max(0, narration.length - delta.narrationAdded);
@@ -741,11 +818,14 @@
           narrationSeq = delta.narrationSeq;
           warnCount = delta.warnCount;
         }
-        if (delta.spAdded > 0) spSamples.length = Math.max(0, spSamples.length - delta.spAdded);
+        if (delta.spAdded > 0) {
+          for (let index = 0; index < delta.spAdded; index += 1) spSamples.pop();
+        }
         if (delta.spShifted.length) spSamples.unshift(...delta.spShifted);
         if (delta.framesPushed > 0) frames.length = Math.max(0, frames.length - delta.framesPushed);
         if (delta.framesPopped.length) frames.push(...delta.framesPopped);
         frameSeq = delta.frameSeq;
+        frameTrackingLimitReached = delta.frameTrackingLimitReached === true;
         trackedSp = delta.trackedSp;
         trackedFp = delta.trackedFp;
         trackedRa = delta.trackedRa;
@@ -756,11 +836,21 @@
         renderedNarrationSeq = -1;
       }
 
+      function setCell(address, entry) {
+        const addr = address >>> 0;
+        const previous = cells.get(addr);
+        const wasStack = previous?.stack === true;
+        const isStack = entry?.stack === true;
+        if (wasStack !== isStack) stackWordCount += isStack ? 1 : -1;
+        if (entry == null) cells.delete(addr);
+        else cells.set(addr, entry);
+      }
+
       function recordCell(delta, address, entry) {
         const addr = address >>> 0;
         if (!cells.has(addr) && cells.size >= MAX_CELLS) return;
         if (delta && !delta.cells.has(addr)) delta.cells.set(addr, cells.get(addr) ?? null);
-        cells.set(addr, entry);
+        setCell(addr, entry);
       }
 
       function pushNarration(delta, entry) {
@@ -779,18 +869,63 @@
       }
 
       function pushSpSample(delta, step, sp) {
-        spSamples.push({ step: step | 0, sp: sp >>> 0 });
+        const removed = spSamples.push({ step: step | 0, sp: sp >>> 0 });
         if (delta) delta.spAdded += 1;
-        while (spSamples.length > MAX_SP_SAMPLES) {
-          const removed = spSamples.shift();
-          if (delta) delta.spShifted.push(removed);
-        }
+        if (removed && delta) delta.spShifted.push(removed);
       }
 
       // ------------------------------------------------------------ event decoding
 
       function frameName(address) {
         return labelFor(address) || toHex32(address);
+      }
+
+      function createFrameRegionLookup(regions) {
+        const source = Array.isArray(regions) ? regions : [];
+        const validRegions = [];
+        let orderedAndDisjoint = true;
+        let previousLow = Number.POSITIVE_INFINITY;
+        let previousHigh = Number.POSITIVE_INFINITY;
+        for (const region of source) {
+          if (!region || !(region.size >= 4)) continue;
+          if (region.low > previousLow || region.high > previousHigh
+              || (validRegions.length && previousLow <= region.high)) {
+            orderedAndDisjoint = false;
+          }
+          previousLow = region.low;
+          previousHigh = region.high;
+          validRegions.push(region);
+        }
+
+        function find(address, reverse = false) {
+          const target = address >>> 0;
+          if (orderedAndDisjoint) {
+            // Frames are stored outer-to-inner while the MIPS stack grows down.
+            // Their non-overlapping ranges therefore have descending bounds.
+            let start = 0;
+            let end = validRegions.length;
+            while (start < end) {
+              const middle = (start + end) >>> 1;
+              if (validRegions[middle].low > target) start = middle + 1;
+              else end = middle;
+            }
+            const region = validRegions[start];
+            return region && target <= region.high ? region : null;
+          }
+
+          // Broken/unusual stack motion can make regions overlap or reorder.
+          // Keep the established outermost/innermost selection in that case.
+          if (reverse) {
+            for (let index = source.length - 1; index >= 0; index -= 1) {
+              const region = source[index];
+              if (region?.size >= 4 && target >= region.low && target <= region.high) return region;
+            }
+            return null;
+          }
+          return source.find((region) => region?.size >= 4 && target >= region.low && target <= region.high) || null;
+        }
+
+        return { find };
       }
 
       function activeFrame() {
@@ -1006,6 +1141,7 @@
 
       function applyTransfer(transfer, delta, step, sp) {
         const { op, target, link, instruction, callSite } = transfer;
+        if (frameTrackingLimitReached) return;
         const isCall = link > 0;
         const isJump = op === "j" || op === "jr" || op === "jalr";
         if (target != null && isJump && !isCall && frames.length) {
@@ -1043,6 +1179,18 @@
         }
 
         if (isCall) {
+          if (frames.length >= MAX_TRACKED_FRAMES) {
+            frameTrackingLimitReached = true;
+            pushNarration(delta, {
+              step,
+              kind: "warn",
+              address: sp,
+              text: t("Stack frame tracking reached the {limit}-frame safety limit; deeper calls are no longer tracked until reset.", {
+                limit: MAX_TRACKED_FRAMES
+              })
+            });
+            return;
+          }
           const returnAddress = transfer.returnAddress >>> 0;
           frameSeq += 1;
           frames.push({
@@ -1263,7 +1411,13 @@
             end: 0xffffffff,
             onRead(access) {
               const sp = engine.registers[REG_SP] >>> 0;
-              if (!queuedObserverStop && pauseOnWarning && access.address < sp && isStackAddress(access.address)) {
+              if (
+                !queuedObserverStop
+                && pauseOnWarning
+                && access.address < sp
+                && isPotentialStackAddress(access.address)
+                && isStackAddress(access.address)
+              ) {
                 queuedObserverStop = t("Read {address} below $sp ({sp}): this address is outside the currently reserved stack.", {
                   address: toHex32(access.address), sp: toHex32(sp)
                 });
@@ -1285,7 +1439,11 @@
               // Same rule as the narrated diagnostic, checked early enough to stop
               // the program on the offending instruction.
               if (!pauseOnWarning) return;
-              if (access.address < (engine.registers[REG_SP] >>> 0) && isStackAddress(firstWord)) {
+              if (
+                access.address < (engine.registers[REG_SP] >>> 0)
+                && isPotentialStackAddress(firstWord)
+                && isStackAddress(firstWord)
+              ) {
                 queuedObserverStop = t("wrote {address} below $sp", { address: toHex32(access.address) });
               }
             }
@@ -1760,9 +1918,9 @@
         const depths = spSamples.map((sample) => Math.max(0, base - (sample.sp >>> 0)));
         const peakDepth = Math.max(...depths);
         const maxDepth = Math.max(16, peakDepth);
-        const firstStep = spSamples[0].step;
-        const lastStep = Math.max(firstStep + 1, spSamples.at(-1).step, Number(latestSnapshot?.steps) || 0);
-        const stepX = (index) => (width - 2) * (spSamples[index].step - firstStep) / (lastStep - firstStep);
+        const firstStep = spSamples.get(0).step;
+        const lastStep = Math.max(firstStep + 1, spSamples.get(spSamples.length - 1).step, Number(latestSnapshot?.steps) || 0);
+        const stepX = (index) => (width - 2) * (spSamples.get(index).step - firstStep) / (lastStep - firstStep);
         const headroom = 14;
         const depthY = (depth) => height - 2 - (depth / maxDepth) * (height - headroom);
 
@@ -1875,6 +2033,7 @@
         const sp = currentSp();
         const fp = currentFp();
         const regions = frameRegions();
+        const regionLookup = createFrameRegionLookup(regions);
         const rows = Math.max(1, Math.floor((height - 20) / level.rowHeight));
         viewTopAddress = clampViewTop(viewTopAddress ?? defaultViewAddress(), rows, level.bytesPerRow, highTop);
 
@@ -1963,14 +2122,14 @@
             for (let index = 0; index < words; index += 1) {
               const wordAddress = (address + index * 4) >>> 0;
               const x = startX + index * (blockWidth + 1);
-              drawWordBlock(context, colors, x, y + 1, blockWidth, level.rowHeight - 3, wordAddress, sp, segments, regions);
+              drawWordBlock(context, colors, x, y + 1, blockWidth, level.rowHeight - 3, wordAddress, sp, segments, regionLookup);
             }
             continue;
           }
 
           const value = readWord(address);
           const cell = cells.get(address);
-          const region = regions.find((entry) => entry.size >= 4 && address >= entry.low && address <= entry.high);
+          const region = regionLookup.find(address);
           const inStack = rowSegment?.id === "stack";
           const live = inStack && address >= sp && segmentAt(sp, segments)?.id === "stack";
 
@@ -2075,10 +2234,10 @@
         return label ? `${t(segment.label)} · ${label}` : t(segment.label);
       }
 
-      function drawWordBlock(context, colors, x, y, width, height, address, sp, segments, regions) {
+      function drawWordBlock(context, colors, x, y, width, height, address, sp, segments, regionLookup) {
         const segment = segmentAt(address, segments);
         const inStack = segment?.id === "stack";
-        const region = regions.find((entry) => entry.size >= 4 && address >= entry.low && address <= entry.high);
+        const region = regionLookup.find(address);
         const live = inStack && address >= sp && segmentAt(sp, segments)?.id === "stack";
         const present = hasWord(address);
         let color = colors.faint;
@@ -2275,7 +2434,7 @@
           { label: t("in use"), value: used == null ? "—" : t("{bytes} B", { bytes: used }) },
           { label: t("peak depth"), value: t("{bytes} B", { bytes: peak }) },
           { label: t("open frames"), value: String(frames.length) },
-          { label: t("words written"), value: String([...cells.values()].filter((cell) => cell.stack).length) },
+          { label: t("words written"), value: String(stackWordCount) },
           { label: t("warnings"), value: String(warnCount), warn: warnCount > 0 }
         ];
         vitalsBox.innerHTML = rows.map((row) => (

@@ -973,6 +973,11 @@ export const operationChapters = [
     sources: ["manual/CHANGELOG.md"],
     sections: [
       {
+        id: "v0-3-2",
+        title: "0.3.2 — 29 de novembro de 2026",
+        content: html`<p>Edição para webMARS 0.8.2. A secção de <a href="#/editor/apresentacao">apresentação do editor</a> explica quando uma fonte extensa passa a texto simples. A ficha do <a href="#/ferramentas/stack-visualizer">Stack Visualizer</a> explica o limite de profundidade da pilha de chamadas observada pela ferramenta.</p>`
+      },
+      {
         id: "v0-3-1",
         title: "0.3.1 — 29 de novembro de 2026",
         content: html`<p>Edição para webMARS 0.8.1. Consulte <a href="#/aceder/recuperacao">Recuperar uma sessão</a> para distinguir o rascunho recuperado da revisão guardada noutro separador. A secção de <a href="#/resolucao-problemas/carregamento">resolução de problemas de carregamento</a> explica quando a aplicação verifica uma nova build e em que condições recarrega a página.</p>`

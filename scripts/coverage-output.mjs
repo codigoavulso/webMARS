@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { parse, resolve, sep } from "node:path";
 
 async function existingPathInfo(path) {
   try {
@@ -11,6 +11,24 @@ async function existingPathInfo(path) {
   }
 }
 
+async function assertRealDirectoryChain(path, message) {
+  const absolute = resolve(path);
+  const volumeRoot = parse(absolute).root;
+  let current = volumeRoot;
+  let info = await lstat(current);
+  if (!info.isDirectory() || info.isSymbolicLink()) {
+    throw new Error(`${message}: ${absolute}`);
+  }
+  for (const part of absolute.slice(volumeRoot.length).split(sep).filter(Boolean)) {
+    current = resolve(current, part);
+    info = await lstat(current);
+    if (!info.isDirectory() || info.isSymbolicLink()) {
+      throw new Error(`${message}: ${absolute}`);
+    }
+  }
+  return info;
+}
+
 // Coverage collection replaces its raw V8 output on each run. Refuse links
 // and unexpected file types before the recursive removal so an intermediate
 // junction cannot redirect cleanup outside the project.
@@ -19,10 +37,7 @@ export async function resetCoverageOutput(projectRoot) {
   const coverageDirectory = resolve(root, "coverage");
   const rawDirectory = resolve(coverageDirectory, "raw");
 
-  const rootInfo = await existingPathInfo(root);
-  if (!rootInfo?.isDirectory() || rootInfo.isSymbolicLink()) {
-    throw new Error(`Refusing to reset coverage through an unsafe workspace root: ${root}`);
-  }
+  await assertRealDirectoryChain(root, "Refusing to reset coverage through an unsafe workspace root");
 
   const coverageInfo = await existingPathInfo(coverageDirectory);
   if (coverageInfo?.isSymbolicLink() || (coverageInfo && !coverageInfo.isDirectory())) {
@@ -51,10 +66,7 @@ function samePathIdentity(left, right) {
 
 export async function writeCoverageReport(projectRoot, source) {
   const root = resolve(projectRoot);
-  const rootInfo = await lstat(root);
-  if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) {
-    throw new Error(`Refusing coverage report through an unsafe workspace root: ${root}`);
-  }
+  const rootInfo = await assertRealDirectoryChain(root, "Refusing coverage report through an unsafe workspace root");
   const docsDirectory = resolve(root, "docs");
   const docsInfo = await lstat(docsDirectory);
   if (!docsInfo.isDirectory() || docsInfo.isSymbolicLink()) {

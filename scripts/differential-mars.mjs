@@ -23,9 +23,10 @@
 //   node scripts/differential-mars.mjs --only <name>
 
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdtemp, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, parse, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { MARS_REFERENCE, referenceStatus } from "./fetch-mars-reference.mjs";
@@ -34,6 +35,28 @@ import { writeDocumentationReport } from "./write-documentation-report.mjs";
 const run = promisify(execFile);
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const programsRoot = resolve(projectRoot, "tests/differential/programs");
+export const MAX_DIFFERENTIAL_DIRECTORY_ENTRIES = 512;
+export const MAX_DIFFERENTIAL_PROGRAMS = 256;
+export const MAX_DIFFERENTIAL_SOURCE_BYTES = 1024 * 1024;
+export const MAX_DIFFERENTIAL_TOTAL_SOURCE_BYTES = 8 * 1024 * 1024;
+
+async function assertDifferentialProgramRoot(root) {
+  const absolute = resolve(root);
+  const volumeRoot = parse(absolute).root;
+  let current = volumeRoot;
+  let info = await lstat(current);
+  if (!info.isDirectory() || info.isSymbolicLink()) {
+    throw new Error(`Differential program root must be a real directory: ${absolute}`);
+  }
+  for (const part of absolute.slice(volumeRoot.length).split(sep).filter(Boolean)) {
+    current = resolve(current, part);
+    info = await lstat(current);
+    if (!info.isDirectory() || info.isSymbolicLink()) {
+      throw new Error(`Differential program root must be a real directory: ${absolute}`);
+    }
+  }
+  return { path: absolute, info };
+}
 
 // MARS names its 32 general-purpose registers in this order; webMARS exports
 // them by index, so the mapping has to be explicit rather than assumed.
@@ -48,6 +71,93 @@ const REGISTER_NAMES = Object.freeze([
 // $at is scratch for pseudo-instruction expansion and both simulators are free
 // to leave anything in it; $k0/$k1 belong to the exception handler.
 const VOLATILE_REGISTERS = new Set(["$at", "$k0", "$k1"]);
+
+async function listDifferentialProgramNames(root) {
+  const rootState = await assertDifferentialProgramRoot(root);
+  const entries = await readdir(rootState.path);
+  const currentRoot = await assertDifferentialProgramRoot(rootState.path);
+  if (currentRoot.info.dev !== rootState.info.dev || currentRoot.info.ino !== rootState.info.ino) {
+    throw new Error("Differential program directory changed while listing.");
+  }
+  if (entries.length > MAX_DIFFERENTIAL_DIRECTORY_ENTRIES) {
+    throw new Error(`Differential program directory exceeds ${MAX_DIFFERENTIAL_DIRECTORY_ENTRIES} entries.`);
+  }
+  const names = entries.filter((name) => name.endsWith(".asm")).sort();
+  if (!names.length) throw new Error("Differential corpus contains no .asm programs.");
+  if (names.length > MAX_DIFFERENTIAL_PROGRAMS) {
+    throw new Error(`Differential corpus exceeds ${MAX_DIFFERENTIAL_PROGRAMS} programs.`);
+  }
+  return names;
+}
+
+// Read source files without following links and keep a bounded in-memory
+// snapshot. The MARS process receives this snapshot from a private temp file,
+// not the mutable path in the checkout.
+export async function readDifferentialPrograms(root = programsRoot, { only = null } = {}) {
+  const rootState = await assertDifferentialProgramRoot(root);
+  const names = await listDifferentialProgramNames(rootState.path);
+  if (only !== null && !names.includes(only)) {
+    throw new Error(`Unknown differential program: ${only}`);
+  }
+  const selected = only === null ? names : names.filter((name) => name === only);
+  const programs = [];
+  let totalBytes = 0;
+  for (const name of selected) {
+    if (!name || name.includes("/") || name.includes("\\")) {
+      throw new Error(`Unsafe differential program filename: ${name}`);
+    }
+    const path = resolve(root, name);
+    const before = await lstat(path);
+    if (before.isSymbolicLink() || !before.isFile() || before.nlink !== 1) {
+      throw new Error(`Differential program must be a regular, unlinked file: ${name}`);
+    }
+    if (before.size < 0 || before.size > MAX_DIFFERENTIAL_SOURCE_BYTES) {
+      throw new Error(`Differential program exceeds ${MAX_DIFFERENTIAL_SOURCE_BYTES} bytes: ${name}`);
+    }
+
+    const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0);
+    const handle = await open(path, flags);
+    let source;
+    try {
+      const opened = await handle.stat();
+      if (!opened.isFile() || opened.nlink !== 1
+          || opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== before.size) {
+        throw new Error(`Differential program changed while opening: ${name}`);
+      }
+      const chunks = [];
+      let size = 0;
+      let position = 0;
+      while (true) {
+        const buffer = Buffer.alloc(Math.min(64 * 1024, MAX_DIFFERENTIAL_SOURCE_BYTES - size + 1));
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+        if (bytesRead === 0) break;
+        size += bytesRead;
+        if (size > MAX_DIFFERENTIAL_SOURCE_BYTES) {
+          throw new Error(`Differential program exceeds ${MAX_DIFFERENTIAL_SOURCE_BYTES} bytes: ${name}`);
+        }
+        chunks.push(buffer.subarray(0, bytesRead));
+        position += bytesRead;
+      }
+      const after = await handle.stat();
+      if (after.size !== opened.size || after.mtimeMs !== opened.mtimeMs || after.ctimeMs !== opened.ctimeMs) {
+        throw new Error(`Differential program changed while reading: ${name}`);
+      }
+      source = Buffer.concat(chunks, size).toString("utf8");
+    } finally {
+      await handle.close();
+    }
+    totalBytes += Buffer.byteLength(source, "utf8");
+    if (totalBytes > MAX_DIFFERENTIAL_TOTAL_SOURCE_BYTES) {
+      throw new Error(`Differential corpus exceeds ${MAX_DIFFERENTIAL_TOTAL_SOURCE_BYTES} source bytes.`);
+    }
+    programs.push({ name, source });
+  }
+  const currentRoot = await assertDifferentialProgramRoot(rootState.path);
+  if (currentRoot.info.dev !== rootState.info.dev || currentRoot.info.ino !== rootState.info.ino) {
+    throw new Error("Differential program directory changed while reading.");
+  }
+  return programs;
+}
 
 // Every accepted divergence, with the reason it is accepted. A difference not
 // listed here fails the run.
@@ -411,18 +521,15 @@ export async function runDifferential(options = {}) {
     });
   });
 
-  const names = (await readdir(programsRoot))
-    .filter((name) => name.endsWith(".asm"))
-    .filter((name) => !options.only || name === options.only)
-    .sort();
+  const programs = await readDifferentialPrograms(programsRoot, { only: options.only || null });
 
   const workDir = await mkdtemp(resolve(tmpdir(), "webmars-diff-"));
   const cases = [];
   try {
     const marsInitialRegisters = await readMarsInitialRegisters(status.java.path, workDir);
-    for (const name of names) {
-      const sourcePath = resolve(programsRoot, name);
-      const source = await readFile(sourcePath, "utf8");
+    for (const [index, { name, source }] of programs.entries()) {
+      const sourcePath = resolve(workDir, `program-${index}.asm`);
+      await writeFile(sourcePath, source, { encoding: "utf8", flag: "wx", mode: 0o600 });
       const mars = await runMars(status.java.path, sourcePath, workDir);
       const web = await runWebMars(createJavaScriptEngine, source, name);
 
@@ -591,7 +698,7 @@ ${exceptions}
 async function main() {
   let options;
   try {
-    const programs = (await readdir(programsRoot)).filter((name) => name.endsWith(".asm"));
+    const programs = await listDifferentialProgramNames(programsRoot);
     options = parseDifferentialArguments(process.argv.slice(2), programs);
   } catch (error) {
     console.error(`[differential] ${error.message}`);
@@ -654,6 +761,6 @@ export function parseDifferentialArguments(args, availablePrograms = []) {
   return { write, only };
 }
 
-if (process.argv[1] && basename(process.argv[1]) === "differential-mars.mjs") {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await main();
 }

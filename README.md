@@ -1,4 +1,4 @@
-# webMARS v0.8.1
+# webMARS v0.8.2
 
 **Write MIPS. Watch it run. Understand the machine.**
 
@@ -150,7 +150,10 @@ See the [self-hosting guide](docs/self-hosting.md) for deployment and optional
 Cloud configuration. The official installation's automatic usage statistics
 are explained in [Usage metrics and privacy](docs/usage-metrics.md).
 
-## Highlights in v0.8.1
+## Highlights in v0.8.2
+
+- `v0.8.2` keeps long simulations and large source files responsive. Large files remain editable in plain-text mode, and several simulator tools limit the history and input they retain.
+- Project recovery waits for persistent storage before restoring from the recycle bin. The Portuguese Manual 0.3.2 explains the editor's plain-text mode and the Stack Visualizer's frame limit. [Release details](docs/release-v0.8.2.md).
 
 - `v0.8.1` checks the destination and active Cloud session before sending credentials or applying a delayed reply. Project imports and downloaded resources have size limits.
 - Release installation verifies the manifest and the complete file inventory before selecting a build. The Portuguese Manual 0.3.1 explains how to recover a draft after a conflict between tabs. [Security changes and regression tests](docs/release-v0.8.1.md).

@@ -180,7 +180,7 @@ export async function collectFindings() {
   return { missingEntries: [...seen.values()] };
 }
 
-if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replaceAll("\\", "/").split("/").pop())) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const { missingEntries } = await collectFindings();
   console.log(`\n== User-facing text with no en.js entry (${missingEntries.length}) ==`);
   for (const item of missingEntries) {

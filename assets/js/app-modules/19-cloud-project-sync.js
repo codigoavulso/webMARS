@@ -14,10 +14,24 @@
       clearCloudProjectSyncDocuments, setCloudProjectSyncDocument, getCloudProjectVersionToken,
       buildProjectCloudSyncSummary
     } = documents;
-    const { listCloudProjects, loadCloudProject, cloudRequestJson } = client;
+    const { listCloudProjects, loadCloudProject, cloudProjectPath, cloudRequestJson } = client;
     let pendingRefresh = null;
     let refreshOwner = null;
     let refreshEpoch = null;
+
+    function projectApiPath(id) {
+      if (typeof cloudProjectPath === "function") return cloudProjectPath(id);
+      // Keep injected/legacy clients safe too; production uses the shared helper.
+      if (!(typeof id === "string" || (typeof id === "number" && Number.isFinite(id)))) {
+        throw new TypeError("Cloud project ID must be a string or finite number.");
+      }
+      const value = String(id);
+      if (!value || value !== value.trim() || value === "." || value === ".."
+        || /[\\/\\\\\u0000-\u001f\u007f]/.test(value)) {
+        throw new TypeError("Cloud project ID must be a single safe path segment.");
+      }
+      return `/projects/${encodeURIComponent(value)}`;
+    }
 
     function rememberProject(rootPath, record) {
       const project = deserializeProjectFromCloudDocument(record?.project, rootPath);
@@ -45,7 +59,7 @@
           versionToken = String(current?.etag || "").trim();
         }
         if (!versionToken) throw new Error(translateText("The cloud service did not provide a project version token."));
-        const payload = await cloudRequestJson(`/projects/${remote.id}`, {
+        const payload = await cloudRequestJson(projectApiPath(remote.id), {
           method: "PUT",
           headers: { "If-Match": versionToken },
           body: { name: nextName }
@@ -259,7 +273,7 @@
         if (!latest || localRevision(latest) !== localRevision(reviewed)) throw cancelledTransfer();
       }
       if (!versionToken) throw new Error(translateText("The cloud service did not provide a project version token."));
-      return writeProject(reviewed, `/projects/${existing.id}`, {
+      return writeProject(reviewed, projectApiPath(existing.id), {
         method: "PUT", headers: { "If-Match": versionToken }
       }, epoch);
     }

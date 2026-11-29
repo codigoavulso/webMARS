@@ -20,7 +20,10 @@ test("deployment serializes embedded scripts with POSIX-safe shell quoting", asy
   const remote = deployScript.match(/remote_script=\$\(cat <<'REMOTE'\n([\s\S]*?)\nREMOTE\n\)/)?.[1];
   assert.ok(remote, "expected the embedded remote deployment script");
   const rootGuard = remote.indexOf("if [[ -L $root");
+  const ancestorGuard = remote.indexOf("if [[ -L /var ||");
   const releaseCreation = remote.indexOf('mkdir -p -- "$releases"');
+  assert.ok(ancestorGuard >= 0 && ancestorGuard < rootGuard,
+    "physical ancestors of /var/www/webmars-deploy must be checked before its root");
   assert.ok(rootGuard >= 0 && rootGuard < releaseCreation,
     "the deployment root must be checked before creating releases");
   assert.match(remote, /exec 9>>"\$lock"/);

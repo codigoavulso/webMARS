@@ -14,13 +14,20 @@ export function formatBuildNumber(date = new Date(), timeZone = "Europe/Lisbon")
   return `${fields.year}${fields.month}.${fields.day}.${fields.hour}${fields.minute}`;
 }
 
-export async function stampBuild(date = new Date(), root = projectRoot) {
+export async function stampBuild(date = new Date(), root = projectRoot, operations = {}) {
+  const readFile = operations?.readFile || readRegularLocaleFile;
+  const writeFile = operations?.writeFile || writeRegularLocaleFile;
+  if (typeof readFile !== "function" || typeof writeFile !== "function") {
+    throw new TypeError("Build stamping requires a reader and a writer.");
+  }
+  const read = (path) => readFile(root, path);
+  const write = (path, contents) => writeFile(root, path, contents, "utf8");
   const versionPath = "assets/js/app-version.js";
   const indexPath = "index.html";
   // Plan both changes before writing either file. The shared safe-I/O helpers
   // reject symlinks, hard links, unsafe parents and unstable file identities.
-  const source = (await readRegularLocaleFile(root, versionPath)).toString("utf8");
-  const index = (await readRegularLocaleFile(root, indexPath)).toString("utf8");
+  const source = (await read(versionPath)).toString("utf8");
+  const index = (await read(indexPath)).toString("utf8");
   const declarations = [...source.matchAll(/^[ \t]*const[ \t]+APP_BUILD[ \t]*=/gm)];
   const buildPattern = /^([ \t]*)const APP_BUILD = "(?:\d{12}|\d{6}\.\d{2}\.\d{4})";[ \t]*(\r?)$/m;
   if (declarations.length !== 1 || !buildPattern.test(source)) {
@@ -31,6 +38,9 @@ export async function stampBuild(date = new Date(), root = projectRoot) {
     `${indent}const APP_BUILD = "${build}";${lineEnding}`
   ));
   const assetStamp = /(\b(?:href|src)="\.\/(?:webmars-config\.js|assets\/[^"]*?)(?:\?|&amp;)b=)(?:\d{6}\.\d{2}\.\d{4}|\d{12})(?=")/g;
+  if (!index.match(assetStamp)?.length) {
+    throw new Error("Expected at least one cache-stamped asset reference in index.html");
+  }
   const stampedIndex = index.replace(assetStamp, (_, prefix) => prefix + build);
 
   const updates = [
@@ -40,11 +50,40 @@ export async function stampBuild(date = new Date(), root = projectRoot) {
   // Recheck all inputs before the first mutation so edits made during planning
   // are preserved rather than silently overwritten.
   for (const [path, original] of updates) {
-    const current = (await readRegularLocaleFile(root, path)).toString("utf8");
+    const current = (await read(path)).toString("utf8");
     if (current !== original) throw new Error(`Build stamp target changed while planning: ${path}`);
   }
-  for (const [path, _original, next] of updates) {
-    await writeRegularLocaleFile(root, path, next, "utf8");
+
+  const attempted = [];
+  try {
+    for (const [path, original, next] of updates) {
+      if ((await read(path)).toString("utf8") !== original) {
+        throw new Error(`Build stamp target changed while publishing: ${path}`);
+      }
+      attempted.push({ path, original, next });
+      await write(path, next);
+    }
+  } catch (publicationError) {
+    const rollbackErrors = [];
+    for (const { path, original, next } of attempted.reverse()) {
+      try {
+        const current = (await read(path)).toString("utf8");
+        if (current === original) continue;
+        if (current !== next) {
+          throw new Error(`Build stamp target changed during rollback; refusing to overwrite: ${path}`);
+        }
+        await write(path, original);
+      } catch (error) {
+        rollbackErrors.push(error);
+      }
+    }
+    if (rollbackErrors.length) {
+      throw new AggregateError(
+        [publicationError, ...rollbackErrors],
+        `Build stamping failed and ${rollbackErrors.length} rollback operation(s) could not be safely completed.`
+      );
+    }
+    throw publicationError;
   }
   return build;
 }

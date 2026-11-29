@@ -297,6 +297,7 @@
   "No labels": "Nessuna etichetta",
   "Condition Flags:": "Flag di condizione:",
   "Type input for syscall and press Enter": "Digita l'input per syscall e premi Invio",
+  "Input queue is full. Wait for the program to consume queued input.": "La coda di input è piena. Attendi che il programma legga i dati in coda.",
   "Clear the Mars Messages area": "Cancella l'area Messaggi di Marte",
   "Clear the Run I/O area": "Cancellare l'area Esegui I/O",
   " ({prompt})": "({prompt})",
@@ -2197,6 +2198,8 @@
     "$sp is outside the stack region.": "$sp è esterno all'area dello stack.",
     "{address} changed from {before} to {after}": "{address} cambiato da {before} a {after}",
     "Read {address} below $sp ({sp}): this address is outside the currently reserved stack.": "Leggi {address} sotto $sp ({sp}): questo indirizzo è esterno allo stack attualmente riservato.",
-    "Possible pointer to {segment}{label}.": "Possibile puntatore a {segment}{label}."
+    "Possible pointer to {segment}{label}.": "Possibile puntatore a {segment}{label}.",
+    "[{fileName}] {reason}": "[file {fileName}] {reason}",
+    "Maximum execution steps must be a non-negative integer.": "Il numero massimo di passi di esecuzione deve essere un intero non negativo."
   });
 })();

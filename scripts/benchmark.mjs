@@ -18,9 +18,10 @@
 //   node scripts/benchmark.mjs --no-write      do not touch the report or history
 
 import { execFile } from "node:child_process";
+import { constants } from "node:fs";
 import { cpus, freemem, platform, release, totalmem } from "node:os";
 import { copyFile, lstat, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, parse, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { createJavaScriptEngine, loadMiniCCompiler } from "../tests/helpers/engines.mjs";
@@ -274,8 +275,12 @@ export async function buildBenchmarkRunners(dependencies = {}) {
     return async () => {
       const engine = await getEngine();
       return prepared(() => {
-        engine.assemble(source, { sourceName });
-        return engine.getSnapshot().textRows.length;
+        const result = engine.assemble(source, { sourceName });
+        if (result?.ok === false) throw new Error(`Could not assemble ${sourceName} benchmark workload`);
+        if (!Array.isArray(engine.program?.textRows)) {
+          throw new Error("Benchmark engine does not expose assembled text rows");
+        }
+        return engine.program.textRows.length;
       });
     };
   }
@@ -298,8 +303,22 @@ export async function buildBenchmarkRunners(dependencies = {}) {
         });
       }
       return prepared(() => {
-        engine.go(EXECUTION_STEP_LIMIT);
-        return engine.getSnapshot().steps;
+        const result = engine.go(EXECUTION_STEP_LIMIT);
+        if (
+          result?.ok !== true
+          || result.done !== true
+          || result.exception
+          || result.waitingForInput
+          || result.stoppedOnBreakpoint
+          || result.stepLimitReached
+          || result.haltReason !== "exit"
+        ) {
+          throw new Error(`Benchmark workload ${id} did not complete normally`);
+        }
+        if (!Number.isSafeInteger(result?.stepsExecuted) || result.stepsExecuted < 0) {
+          throw new Error(`Could not measure executed instructions for ${id} benchmark workload`);
+        }
+        return result.stepsExecuted;
       }, detach);
     };
   }
@@ -329,8 +348,8 @@ export async function collectWorkloadSamples(prepareWorkload, options = {}) {
   const samples = [];
   for (let index = 0; index < warmupRuns + repetitions; index += 1) {
     const workload = await prepareWorkload();
-    if (typeof workload?.measure !== "function") return null;
     try {
+      if (typeof workload?.measure !== "function") return null;
       if (index < warmupRuns) {
         units = Number(await workload.measure()) || units;
       } else {
@@ -339,7 +358,7 @@ export async function collectWorkloadSamples(prepareWorkload, options = {}) {
         units = Number(result) || units;
       }
     } finally {
-      if (typeof workload.cleanup === "function") await workload.cleanup();
+      if (typeof workload?.cleanup === "function") await workload.cleanup();
     }
   }
   return { samples, units };
@@ -517,6 +536,9 @@ export function validateBenchmarkHistory(value) {
 }
 
 export async function readBenchmarkHistory(path = historyPath) {
+  path = resolve(path);
+  const parentDirectory = dirname(path);
+  const parentInfo = await inspectBenchmarkDirectoryChain(parentDirectory);
   const pathInfo = await inspectBenchmarkTarget(path);
   if (!pathInfo) return { schema: "webmars.benchmark-history/1", runs: [] };
   if (pathInfo.size > MAX_BENCHMARK_HISTORY_BYTES) {
@@ -526,7 +548,8 @@ export async function readBenchmarkHistory(path = historyPath) {
   let handle;
   let source;
   try {
-    handle = await open(path, "r");
+    const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0);
+    handle = await open(path, flags);
     const openedInfo = await handle.stat();
     if (!openedInfo.isFile() || openedInfo.nlink !== 1 || !samePathIdentity(pathInfo, openedInfo)) {
       throw new Error("Benchmark history changed while it was opened");
@@ -544,12 +567,18 @@ export async function readBenchmarkHistory(path = historyPath) {
       }
       chunks.push(chunk.subarray(0, bytesRead));
     }
+    const afterInfo = await handle.stat();
+    if (afterInfo.size !== openedInfo.size || afterInfo.mtimeMs !== openedInfo.mtimeMs
+        || afterInfo.ctimeMs !== openedInfo.ctimeMs) {
+      throw new Error("Benchmark history changed while it was read");
+    }
     source = Buffer.concat(chunks, totalBytes).toString("utf8");
   } catch (error) {
     throw error;
   } finally {
     await handle?.close();
   }
+  await inspectBenchmarkDirectoryChain(parentDirectory, parentInfo);
   return validateBenchmarkHistory(JSON.parse(source));
 }
 
@@ -570,6 +599,21 @@ async function inspectBenchmarkDirectory(path, expected = null, lstatFile = lsta
   const info = await lstatFile(path);
   if (!info.isDirectory() || info.isSymbolicLink()) {
     throw new Error("Refusing an unsafe benchmark destination directory: " + path);
+  }
+  if (expected && !samePathIdentity(expected, info)) {
+    throw new Error("Benchmark destination directory changed during publication.");
+  }
+  return info;
+}
+
+async function inspectBenchmarkDirectoryChain(path, expected = null, lstatFile = lstat) {
+  const absolute = resolve(path);
+  const volumeRoot = parse(absolute).root;
+  let current = volumeRoot;
+  let info = await inspectBenchmarkDirectory(current, null, lstatFile);
+  for (const segment of absolute.slice(volumeRoot.length).split(sep).filter(Boolean)) {
+    current = resolve(current, segment);
+    info = await inspectBenchmarkDirectory(current, null, lstatFile);
   }
   if (expected && !samePathIdentity(expected, info)) {
     throw new Error("Benchmark destination directory changed during publication.");
@@ -614,11 +658,11 @@ export async function publishBenchmarkArtifacts(contents, destinations = {}, ope
     rm: operations.rm || rm,
     writeFile: operations.writeFile || writeFile
   };
-  const destinationInfo = await inspectBenchmarkDirectory(destinationRoot, null, io.lstat);
+  const destinationInfo = await inspectBenchmarkDirectoryChain(destinationRoot, null, io.lstat);
   const originalHistoryInfo = await inspectBenchmarkTarget(historyDestination, io.lstat);
   const originalReportInfo = await inspectBenchmarkTarget(reportDestination, io.lstat);
   const assertOriginalTargetsUnchanged = async () => {
-    await inspectBenchmarkDirectory(destinationRoot, destinationInfo, io.lstat);
+    await inspectBenchmarkDirectoryChain(destinationRoot, destinationInfo, io.lstat);
     await assertBenchmarkTargetUnchanged(historyDestination, originalHistoryInfo, io.lstat);
     await assertBenchmarkTargetUnchanged(reportDestination, originalReportInfo, io.lstat);
   };
@@ -647,7 +691,7 @@ export async function publishBenchmarkArtifacts(contents, destinations = {}, ope
       await io.rename(nextHistory, historyDestination);
       historyPublished = true;
       publishedHistoryInfo = await inspectBenchmarkTarget(historyDestination, io.lstat);
-      await inspectBenchmarkDirectory(destinationRoot, destinationInfo, io.lstat);
+      await inspectBenchmarkDirectoryChain(destinationRoot, destinationInfo, io.lstat);
       await assertBenchmarkTargetUnchanged(reportDestination, originalReportInfo, io.lstat);
       await io.rename(nextReport, reportDestination);
       reportPublished = true;
@@ -657,7 +701,7 @@ export async function publishBenchmarkArtifacts(contents, destinations = {}, ope
       const restore = async (hadPrevious, backup, destination, wasPublished, publishedInfo) => {
         if (!wasPublished) return;
         try {
-          await inspectBenchmarkDirectory(destinationRoot, destinationInfo, io.lstat);
+          await inspectBenchmarkDirectoryChain(destinationRoot, destinationInfo, io.lstat);
           await assertBenchmarkTargetUnchanged(destination, publishedInfo, io.lstat);
           if (hadPrevious) await io.rename(backup, destination);
           else await io.rm(destination, { force: true });
@@ -716,6 +760,6 @@ async function main() {
   }
 }
 
-if (process.argv[1] && process.argv[1].endsWith("benchmark.mjs")) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await main();
 }

@@ -56,6 +56,12 @@
     return "Other";
   }
 
+  function undoInstructionStatisticsCount(total, counters, category) {
+    if (!counters || !Object.prototype.hasOwnProperty.call(counters, category)) return total;
+    counters[category] = Math.max(0, counters[category] - 1);
+    return Math.max(0, total - 1);
+  }
+
   // Original MARS tool: Ingo Kofler.
   host.register({
     id: "instruction-statistics",
@@ -121,10 +127,7 @@
       const counters = { ALU: 0, Jump: 0, Branch: 0, Memory: 0, Other: 0 };
       const history = ctx.createToolDeltaHistory({
         applyInverse(delta) {
-          total = delta.total | 0;
-          Object.keys(counters).forEach((category) => {
-            counters[category] = delta.counters?.[category] | 0;
-          });
+          total = undoInstructionStatisticsCount(total, counters, delta.category);
           render();
         }
       });
@@ -149,8 +152,8 @@
       }
 
       function countInstruction(opcode, step, retainHistory) {
-        if (retainHistory) history.record(step, { total, counters: { ...counters } });
         const category = classify(opcode);
+        if (retainHistory) history.record(step, { category });
         total += 1;
         counters[category] += 1;
       }

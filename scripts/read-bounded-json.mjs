@@ -1,7 +1,14 @@
 const DEFAULT_RESPONSE_LIMIT = 256 * 1024;
+const MAX_RESPONSE_CHUNKS = 65_536;
 
 function oversizedError(limit) {
   const error = new RangeError(`JSON response exceeds the ${limit}-byte limit.`);
+  error.code = "ERR_RESPONSE_TOO_LARGE";
+  return error;
+}
+
+function excessiveChunkError() {
+  const error = new RangeError(`JSON response exceeds the ${MAX_RESPONSE_CHUNKS}-chunk limit.`);
   error.code = "ERR_RESPONSE_TOO_LARGE";
   return error;
 }
@@ -23,10 +30,13 @@ export async function readBoundedJson(response, maximumBytes = DEFAULT_RESPONSE_
   const reader = response.body.getReader();
   const chunks = [];
   let size = 0;
+  let chunkCount = 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      chunkCount += 1;
+      if (chunkCount > MAX_RESPONSE_CHUNKS) throw excessiveChunkError();
       if (!value || !Number.isSafeInteger(value.byteLength) || value.byteLength < 0) {
         throw new TypeError("JSON response stream yielded a non-byte chunk.");
       }

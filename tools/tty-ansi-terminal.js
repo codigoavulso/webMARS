@@ -416,11 +416,64 @@
     };
   }
 
-  function appendBoundedInputBytes(queue, bytes, limit) {
-    const available = Math.max(0, Math.floor(limit) - queue.length);
+  function appendBoundedInputBytes(queue, bytes, limit, head = 0) {
+    const pending = Math.max(0, queue.length - head);
+    const available = Math.max(0, Math.floor(limit) - pending);
     const accepted = Math.min(bytes.length, available);
     for (let index = 0; index < accepted; index += 1) queue.push(bytes[index] & 0xff);
     return bytes.length - accepted;
+  }
+
+  function createBoundedInputQueue(limit) {
+    const capacity = Number.isSafeInteger(limit) ? Math.max(0, limit) : 0;
+    let bytes = [];
+    let head = 0;
+
+    return {
+      get length() {
+        return bytes.length - head;
+      },
+      enqueue(values) {
+        return appendBoundedInputBytes(bytes, values, capacity, head);
+      },
+      dequeue() {
+        if (head >= bytes.length) return null;
+        const value = bytes[head++] & 0xff;
+        if (head === bytes.length) {
+          bytes = [];
+          head = 0;
+        } else if (head >= 1024 && head * 2 >= bytes.length) {
+          bytes = bytes.slice(head);
+          head = 0;
+        }
+        return value;
+      },
+      capture() {
+        return { bytes, head, tail: bytes.length };
+      },
+      restore(state) {
+        if (Array.isArray(state)) {
+          bytes = state.slice(0, capacity).map((value) => value & 0xff);
+          head = 0;
+          return;
+        }
+        if (!state || !Array.isArray(state.bytes)) {
+          bytes = [];
+          head = 0;
+          return;
+        }
+        const tail = Number.isSafeInteger(state.tail)
+          ? Math.max(0, Math.min(state.bytes.length, state.tail))
+          : state.bytes.length;
+        head = Number.isSafeInteger(state.head) ? Math.max(0, Math.min(tail, state.head)) : 0;
+        bytes = state.bytes;
+        bytes.length = tail;
+      },
+      clear() {
+        bytes = [];
+        head = 0;
+      }
+    };
   }
 
   function encodeTerminalInput(value, crlfTranslationEnabled, limit) {
@@ -583,7 +636,7 @@
       let dirtyAll = true;
       let dirty = new Set();
       let cursorOverlayIndex = -1;
-      let inputQueue = [];
+      const inputQueue = createBoundedInputQueue(MAX_INPUT_QUEUE_BYTES);
       let inputOverflow = false;
       const activeMousePointers = new Map();
       let savedCursor = { row: 0, col: 0 };
@@ -614,7 +667,7 @@
           activeMousePointers.clear();
           suppressHistory = true;
           try {
-            inputQueue = Array.isArray(delta.inputQueue) ? delta.inputQueue.map((value) => value & 0xff) : [];
+            inputQueue.restore(delta.inputQueue);
             savedCursor = {
               row: delta.savedCursor?.row | 0,
               col: delta.savedCursor?.col | 0
@@ -790,7 +843,7 @@
       function ensureHistoryDelta(step = activeHistoryStep ?? getSnapshotStep()) {
         if (suppressHistory) return null;
         return history.ensure(step, () => ({
-          inputQueue: Array.isArray(inputQueue) ? inputQueue.map((value) => value & 0xff) : [],
+          inputQueue: inputQueue.capture(),
           savedCursor: {
             row: savedCursor?.row | 0,
             col: savedCursor?.col | 0
@@ -1246,6 +1299,11 @@
         }
 
         if (terminalState.parserState === "csi") {
+          if (byte === 27) {
+            terminalState.parserState = "esc";
+            terminalState.csiBuffer = "";
+            return;
+          }
           if (byte >= 0x40 && byte <= 0x7e) {
             handleCsi(String.fromCharCode(byte), terminalState.csiBuffer);
             terminalState.parserState = "normal";
@@ -1391,7 +1449,7 @@
         if (!bytes?.length) return;
         const accepted = Math.min(bytes.length, Math.max(0, MAX_INPUT_QUEUE_BYTES - inputQueue.length));
         if (accepted) ensureHistoryDelta(getSnapshotStep());
-        const discarded = appendBoundedInputBytes(inputQueue, bytes, MAX_INPUT_QUEUE_BYTES);
+        const discarded = inputQueue.enqueue(bytes);
         if (discarded && !inputOverflow) {
           inputOverflow = true;
           ctx.messagesPane.postMars(`${t("[warning] TTY input queue limit reached; excess input was discarded.")}\n`);
@@ -1420,7 +1478,7 @@
         const { RECEIVER_CONTROL, RECEIVER_DATA } = addresses();
         if (isReadyBitSet(RECEIVER_CONTROL)) return;
         ensureHistoryDelta();
-        const byte = inputQueue.shift() | 0;
+        const byte = inputQueue.dequeue() | 0;
         withoutDeviceObservers(() => {
           writeByteSafe(RECEIVER_DATA, byte & 0xff);
           writeByteSafe(RECEIVER_CONTROL, readyBitSet(RECEIVER_CONTROL));
@@ -1580,7 +1638,7 @@
       function resetDevice() {
         history.clear(getSnapshotStep());
         suppressHistory = true;
-        inputQueue = [];
+        inputQueue.clear();
         inputOverflow = false;
         observerReadCount = 0;
         observerWriteCount = 0;

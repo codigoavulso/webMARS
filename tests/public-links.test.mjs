@@ -249,8 +249,12 @@ test("pinned links keep the documented @N delimiter and reject invalid tokens", 
     library.buildPublicationUrl("first-lab", 3),
     "https://university.example/lab/p/first-lab@3"
   );
+  assert.equal(library.buildPublicationUrl("first-lab"), "https://university.example/lab/p/first-lab");
+  assert.equal(library.publicationApiPath("first-lab"), "/publications/first-lab");
   assert.equal(library.buildPublicationUrl("../private", 1), "");
   assert.equal(library.publicationApiPath("first-lab", 3), "/publications/first-lab/revisions/3");
+  assert.equal(library.buildPublicationUrl("first-lab", 0), "");
+  assert.equal(library.publicationApiPath("first-lab", 0), "");
 });
 
 test("public browse pagination trusts an explicit hasMore result", async () => {
@@ -343,12 +347,12 @@ test("built-in example IDs are pinned by a permanent registry", async () => {
   }
 });
 
-async function loadPublicProjects({ fetchResponse, maxProjectBytes = 1024 * 1024 } = {}) {
+async function loadPublicProjects({ fetchResponse, maxProjectBytes = 1024 * 1024, classifyProjectFileContent } = {}) {
   const { WebMarsModules } = await loadScripts(["assets/js/app-modules/19-public-projects.js"], { URL });
   return WebMarsModules.createPublicProjects({
     publicLibrary: await loadPublicLibraryModule(fetchResponse), workspace: createWorkspace(),
     resolveUniqueProjectName: name => `${name}-copy`, translateText: text => text,
-    classifyProjectFileContent: (path, text) => ({ ok: /\.(?:s|h|txt)$/i.test(path) && !text.includes("\0") }),
+    classifyProjectFileContent: classifyProjectFileContent || ((path, text) => ({ ok: /\.(?:s|h|txt)$/i.test(path) && !text.includes("\0") })),
     textEncoder: new TextEncoder(), maxProjectBytes, getLanguage: () => "pt", getVersion: () => "0.8.0"
   });
 }
@@ -400,6 +404,23 @@ test("incoming public projects enforce version, path, content and byte limits be
   assert.equal(incoming([{ ...file, source: fits }]).files[0].source.length, fits.length);
   assert.throws(() => incoming([{ ...file, source: fits + "é" }]), /file is too large/);
   assert.throws(() => incoming([{ ...file, source: fits }, { path: "another.s", source: " " }]), /local project limit/);
+});
+
+test("incoming public projects reject file and total byte limits before classification", async () => {
+  let classifications = 0;
+  const projects = await loadPublicProjects({
+    maxProjectBytes: 8,
+    classifyProjectFileContent() { classifications += 1; return { ok: true }; }
+  });
+  const file = (path, source) => ({ path, source });
+  const incoming = files => projects.createLocalCopy({
+    project: { kind: "webmars-public-project", version: 1, files }
+  });
+
+  assert.throws(() => incoming([file("large.s", "x".repeat(512 * 1024 + 1))]), /file is too large/);
+  assert.equal(classifications, 0);
+  assert.throws(() => incoming([file("one.s", "123456"), file("two.s", "789")]), /local project limit/);
+  assert.equal(classifications, 1);
 });
 
 test("publishing applies the same file count, path and UTF-8 limits as opening", async () => {

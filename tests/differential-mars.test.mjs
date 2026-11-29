@@ -83,12 +83,12 @@ test("reference downloads replace an existing file atomically", async () => {
   const target = resolve(sandbox, "Mars4_5.jar");
   try {
     await writeFile(target, "old", "utf8");
-    await atomicReplaceFile(target, Buffer.from("verified-new"));
+    await atomicReplaceFile(target, Buffer.from("verified-new"), sandbox);
     assert.equal(await readFile(target, "utf8"), "verified-new");
     // A failed replacement must leave its destination and siblings intact.
     const occupied = resolve(sandbox, "existing-directory");
     await mkdir(occupied);
-    await assert.rejects(atomicReplaceFile(occupied, Buffer.from("new")));
+    await assert.rejects(atomicReplaceFile(occupied, Buffer.from("new"), sandbox));
     assert.deepEqual((await readdir(sandbox)).sort(), ["Mars4_5.jar", "existing-directory"]);
     assert.deepEqual(await readdir(occupied), []);
   } finally {

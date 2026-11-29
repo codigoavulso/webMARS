@@ -889,4 +889,54 @@ for (const [label, root] of roots) {
       .map(({ project }) => [project.rootPath, project.files[0].source]).sort());
     assert.deepEqual(rest, [["Current.p", "# current"], ["RecoverTwo.p", "# RecoverTwo"]]);
   });
+
+  test(label + ": a delayed trash restore does not override a newer location", async t => {
+    const page = await openFixture(t, root, {
+      async mock(url, _request, send) {
+        if (url.pathname !== "/api/publications") return undefined;
+        await send({ publications: [{ slug: "visible", title: "Visible publication", latestRevision: 1 }] });
+        return true;
+      }
+    });
+    await page.evaluate(async () => {
+      const project = (name, source) => ({
+        id: name, name, rootPath: `${name}.p`, files: [{ id: name, path: "main.s", source }]
+      });
+      const current = project("Current", "# current");
+      WebMarsRuntimeDebug.setProjectLibrary({
+        projects: [current], activeRootPath: current.rootPath, openRootPath: current.rootPath
+      });
+      const trashKey = "webmars-project-trash-v1";
+      localStorage.setItem(trashKey, JSON.stringify([{
+        ...project("RecoverOne", "# RecoverOne"), deletedAt: 123, deletedFrom: "local"
+      }]));
+      await WebMarsProjectRepository.mirrorLibrary();
+      localStorage.removeItem(trashKey);
+      WebMarsProjectManager.open("trash");
+
+      const bridge = WebMarsProjectManagerBridge;
+      const hydrate = bridge.hydrateLocalTrash.bind(bridge);
+      let release;
+      const gate = new Promise(resolve => { release = resolve; });
+      window.releaseRestoreHydration = release;
+      window.restoreHydrationStarted = false;
+      bridge.hydrateLocalTrash = async (...args) => {
+        window.restoreHydrationStarted = true;
+        await gate;
+        return hydrate(...args);
+      };
+    });
+    await remoteRow(page, "RecoverOne").waitFor();
+    await remoteRow(page, "RecoverOne").click();
+    await page.locator('.pm-remote-host [data-fm-action="restore"]').click();
+    await page.waitForFunction(() => window.restoreHydrationStarted);
+
+    await page.locator('.pm-location[data-location="public"]').click();
+    await remoteRow(page, "Visible publication").waitFor();
+    await page.evaluate(() => window.releaseRestoreHydration());
+    await waitForMirroredRoots(page, ["Current.p", "RecoverOne.p"]);
+
+    assert.equal(await page.locator('.pm-location[data-location="public"]').getAttribute("aria-current"), "true");
+    assert.equal(await remoteRow(page, "Visible publication").count(), 1);
+  });
 }

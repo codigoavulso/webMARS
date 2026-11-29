@@ -298,6 +298,7 @@
   "No labels": "Brak etykiet",
   "Condition Flags:": "Flagi stanu:",
   "Type input for syscall and press Enter": "Wpisz dane wejściowe dla wywołania systemowego i naciśnij Enter",
+  "Input queue is full. Wait for the program to consume queued input.": "Kolejka danych wejściowych jest pełna. Poczekaj, aż program odczyta oczekujące dane.",
   "Clear the Mars Messages area": "Wyczyść obszar Wiadomości Marsa",
   "Clear the Run I/O area": "Wyczyść obszar Uruchom we/wy",
   " ({prompt})": "({prompt})",
@@ -2197,6 +2198,8 @@
     "$sp is outside the stack region.": "$sp znajduje się poza obszarem stosu.",
     "{address} changed from {before} to {after}": "{address} zmieniono z {before} na {after}",
     "Read {address} below $sp ({sp}): this address is outside the currently reserved stack.": "Przeczytaj {address} poniżej $sp ({sp}): ten adres znajduje się poza aktualnie zarezerwowanym stosem.",
-    "Possible pointer to {segment}{label}.": "Możliwy wskaźnik do {segment}{label}."
+    "Possible pointer to {segment}{label}.": "Możliwy wskaźnik do {segment}{label}.",
+    "[{fileName}] {reason}": "[plik {fileName}] {reason}",
+    "Maximum execution steps must be a non-negative integer.": "Maksymalna liczba kroków wykonania musi być nieujemną liczbą całkowitą."
   });
 })();

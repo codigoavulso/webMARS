@@ -10,6 +10,8 @@
     const HISTORY_LIMIT = 500;
     const MAX_LOCALIZED_REFERENCE_BYTES = 256 * 1024;
     const LOCALIZED_REFERENCE_TIMEOUT_MS = 5_000;
+    const MAX_EDITOR_DECORATION_CHARACTERS = 256 * 1024;
+    const MAX_EDITOR_DECORATION_LINES = 20_000;
     const MIN_GUTTER_WIDTH_PX = 28;
     const GUTTER_CHROME_WIDTH_PX = 12;
     let fileCounter = 0;
@@ -37,6 +39,25 @@
       [".eqv", "define a symbolic substitution"], [".macro", "begin a macro definition"],
       [".end_macro", "end a macro definition"], [".include", "include another source file"]
     ]);
+
+    function editorLineMetrics(source, offset = source.length) {
+      const safeOffset = Math.max(0, Math.min(source.length, Number.isFinite(offset) ? Math.trunc(offset) : source.length));
+      let lineCount = 1;
+      let line = 1;
+      let lineStart = 0;
+      for (let newline = source.indexOf("\n"); newline !== -1; newline = source.indexOf("\n", newline + 1)) {
+        lineCount += 1;
+        if (newline < safeOffset) {
+          line += 1;
+          lineStart = newline + 1;
+        }
+      }
+      return { lineCount, line, column: safeOffset - lineStart + 1, lineStart };
+    }
+
+    function usesPlainTextEditor(source, lineCount) {
+      return source.length > MAX_EDITOR_DECORATION_CHARACTERS || lineCount > MAX_EDITOR_DECORATION_LINES;
+    }
 
     function currentCompletionLanguage() {
       const i18n = getI18n();
@@ -168,7 +189,7 @@
       const popupWidth = Math.max(250, Math.min(520, completionPopup.offsetWidth || 260));
       const rawX = editorRect.left + 8 + measureEditorTextWidth(prefix) - (editor.scrollLeft || 0);
       const x = Math.max(6, Math.min(rawX, window.innerWidth - popupWidth - 6));
-      const line = editor.value.slice(0, context.tokenStart).split("\n").length - 1;
+      const line = editorLineMetrics(editor.value, context.tokenStart).line - 1;
       const downY = editorRect.top + 8 + line * lineHeight - (editor.scrollTop || 0) + lineHeight + 2;
       const popupHeight = completionPopup.offsetHeight || 0;
       const upY = editorRect.top + 8 + line * lineHeight - (editor.scrollTop || 0) - popupHeight - 4;
@@ -469,10 +490,18 @@
 
     function updateEditorDecorations(text, lineCount) {
       const safeText = String(text ?? "");
-      const totalLines = Number.isFinite(lineCount) ? lineCount : (safeText.length ? safeText.split("\n").length : 1);
+      const totalLines = Number.isFinite(lineCount) ? lineCount : editorLineMetrics(safeText).lineCount;
+      const plainTextMode = usesPlainTextEditor(safeText, totalLines);
+      editorSurface?.classList.toggle("editor-plain-text-mode", plainTextMode);
 
       if (editorGutterLines) {
-        editorGutterLines.textContent = Array.from({ length: Math.max(1, totalLines) }, (_entry, index) => String(index + 1)).join("\n");
+        if (plainTextMode) {
+          editorGutterLines.textContent = "";
+          if (editorGutter) editorGutter.hidden = true;
+        } else {
+          if (editorGutter) editorGutter.hidden = false;
+          editorGutterLines.textContent = Array.from({ length: Math.max(1, totalLines) }, (_entry, index) => String(index + 1)).join("\n");
+        }
       }
 
       if (editorGutter) {
@@ -491,7 +520,9 @@
         editorHighlight.style.fontFamily = computed.fontFamily;
         editorHighlight.style.fontSize = computed.fontSize;
         editorHighlight.style.lineHeight = computed.lineHeight;
-        editorHighlight.innerHTML = renderHighlightedSource(safeText);
+        editorHighlight.hidden = plainTextMode;
+        if (plainTextMode) editorHighlight.textContent = "";
+        else editorHighlight.innerHTML = renderHighlightedSource(safeText);
         editorHighlight.style.width = `${Math.max(editor.clientWidth, editor.scrollWidth)}px`;
         editorHighlight.style.height = `${Math.max(editor.clientHeight, editor.scrollHeight)}px`;
       }
@@ -509,14 +540,10 @@
 
     function updateStatus() {
       const text = editor.value;
-      const lineCount = text.length === 0 ? 1 : text.split("\n").length;
-      const upToCursor = text.slice(0, editor.selectionStart ?? 0);
-      const lines = upToCursor.split("\n");
-      const line = lines.length;
-      const column = lines[lines.length - 1].length + 1;
-      status.lines.textContent = translateText("lines: {count}", { count: lineCount });
-      status.caret.textContent = translateText("Ln {line}, Col {column}", { line, column });
-      updateEditorDecorations(text, lineCount);
+      const metrics = editorLineMetrics(text, editor.selectionStart ?? text.length);
+      status.lines.textContent = translateText("lines: {count}", { count: metrics.lineCount });
+      status.caret.textContent = translateText("Ln {line}, Col {column}", { line: metrics.line, column: metrics.column });
+      updateEditorDecorations(text, metrics.lineCount);
     }
 
     function renderTabs() {
@@ -661,7 +688,7 @@
       if (!(editor instanceof HTMLTextAreaElement)) return;
       const source = String(editor.value || "");
       const caret = Math.max(0, Math.min(source.length, editor.selectionEnd ?? 0));
-      const line = source.slice(0, caret).split("\n").length - 1;
+      const line = editorLineMetrics(source, caret).line - 1;
       const computed = window.getComputedStyle(editor);
       const lineHeight = Number.parseFloat(computed.lineHeight) || 15;
       const paddingTop = Number.parseFloat(computed.paddingTop) || 0;
@@ -692,10 +719,11 @@
 
     function lineColumnAt(source, offset) {
       const safeOffset = Math.max(0, Math.min(source.length, Number(offset) || 0));
-      const lineStart = source.lastIndexOf("\n", Math.max(0, safeOffset - 1)) + 1;
+      const metrics = editorLineMetrics(source, safeOffset);
       return {
-        line: source.slice(0, safeOffset).split("\n").length - 1,
-        column: safeOffset - lineStart
+        line: metrics.line - 1,
+        column: metrics.column - 1,
+        lineStart: metrics.lineStart
       };
     }
 
@@ -704,17 +732,18 @@
       const last = lineColumnAt(source, Math.max(start, end));
       const left = Math.min(first.column, last.column);
       const right = Math.max(first.column, last.column);
-      const lines = source.split("\n");
       const ranges = [];
-      let lineStart = 0;
-      lines.forEach((line, lineIndex) => {
-        if (lineIndex >= first.line && lineIndex <= last.line) {
-          const from = Math.min(left, line.length);
-          const to = Math.min(right, line.length);
-          ranges.push({ start: lineStart + from, end: lineStart + Math.max(from, to) });
-        }
-        lineStart += line.length + 1;
-      });
+      let lineStart = first.lineStart;
+      for (let lineIndex = first.line; lineIndex <= last.line; lineIndex += 1) {
+        const newline = source.indexOf("\n", lineStart);
+        const lineEnd = newline < 0 ? source.length : newline;
+        const lineLength = lineEnd - lineStart;
+        const from = Math.min(left, lineLength);
+        const to = Math.min(right, lineLength);
+        ranges.push({ start: lineStart + from, end: lineStart + Math.max(from, to) });
+        if (lineIndex >= last.line || newline < 0) break;
+        lineStart = newline + 1;
+      }
       return ranges;
     }
 
@@ -795,13 +824,21 @@
       if (key === "ArrowLeft") target = Math.max(0, origin - repetitions);
       if (key === "ArrowRight") target = Math.min(source.length, origin + repetitions);
       if (key === "ArrowUp" || key === "ArrowDown") {
-        const lines = source.split("\n");
-        let line = source.slice(0, origin).split("\n").length - 1;
         const column = origin - (source.lastIndexOf("\n", Math.max(0, origin - 1)) + 1);
-        line += key === "ArrowUp" ? -repetitions : repetitions;
-        line = Math.max(0, Math.min(lines.length - 1, line));
-        const lineStart = lines.slice(0, line).reduce((sum, value) => sum + value.length + 1, 0);
-        target = lineStart + Math.min(column, lines[line].length);
+        let lineStart = source.lastIndexOf("\n", Math.max(0, origin - 1)) + 1;
+        for (let step = 0; step < repetitions; step += 1) {
+          if (key === "ArrowUp") {
+            if (lineStart === 0) break;
+            lineStart = source.lastIndexOf("\n", lineStart - 2) + 1;
+          } else {
+            const lineEnd = source.indexOf("\n", lineStart);
+            if (lineEnd < 0) break;
+            lineStart = lineEnd + 1;
+          }
+        }
+        const lineEnd = source.indexOf("\n", lineStart);
+        const lineLength = (lineEnd < 0 ? source.length : lineEnd) - lineStart;
+        target = lineStart + Math.min(column, lineLength);
       }
       if (extend) editor.setSelectionRange(anchor, target);
       else editor.setSelectionRange(target, target);

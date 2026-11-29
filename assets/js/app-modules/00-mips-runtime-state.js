@@ -3,7 +3,15 @@
   const registry = root.WebMarsModules || (root.WebMarsModules = {});
   if (registry.createMipsRuntimeState) return;
 
-  function createMipsRuntimeState({ memoryMapFields, toHex, maxRandomState, createTextAddressCheck }) {
+  function createMipsRuntimeState({
+    memoryMapFields, toHex, maxRandomState, maxRandomStreams, maxOpenFiles, createTextAddressCheck
+  }) {
+    const randomStreamLimit = Number.isSafeInteger(maxRandomStreams) && maxRandomStreams > 0
+      ? maxRandomStreams
+      : 65_536;
+    const openFileLimit = Number.isSafeInteger(maxOpenFiles) && maxOpenFiles > 0
+      ? maxOpenFiles
+      : 32;
     function isRecord(value) {
       return value !== null && typeof value === "object" && !Array.isArray(value);
     }
@@ -145,8 +153,33 @@
         Object.hasOwn(snapshot, "breakpoints")
         && (!Array.isArray(snapshot.breakpoints) || snapshot.breakpoints.some((address) => !isUint32(address)))
       ) return false;
-      for (const field of ["randomStreams", "openFiles", "virtualFileSystem", "imageHandles"]) {
+      for (const field of ["virtualFileSystem", "imageHandles"]) {
         if (Object.hasOwn(snapshot, field) && !isEntryCollection(snapshot[field])) return false;
+      }
+      if (Object.hasOwn(snapshot, "openFiles")) {
+        const openFiles = snapshot.openFiles;
+        if (!isEntryCollection(openFiles)) return false;
+        const entryCount = openFiles instanceof Map ? openFiles.size : openFiles.length;
+        if (entryCount > openFileLimit) return false;
+        let totalBytes = 0;
+        try {
+          for (const entry of openFiles) {
+            if (!Array.isArray(entry) || entry.length < 2 || !entry[1] || typeof entry[1] !== "object") continue;
+            const length = machine.getByteArrayLength(entry[1].data);
+            if (length === null || length > machine.getSyscallBufferLimitBytes()) return false;
+            totalBytes += length;
+            if (!Number.isSafeInteger(totalBytes)
+                || totalBytes > machine.getVirtualFileSystemStorageLimitBytes()) return false;
+          }
+        } catch {
+          return false;
+        }
+      }
+      if (Object.hasOwn(snapshot, "randomStreams")) {
+        const streams = snapshot.randomStreams;
+        if (!isEntryCollection(streams)) return false;
+        const count = streams instanceof Map ? streams.size : streams.length;
+        if (count > randomStreamLimit) return false;
       }
       for (const field of ["labels", "warnings", "errors", "argsRegistry", "lastProgramArguments"]) {
         if (Object.hasOwn(snapshot, field) && !Array.isArray(snapshot[field])) return false;

@@ -51,6 +51,19 @@ if ! command -v python3 >/dev/null || ! python3 -c 'import sys; sys.exit(sys.ver
     exit 2
 fi
 release="$root/releases/$id"
+if [[ -L /var || ( -e /var && ! -d /var ) ]]; then
+    echo "Deployment parent must be a real directory: /var" >&2
+    exit 1
+fi
+if [[ -L /var/www || ( -e /var/www && ! -d /var/www ) ]]; then
+    echo "Deployment parent must be a real directory: /var/www" >&2
+    exit 1
+fi
+mkdir -p -- /var/www
+if [[ -L /var || ! -d /var || -L /var/www || ! -d /var/www ]]; then
+    echo "Deployment parents changed during preparation." >&2
+    exit 1
+fi
 if [[ -L $root || ( -e $root && ! -d $root ) ]]; then
     echo "Deployment root must be a real directory: $root" >&2
     exit 1
@@ -66,7 +79,8 @@ if [[ -L $releases || ( -e $releases && ! -d $releases ) ]]; then
     exit 1
 fi
 mkdir -p -- "$releases"
-if [[ -L $root || ! -d $root || -L $releases || ! -d $releases ]]; then
+if [[ -L /var || ! -d /var || -L /var/www || ! -d /var/www
+    || -L $root || ! -d $root || -L $releases || ! -d $releases ]]; then
     echo "Deployment paths changed during preparation." >&2
     exit 1
 fi

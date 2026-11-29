@@ -117,7 +117,7 @@ test("browser syscall hooks wait for Run I/O, and consume only the active popup 
   assert.equal(hooks.readInput(active).value, "42");
 });
 
-test("user Stop cancels a pending sleep and terminates the engine exactly once", async () => {
+test("user Stop cancels a pending sleep, terminates the engine once and consumes the pending memory focus", async () => {
   const source = await readFile(runtimePath, "utf8");
   const resetSource = sourceBetween(
     source,
@@ -142,13 +142,15 @@ test("user Stop cancels a pending sleep and terminates the engine exactly once",
     tick() { assert.fail("A stopped run must never wake."); }
   });
   scheduler.schedule(60_000);
-  const context = vm.createContext({ calls, clearRunTimer: scheduler.clear });
+  const lastWriteAddress = 0x10010004;
+  const context = vm.createContext({ calls, clearRunTimer: scheduler.clear, lastWriteAddress });
 
   vm.runInContext(`
     let runActive = true;
     let runStopRequested = true;
     let runLastTickAt = 123;
     let runStepCarry = 7;
+    let runPendingMemoryWriteAddress = lastWriteAddress;
     let runLastUiSyncAt = 456;
     let runPausedForInput = true;
     let resumeRunAfterInput = true;
@@ -221,6 +223,7 @@ test("user Stop cancels a pending sleep and terminates the engine exactly once",
       runStopRequested,
       runLastTickAt,
       runStepCarry,
+      runPendingMemoryWriteAddress,
       runLastUiSyncAt,
       runPausedForInput,
       resumeRunAfterInput,
@@ -246,6 +249,8 @@ test("user Stop cancels a pending sleep and terminates the engine exactly once",
   assert.equal(observed.engineHalted, true);
   assert.equal(observed.synchronizedSnapshot.halted, true);
   assert.equal(observed.synchronizedOptions.force, true);
+  assert.equal(observed.synchronizedOptions.focusDataAddress, lastWriteAddress);
+  assert.equal(observed.runPendingMemoryWriteAddress, null);
   assert.equal(observed.benchmarkOutcome, "user");
   assert.equal(observed.benchmarkMetadata.haltReason, "user");
   assert.equal(JSON.stringify(observed.usageEvents), '[["run_stopped"]]');

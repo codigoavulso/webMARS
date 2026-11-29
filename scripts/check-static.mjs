@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { listSourceFiles } from "./source-files.mjs";
 import { englishCatalogPath, startupStages } from "../assets/js/startup.mjs";
 
+async function main() {
 const projectRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const failures = [];
 
@@ -76,3 +77,8 @@ if (failures.length) {
 }
 
 console.log(`[build] Static release validated (${files.length} files).`);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}

@@ -415,6 +415,6 @@ async function main() {
   if (result.failures.length) process.exitCode = 1;
 }
 
-if (process.argv[1] && process.argv[1].endsWith("audit-accessibility.mjs")) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await main();
 }

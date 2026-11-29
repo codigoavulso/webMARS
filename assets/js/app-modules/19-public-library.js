@@ -121,13 +121,15 @@
   }
 
   function buildPublicationUrl(slug, revision = null) {
-    const parsed = parsePublicationToken(`${String(slug || "").trim()}${revision ? `@${revision}` : ""}`);
+    const suffix = revision === null || revision === undefined ? "" : `@${revision}`;
+    const parsed = parsePublicationToken(`${String(slug || "").trim()}${suffix}`);
     if (!parsed) return "";
     return routeUrl("p", `${parsed.slug}${parsed.revision ? `@${parsed.revision}` : ""}`);
   }
 
   function publicationApiPath(slug, revision = null) {
-    const parsed = parsePublicationToken(`${String(slug || "").trim()}${revision ? `@${revision}` : ""}`);
+    const suffix = revision === null || revision === undefined ? "" : `@${revision}`;
+    const parsed = parsePublicationToken(`${String(slug || "").trim()}${suffix}`);
     if (!parsed) return "";
     const base = `/publications/${encodeURIComponent(parsed.slug)}`;
     return parsed.revision ? `${base}/revisions/${parsed.revision}` : base;

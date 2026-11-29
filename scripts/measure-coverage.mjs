@@ -45,6 +45,28 @@ const rawDirectory = resolve(projectRoot, "coverage/raw");
 // scripts are excluded: covering them says nothing about the product.
 const MEASURED_PREFIXES = ["assets/js/app-modules/", "assets/js/", "tools/"];
 const EXCLUDED = [/\.generated\.js$/, /assets\/js\/i18n\//, /assets\/js\/app\.bundle\.js$/];
+// Raw V8 coverage is locally reusable and therefore treated as untrusted input.
+// Bound both sort size and the total bytes touched by overlapping ranges.
+const MAX_COVERAGE_RANGE_COUNT = 250_000;
+const MAX_COVERAGE_RANGE_BYTE_WORK = 64 * 1024 * 1024;
+export const MAX_COVERAGE_SOURCE_LINES = 100_000;
+
+export function assertCoverageSourceLineLimit(source, maximumLines = MAX_COVERAGE_SOURCE_LINES) {
+  if (typeof source !== "string") throw new TypeError("Coverage source must be a string.");
+  if (!Number.isSafeInteger(maximumLines) || maximumLines < 1) {
+    throw new TypeError("Coverage source line limit must be a positive safe integer.");
+  }
+  let lineCount = 1;
+  for (let newline = source.indexOf("\n"); newline !== -1; newline = source.indexOf("\n", newline + 1)) {
+    lineCount += 1;
+    if (lineCount > maximumLines) {
+      const error = new RangeError(`Coverage source exceeds the ${maximumLines}-line limit.`);
+      error.code = "ERR_COVERAGE_SOURCE_LINE_LIMIT";
+      throw error;
+    }
+  }
+  return lineCount;
+}
 
 // A tool is one file with two halves. The pure model runs anywhere and is what
 // the tests drive through `vm.runInContext`; the interface below this line is
@@ -102,13 +124,33 @@ function isMeasured(path) {
 // Which source offsets hold executable code, and which of them ran. V8 gives
 // nested ranges where the innermost one wins, so ranges are applied in order of
 // decreasing size and the last write for a byte is the innermost.
-function buildByteCoverage(length, functions) {
-  const state = new Int8Array(length).fill(-1); // -1 not executable, 0 uncovered, 1 covered
+function buildByteCoverage(
+  length,
+  functions,
+  maxRangeWork = MAX_COVERAGE_RANGE_BYTE_WORK,
+  maxRangeCount = MAX_COVERAGE_RANGE_COUNT
+) {
   const ranges = [];
-  functions.forEach((fn) => {
-    fn.ranges.forEach((range) => ranges.push(range));
-  });
+  for (const fn of functions) {
+    for (const range of fn.ranges) {
+      if (ranges.length >= maxRangeCount) {
+        throw new RangeError(`Coverage input exceeds the ${maxRangeCount}-range count limit.`);
+      }
+      ranges.push(range);
+    }
+  }
   ranges.sort((left, right) => (right.endOffset - right.startOffset) - (left.endOffset - left.startOffset));
+  let rangeWork = 0;
+  for (const range of ranges) {
+    const start = Math.max(0, range.startOffset);
+    const end = Math.min(length, range.endOffset);
+    rangeWork += Math.max(0, end - start);
+    if (rangeWork > maxRangeWork) {
+      throw new RangeError(`Coverage input exceeds the ${maxRangeWork}-byte range-work limit.`);
+    }
+  }
+
+  const state = new Int8Array(length).fill(-1); // -1 not executable, 0 uncovered, 1 covered
   ranges.forEach((range) => {
     const start = Math.max(0, range.startOffset);
     const end = Math.min(length, range.endOffset);
@@ -147,6 +189,7 @@ function classifyLines(source) {
 }
 
 function measureFile(source, functions) {
+  assertCoverageSourceLineLimit(source);
   const state = buildByteCoverage(source.length, functions);
   const { lines, lineOffsets, executableMask } = classifyLines(source);
 
@@ -445,4 +488,6 @@ async function main() {
   process.stdout.write("All thresholds met.\n");
 }
 
-await main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}

@@ -410,6 +410,30 @@
         diagnostics.push(createDiagnostic(message, current(), "parse"));
         return null;
       };
+      const MAX_PARSER_NESTING = 128;
+      const PARSER_NESTING_LIMIT = Symbol("parser nesting limit");
+      const parserNesting = Object.create(null);
+      let parserNestingErrorReported = false;
+      function withParserNesting(kind, parse) {
+        const depth = parserNesting[kind] || 0;
+        if (depth >= MAX_PARSER_NESTING) {
+          if (!parserNestingErrorReported) {
+            parserNestingErrorReported = true;
+            diagnostics.push(createDiagnostic(
+              `Maximum parser nesting depth (${MAX_PARSER_NESTING}) exceeded.`,
+              current(),
+              "parse"
+            ));
+          }
+          throw PARSER_NESTING_LIMIT;
+        }
+        parserNesting[kind] = depth + 1;
+        try {
+          return parse();
+        } finally {
+          parserNesting[kind] = depth;
+        }
+      }
 
       function synchronizeStatement() {
         while (!atEnd()) {
@@ -508,34 +532,38 @@
         const structs = [];
         const typedefs = [];
         let pendingContracts = [];
-        while (!atEnd()) {
-          if (check("eof")) break;
-          if (isFunctionAnnotation()) {
-            pendingContracts.push(parseContractAssert(advance()));
-            continue;
-          }
-          const startPos = position;
-          const topLevelItem = parseTopLevelItem();
-          const progressed = position > startPos;
-          if (progressed && topLevelItem) {
-            if (topLevelItem.type === "function") {
-              topLevelItem.body.statements = pendingContracts.concat(topLevelItem.body.statements);
-              functions.push(topLevelItem);
-            } else {
-              if (pendingContracts.length) warnDanglingContract(pendingContracts[0]);
-              if (topLevelItem.type === "prototype") prototypes.push(topLevelItem);
-              else if (topLevelItem.type === "declaration") globals.push(topLevelItem);
-              else if (topLevelItem.type === "struct_decl") structs.push(topLevelItem);
-              else if (topLevelItem.type === "typedef_decl") typedefs.push(topLevelItem);
+        try {
+          while (!atEnd()) {
+            if (check("eof")) break;
+            if (isFunctionAnnotation()) {
+              pendingContracts.push(parseContractAssert(advance()));
+              continue;
             }
-            pendingContracts = [];
+            const startPos = position;
+            const topLevelItem = parseTopLevelItem();
+            const progressed = position > startPos;
+            if (progressed && topLevelItem) {
+              if (topLevelItem.type === "function") {
+                topLevelItem.body.statements = pendingContracts.concat(topLevelItem.body.statements);
+                functions.push(topLevelItem);
+              } else {
+                if (pendingContracts.length) warnDanglingContract(pendingContracts[0]);
+                if (topLevelItem.type === "prototype") prototypes.push(topLevelItem);
+                else if (topLevelItem.type === "declaration") globals.push(topLevelItem);
+                else if (topLevelItem.type === "struct_decl") structs.push(topLevelItem);
+                else if (topLevelItem.type === "typedef_decl") typedefs.push(topLevelItem);
+              }
+              pendingContracts = [];
+            }
+            else if (!progressed) {
+              diagnostics.push(createDiagnostic("Parser stalled at top level; skipping token.", current(), "parse"));
+              if (!atEnd()) advance();
+            } else {
+              synchronizeTopLevel();
+            }
           }
-          else if (!progressed) {
-            diagnostics.push(createDiagnostic("Parser stalled at top level; skipping token.", current(), "parse"));
-            if (!atEnd()) advance();
-          } else {
-            synchronizeTopLevel();
-          }
+        } catch (error) {
+          if (error !== PARSER_NESTING_LIMIT) throw error;
         }
         if (pendingContracts.length) warnDanglingContract(pendingContracts[0]);
         return { type: "program", functions, prototypes, globals, structs, typedefs };
@@ -799,6 +827,10 @@
       }
 
       function parseStatement() {
+        return withParserNesting("statement", parseStatementBody);
+      }
+
+      function parseStatementBody() {
         if (match("punct", "{")) {
           position -= 1;
           return parseBlock();
@@ -954,6 +986,10 @@
       }
 
       function parseArrayInitializer(typeToken) {
+        return withParserNesting("arrayInitializer", () => parseArrayInitializerBody(typeToken));
+      }
+
+      function parseArrayInitializerBody(typeToken) {
         const opener = consume("punct", "{", "Expected '{' to start array initializer.");
         const elements = [];
         while (!atEnd() && !check("punct", "}")) {
@@ -1238,10 +1274,18 @@
       }
 
       function parseExpression() {
+        return withParserNesting("expression", parseExpressionBody);
+      }
+
+      function parseExpressionBody() {
         return parseAssignment();
       }
 
       function parseAssignment() {
+        return withParserNesting("assignment", parseAssignmentBody);
+      }
+
+      function parseAssignmentBody() {
         const expr = parseConditional();
         if (!check("punct") || !ASSIGNMENT_OPERATORS.has(String(current().value || ""))) return expr;
         const operatorToken = advance();
@@ -1257,6 +1301,10 @@
       }
 
       function parseConditional() {
+        return withParserNesting("conditional", parseConditionalBody);
+      }
+
+      function parseConditionalBody() {
         const condition = parseLogicalOr();
         if (!match("punct", "?")) return condition;
         const questionToken = previous();
@@ -1413,6 +1461,10 @@
       }
 
       function parseUnary() {
+        return withParserNesting("unary", parseUnaryBody);
+      }
+
+      function parseUnaryBody() {
         if (check("keyword", "sizeof")) {
           const keywordToken = advance();
           let operand = null;

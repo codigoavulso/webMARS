@@ -297,6 +297,7 @@
   "No labels": "بدون برچسب",
   "Condition Flags:": "پرچم های وضعیت:",
   "Type input for syscall and press Enter": "ورودی syscall را تایپ کرده و Enter را فشار دهید",
+  "Input queue is full. Wait for the program to consume queued input.": "صف ورودی پر است. صبر کنید تا برنامه داده‌های موجود در صف را بخواند.",
   "Clear the Mars Messages area": "منطقه پیام‌های مریخ را پاک کنید",
   "Clear the Run I/O area": "ناحیه Run I/O را پاک کنید",
   " ({prompt})": "({prompt})",
@@ -2197,6 +2198,8 @@
     "$sp is outside the stack region.": "$sp خارج از منطقه پشته است.",
     "{address} changed from {before} to {after}": "{address} از {before} به {after}",
     "Read {address} below $sp ({sp}): this address is outside the currently reserved stack.": "{address} را در زیر بخوانید $sp ({sp}): این آدرس خارج از پشته رزرو شده فعلی است.",
-    "Possible pointer to {segment}{label}.": "اشاره گر ممکن به {segment}{label}."
+    "Possible pointer to {segment}{label}.": "اشاره گر ممکن به {segment}{label}.",
+    "[{fileName}] {reason}": "[پرونده {fileName}] {reason}",
+    "Maximum execution steps must be a non-negative integer.": "حداکثر تعداد گام‌های اجرا باید یک عدد صحیح نامنفی باشد."
   });
 })();

@@ -297,6 +297,7 @@
   "No labels": "라벨 없음",
   "Condition Flags:": "조건 플래그:",
   "Type input for syscall and press Enter": "syscall에 대한 입력을 입력하고 Enter를 누르십시오.",
+  "Input queue is full. Wait for the program to consume queued input.": "입력 대기열이 가득 찼습니다. 프로그램이 대기 중인 입력을 읽을 때까지 기다리세요.",
   "Clear the Mars Messages area": "화성 메시지 영역 지우기",
   "Clear the Run I/O area": "I/O 실행 영역 지우기",
   " ({prompt})": "({prompt})",
@@ -2197,6 +2198,8 @@
     "$sp is outside the stack region.": "$sp은 스택 영역 외부에 있습니다.",
     "{address} changed from {before} to {after}": "{address}가 {before}에서 {after}로 변경되었습니다.",
     "Read {address} below $sp ({sp}): this address is outside the currently reserved stack.": "{address} 아래 $sp ({sp})를 읽으세요. 이 주소는 현재 예약된 스택 외부에 있습니다.",
-    "Possible pointer to {segment}{label}.": "{segment}{label}에 대한 가능한 포인터입니다."
+    "Possible pointer to {segment}{label}.": "{segment}{label}에 대한 가능한 포인터입니다.",
+    "[{fileName}] {reason}": "[파일 {fileName}] {reason}",
+    "Maximum execution steps must be a non-negative integer.": "최대 실행 단계 수는 음이 아닌 정수여야 합니다."
   });
 })();

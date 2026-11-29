@@ -93,6 +93,33 @@ test("a throwing tool is isolated and reported, never allowed to stop delivery",
   assert.match(managerSource, /reportedSnapshotFailures\.has\(key\)/, "repeat failures are reported once");
 });
 
+test("repeated runtime tool failures are logged only once per tool", () => {
+  const start = managerSource.indexOf("  function reportSnapshotFailure(");
+  const end = managerSource.indexOf("\n\n  function deliverSnapshots(", start);
+  assert.notEqual(start, -1);
+  assert.notEqual(end, -1);
+  const helper = managerSource.slice(start, end);
+  const loggedErrors = [];
+  const userMessages = [];
+  const context = vm.createContext({
+    console: { error: (...args) => loggedErrors.push(args) },
+    messagesPane: { postMars: (message) => userMessages.push(message) },
+    toolEntries: [{ id: "broken", label: "Broken tool" }],
+    translateText: (template, values) => template.replace(/\{(label|message)\}/g, (_match, key) => values[key])
+  });
+  vm.runInContext(`
+    const reportedSnapshotFailures = new Set();
+    ${helper}
+    reportSnapshotFailure("broken", new Error("first failure"));
+    reportSnapshotFailure("broken", new Error("repeated failure"));
+  `, context);
+
+  assert.equal(loggedErrors.length, 1);
+  assert.equal(loggedErrors[0][0], "[mars-web] Tool 'broken' failed to process a runtime update.");
+  assert.equal(userMessages.length, 1);
+  assert.match(userMessages[0], /first failure/);
+});
+
 test("the example tool is registered in both catalogs", () => {
   assert.deepEqual(
     manifest.tools.find((tool) => tool.id === "example-register-watch"),

@@ -1,10 +1,34 @@
-function deliverToolSnapshotBatch(instances, snapshots, onError = () => {}) {
-  const queue = Array.isArray(snapshots) ? snapshots.filter(Boolean) : (snapshots ? [snapshots] : []);
+function isRuntimeToolActive(tool) {
+  try {
+    return typeof tool.isRuntimeActive !== "function" || tool.isRuntimeActive() === true;
+  } catch {
+    return false;
+  }
+}
+
+function isActiveRuntimeSnapshotConsumer(tool) {
+  return isRuntimeToolActive(tool)
+    && tool.snapshotConsumer === true
+    && tool.runtimeEventConsumer !== true;
+}
+
+function hasActiveRuntimeEventConsumer(instances) {
+  for (const tool of instances.values()) {
+    if (!tool || tool.runtimeEventConsumer !== true) continue;
+    if (isRuntimeToolActive(tool)) return true;
+  }
+  return false;
+}
+
+function deliverToolSnapshotBatch(instances, snapshots, onError = () => {}, isEligible = null) {
+  const queue = Array.isArray(snapshots)
+    ? (snapshots.length === 1 && snapshots[0] ? snapshots : snapshots.filter(Boolean))
+    : (snapshots ? [snapshots] : []);
   if (!queue.length || !(instances instanceof Map) || instances.size === 0) return;
 
   queue.forEach((snapshot, snapshotIndex) => {
     instances.forEach((tool, toolId) => {
-      if (!tool || typeof tool.onSnapshot !== "function") return;
+      if (!tool || (typeof isEligible === "function" && !isEligible(tool)) || typeof tool.onSnapshot !== "function") return;
       try {
         tool.onSnapshot(snapshot, {
           batched: queue.length > 1,
@@ -23,24 +47,27 @@ function deliverToolSnapshotBatch(instances, snapshots, onError = () => {}) {
   });
 }
 
-function deliverToolRuntimeEventBatch(instances, events, onError = () => {}) {
-  const queue = Array.isArray(events) ? events.filter(Boolean) : (events ? [events] : []);
+function createToolRuntimeEventDelivery(queue, finalHistoryStartStep) {
+  return {
+    batched: queue.length > 1,
+    batchSize: queue.length,
+    batchIndex: 0,
+    isLast: queue.length === 1,
+    finalHistoryStartStep,
+    retainHistory: finalHistoryStartStep == null
+  };
+}
+
+function deliverToolRuntimeEventBatch(instances, events, onError = () => {}, eventsAreFiltered = false) {
+  const queue = Array.isArray(events)
+    ? (eventsAreFiltered ? events : events.filter(Boolean))
+    : (events ? [events] : []);
   if (!queue.length || !(instances instanceof Map) || instances.size === 0) return;
   const finalHistoryStart = Number(queue[queue.length - 1]?.historyStartStep);
   const hasFinalHistoryStart = Number.isFinite(finalHistoryStart);
   const finalHistoryStartStep = hasFinalHistoryStart ? Math.max(0, Math.trunc(finalHistoryStart)) : null;
-  const createDelivery = (event, eventIndex) => ({
-    batched: queue.length > 1,
-    batchSize: queue.length,
-    batchIndex: eventIndex,
-    isLast: eventIndex === queue.length - 1,
-    finalHistoryStartStep,
-    retainHistory: finalHistoryStartStep == null
-      || !Number.isFinite(Number(event?.stepAfter))
-      || Math.trunc(Number(event.stepAfter)) > finalHistoryStartStep
-  });
   instances.forEach((tool, toolId) => {
-    if (!tool || tool.runtimeEventConsumer !== true) return;
+    if (!tool || tool.runtimeEventConsumer !== true || !isRuntimeToolActive(tool)) return;
     try {
       if (typeof tool.onRuntimeEventBatch === "function") {
         tool.onRuntimeEventBatch(queue, {
@@ -50,13 +77,17 @@ function deliverToolRuntimeEventBatch(instances, events, onError = () => {}) {
           finalHistoryStartStep
         });
       } else if (typeof tool.onRuntimeEvent === "function") {
-        const delivery = createDelivery(queue[0], 0);
+        const delivery = createToolRuntimeEventDelivery(queue, finalHistoryStartStep);
         queue.forEach((event, eventIndex) => {
           delivery.batchIndex = eventIndex;
           delivery.isLast = eventIndex === queue.length - 1;
-          delivery.retainHistory = finalHistoryStartStep == null
-            || !Number.isFinite(Number(event?.stepAfter))
-            || Math.trunc(Number(event.stepAfter)) > finalHistoryStartStep;
+          if (finalHistoryStartStep == null) {
+            delivery.retainHistory = true;
+          } else {
+            const eventStepAfter = Number(event?.stepAfter);
+            delivery.retainHistory = !Number.isFinite(eventStepAfter)
+              || Math.trunc(eventStepAfter) > finalHistoryStartStep;
+          }
           tool.onRuntimeEvent(event, delivery);
         });
       }
@@ -898,12 +929,12 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
 
   function reportSnapshotFailure(toolId, error) {
     const key = String(toolId || "unknown");
+    if (reportedSnapshotFailures.has(key)) return;
+    reportedSnapshotFailures.add(key);
     const message = error instanceof Error ? error.message : String(error);
     if (typeof console !== "undefined" && typeof console.error === "function") {
       console.error(`[mars-web] Tool '${key}' failed to process a runtime update.`, error);
     }
-    if (reportedSnapshotFailures.has(key)) return;
-    reportedSnapshotFailures.add(key);
     const definition = toolEntries.find((tool) => tool.id === key);
     messagesPane.postMars(`${translateText("[error] Tool '{label}' failed to process a runtime update: {message}", {
       label: definition?.label || key,
@@ -911,21 +942,15 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
     })}\n`);
   }
 
-  function deliverSnapshots(snapshots, targetInstances = instances) {
-    deliverToolSnapshotBatch(targetInstances, snapshots, reportSnapshotFailure);
+  function deliverSnapshots(snapshots, targetInstances = instances, isEligible = null) {
+    deliverToolSnapshotBatch(targetInstances, snapshots, reportSnapshotFailure, isEligible);
   }
 
   function activeInstances(consumerKind = "any") {
     const active = new Map();
     instances.forEach((tool, toolId) => {
       if (!tool) return;
-      let enabled = true;
-      try {
-        enabled = typeof tool.isRuntimeActive === "function" ? tool.isRuntimeActive() === true : true;
-      } catch {
-        enabled = false;
-      }
-      if (!enabled) return;
+      if (!isRuntimeToolActive(tool)) return;
       if (consumerKind === "event" && tool.runtimeEventConsumer !== true) return;
       if (consumerKind === "snapshot" && (tool.snapshotConsumer !== true || tool.runtimeEventConsumer === true)) return;
       active.set(toolId, tool);
@@ -987,16 +1012,16 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
       latestSnapshot = snapshot;
       deliverSnapshots(
         [snapshot],
-        options.snapshotOnly === true ? activeInstances("snapshot") : activeInstances("any")
+        instances,
+        options.snapshotOnly === true ? isActiveRuntimeSnapshotConsumer : isRuntimeToolActive
       );
     },
-    onRuntimeEventBatch(events) {
-      const queue = Array.isArray(events) ? events.filter(Boolean) : [];
-      if (!queue.length) return;
-      deliverToolRuntimeEventBatch(activeInstances("event"), queue, reportSnapshotFailure);
+    onRuntimeEventBatch(events, eventsAreFiltered = false) {
+      if (!Array.isArray(events) || events.length === 0) return;
+      deliverToolRuntimeEventBatch(instances, events, reportSnapshotFailure, eventsAreFiltered === true);
     },
     hasRuntimeEventConsumers() {
-      return activeInstances("event").size > 0;
+      return hasActiveRuntimeEventConsumer(instances);
     },
     hasSnapshotConsumers() {
       return activeInstances("any").size > 0;

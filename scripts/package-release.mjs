@@ -5,6 +5,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  opendir,
   open,
   readFile,
   readdir,
@@ -13,7 +14,7 @@ import {
   rmdir,
   writeFile
 } from "node:fs/promises";
-import { basename, dirname, extname, join, posix, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, parse, posix, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { generateStartupPackages } from "./startup-packages.mjs";
@@ -96,6 +97,8 @@ const CHECKSUM_MANIFEST = "SHA256SUMS";
 export const MAX_RELEASE_FILES = 16_384;
 export const MAX_RELEASE_FILE_BYTES = 128 * 1024 * 1024;
 export const MAX_RELEASE_TOTAL_FILE_BYTES = 768 * 1024 * 1024;
+export const MAX_RELEASE_TREE_ENTRIES = 32_768;
+export const MAX_RELEASE_TREE_DEPTH = 64;
 const ZIP_FLAG_UTF8 = 0x0800;
 const ZIP_METHOD_DEFLATE = 8;
 const ZIP_DOS_TIME = 0;
@@ -109,6 +112,30 @@ function normalizePortableReleasePath(path) {
       || /[<>"|?*]/.test(part) || /[ .]$/.test(part)
       || WINDOWS_RESERVED_COMPONENT.test(part.split(".", 1)[0].replace(/[ .]+$/g, "")))) return "";
   return normalized;
+}
+
+function portablePathComponentKey(component) {
+  return component.normalize("NFC").toUpperCase().toLowerCase();
+}
+
+export function assertPortableReleasePathSet(paths) {
+  const portablePrefixes = new Map();
+  const exactPaths = new Set();
+  for (const path of paths) {
+    assert(typeof path === "string" && normalizePortableReleasePath(path) === path,
+      `Invalid portable release path: ${String(path)}`);
+    assert(!exactPaths.has(path), `Duplicate release path: ${path}`);
+    exactPaths.add(path);
+    const parts = path.split("/");
+    for (let index = 0; index < parts.length; index += 1) {
+      const prefix = parts.slice(0, index + 1).join("/");
+      const key = parts.slice(0, index + 1).map(portablePathComponentKey).join("/");
+      const previous = portablePrefixes.get(key);
+      assert(previous === undefined || previous === prefix,
+        `Release paths collide on case-insensitive or normalization-insensitive filesystems: ${previous} and ${prefix}`);
+      portablePrefixes.set(key, prefix);
+    }
+  }
 }
 
 function isPublicReleasePath(path) {
@@ -169,7 +196,7 @@ async function readReleaseInput(absolutePath, label) {
     `Release input changed or is linked: ${label}`);
   assert(Number.isSafeInteger(before.size) && before.size >= 0 && before.size <= MAX_RELEASE_FILE_BYTES,
     `Release file exceeds ${MAX_RELEASE_FILE_BYTES} bytes: ${label}`);
-  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0);
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0);
   const handle = await open(absolutePath, flags);
   try {
     const opened = await handle.stat();
@@ -206,6 +233,39 @@ async function assertRegularDirectory(absolutePath, label) {
   );
 }
 
+async function assertNoSymlinkPathComponents(absolutePath, label) {
+  const resolved = resolve(absolutePath);
+  const root = parse(resolved).root;
+  const components = resolved.slice(root.length).split(sep).filter(Boolean);
+  let current = root;
+
+  for (let index = 0; index < components.length; index += 1) {
+    current = join(current, components[index]);
+    let info;
+    try {
+      info = await lstat(current);
+    } catch (error) {
+      if (error?.code === "ENOENT") return;
+      throw error;
+    }
+    assert(!info.isSymbolicLink(), `Release input tree is not a regular directory: ${label}`);
+    if (index < components.length - 1) {
+      assert(info.isDirectory(), `Release output ancestor is not a directory: ${label}`);
+    }
+  }
+}
+
+export async function ensureSafeReleaseOutputDirectory(absolutePath, label = "release output root") {
+  const resolved = resolve(absolutePath);
+  // Inspect existing ancestors before recursive mkdir: validating only the
+  // final directory would follow an ancestor junction and write the package
+  // outside the requested output tree.
+  await assertNoSymlinkPathComponents(resolved, label);
+  await mkdir(resolved, { recursive: true });
+  await assertNoSymlinkPathComponents(resolved, label);
+  await assertRegularDirectory(resolved, label);
+}
+
 async function readPackageMetadata() {
   const packagePath = join(projectRoot, "package.json");
   const metadata = JSON.parse((await readFile(packagePath, "utf8")).replace(/^\uFEFF/, ""));
@@ -227,17 +287,26 @@ async function readPackageMetadata() {
   return { name: String(metadata.name || "webmars"), version };
 }
 
-async function collectTreeFiles(tree, sourceRoot = projectRoot, budget = { files: 0, bytes: 0 }) {
+async function collectTreeFiles(tree, sourceRoot = projectRoot, budget = { files: 0, bytes: 0, entries: 0 }) {
+  budget.entries ??= 0;
   const allowedExtensions = new Set(tree.extensions);
   const files = [];
 
-  async function visit(relativeDirectory) {
+  async function visit(relativeDirectory, depth = 0) {
+    assert(depth <= MAX_RELEASE_TREE_DEPTH,
+      `Release input tree exceeds the ${MAX_RELEASE_TREE_DEPTH}-level depth limit: ${relativeDirectory}`);
     const absoluteDirectory = resolveInside(sourceRoot, relativeDirectory);
-    // `readdir({ withFileTypes: true })` describes the entries below this path;
-    // it says nothing about the path itself. An allowlisted root can therefore
-    // be a junction or directory symlink unless it is checked with lstat first.
+    // Listing a path says nothing about the path itself. An allowlisted root
+    // can be a junction or directory symlink unless it is checked with lstat first.
     await assertRegularDirectory(absoluteDirectory, relativeDirectory);
-    const entries = await readdir(absoluteDirectory, { withFileTypes: true });
+    const entries = [];
+    const directory = await opendir(absoluteDirectory);
+    for await (const entry of directory) {
+      budget.entries += 1;
+      assert(budget.entries <= MAX_RELEASE_TREE_ENTRIES,
+        `Release input tree exceeds the ${MAX_RELEASE_TREE_ENTRIES}-entry limit`);
+      entries.push(entry);
+    }
     entries.sort((left, right) => left.name.localeCompare(right.name, "en"));
 
     for (const entry of entries) {
@@ -252,7 +321,7 @@ async function collectTreeFiles(tree, sourceRoot = projectRoot, budget = { files
       assert(!TEMPORARY_NAME.test(entry.name), `Temporary release input found: ${relativePath}`);
 
       if (info.isDirectory()) {
-        await visit(relativePath);
+        await visit(relativePath, depth + 1);
         continue;
       }
 
@@ -274,7 +343,7 @@ async function collectTreeFiles(tree, sourceRoot = projectRoot, budget = { files
 
 async function collectReleaseInputs() {
   const files = [];
-  const budget = { files: 0, bytes: 0 };
+  const budget = { files: 0, bytes: 0, entries: 0 };
   for (const relativePath of PUBLIC_ROOT_FILES) {
     const info = await assertRegularFile(resolveInside(projectRoot, relativePath), relativePath);
     accountReleaseFile(info, relativePath, budget);
@@ -284,6 +353,7 @@ async function collectReleaseInputs() {
 
   const sorted = [...new Set(files)].sort((left, right) => left.localeCompare(right, "en"));
   assert(sorted.length === files.length, "The public release allowlist contains duplicate paths.");
+  assertPortableReleasePathSet(sorted);
   for (const relativePath of sorted) {
     assert(!FORBIDDEN_RELEASE_PATH.test(relativePath), `Forbidden development path was allowlisted: ${relativePath}`);
   }
@@ -957,10 +1027,9 @@ async function packageRelease(outputRoot = distRoot) {
   assert(metadata.name === "webmars", `Unexpected package name: ${metadata.name}`);
   const releaseName = `webmars-${metadata.version}`;
   const resolvedOutputRoot = resolve(outputRoot);
-  await mkdir(resolvedOutputRoot, { recursive: true });
   // The fixed default `dist/` (or a caller-selected output directory) must be
-  // a real directory, not a symlink/junction redirecting package writes.
-  await assertRegularDirectory(resolvedOutputRoot, "release output root");
+  // a real directory with no symlinked ancestor redirecting package writes.
+  await ensureSafeReleaseOutputDirectory(resolvedOutputRoot);
   const staging = await mkdtemp(resolveInside(resolvedOutputRoot, `.${releaseName}-`));
   const zipName = `${releaseName}.zip`;
   const entries = [releaseName, zipName, `${zipName}.sha256`].map(name => ({

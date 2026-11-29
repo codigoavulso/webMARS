@@ -10,7 +10,9 @@
   const STRING_CHAR_ESTIMATE_BYTES = 2;
 
   function storedBytes(entry) {
-    const bytes = Number(entry?.estimatedBytes);
+    const estimate = entry?.estimatedBytes;
+    if (Number.isSafeInteger(estimate)) return estimate > 0 ? estimate : 0;
+    const bytes = Number(estimate);
     return Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0;
   }
 
@@ -50,7 +52,11 @@
       // The byte budget reports pressure. Every instruction in the step window remains reversible.
       this.trim(maxSteps - 1);
       state.estimatedBytes = size;
-      this.push(state);
+      // `size` is already normalized above; calling push() would coerce and
+      // validate the same per-instruction estimate a second time.
+      this.entries.push(state);
+      this.count += 1;
+      this.bytes += size;
       return true;
     }
 

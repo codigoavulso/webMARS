@@ -3,11 +3,14 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import test from "node:test";
 import { validateImportedProject } from "./helpers/projects.mjs";
+import { loadScripts } from "./helpers/engines.mjs";
 
 const managerSource = await readFile(new URL("../assets/js/app-modules/21-project-manager.js", import.meta.url), "utf8");
+const { WebMarsModules } = await loadScripts(["assets/js/app-modules/19-public-library.js"]);
 const detailFunctions = [
   /  function esc\(value\) \{[\s\S]*?\n  \}/,
   /  function prepareRemoteProjectDocument\(project, files\) \{[\s\S]*?\n  \}/,
+  /  function publicationApiPath\(slug, revision\) \{[\s\S]*?\n  \}/,
   /  async function loadPublication\(item, signal\) \{[\s\S]*?\n  \}/,
   /    function cancelDetails\(\) \{[\s\S]*?\n    \}/,
   /    async function browseFiles\(node\) \{[\s\S]*?\n    \}/
@@ -18,7 +21,10 @@ test("public and owned publications expand with numeric revisions and recover fr
     const inspector = {};
     const calls = [];
     const context = vm.createContext({
-      root: { escapeHtml: value => value.replaceAll("<", "&lt;") },
+      root: {
+        escapeHtml: value => value.replaceAll("<", "&lt;"),
+        WebMarsModules: { publicLibrary: WebMarsModules.publicLibrary }
+      },
       AbortController, detailController: null, validateImportedProject,
       qs: () => inspector, t: String, expanded: new Set(), documents: new Map(),
       state: { error: "previous failure" }, remoteView: { render() {} },
@@ -44,7 +50,8 @@ test("cancelled detail reads cannot change the inspector or cache even if the re
     let settle;
     let signal;
     const context = vm.createContext({
-      root: {}, AbortController, detailController: null, validateImportedProject,
+      root: { WebMarsModules: { publicLibrary: WebMarsModules.publicLibrary } },
+      AbortController, detailController: null, validateImportedProject,
       qs: () => inspector, t: String, expanded: new Set(), documents: new Map(),
       state: { error: "" }, remoteView: { render() { assert.fail("A late response rendered"); } },
       requestJson: (_path, options) => new Promise((resolve, reject) => {

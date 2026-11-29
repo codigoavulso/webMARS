@@ -297,6 +297,7 @@
   "No labels": "无标签",
   "Condition Flags:": "条件标志：",
   "Type input for syscall and press Enter": "输入系统调用并按 Enter 键",
+  "Input queue is full. Wait for the program to consume queued input.": "输入队列已满。请等待程序读取队列中的输入。",
   "Clear the Mars Messages area": "清除火星消息区域",
   "Clear the Run I/O area": "清除运行 I/O 区域",
   " ({prompt})": "({prompt})",
@@ -2197,6 +2198,8 @@
     "$sp is outside the stack region.": "$sp 位于堆栈区域之外。",
     "{address} changed from {before} to {after}": "{address} 由 {before} 更改为 {after}",
     "Read {address} below $sp ({sp}): this address is outside the currently reserved stack.": "读取 $sp 下面的 {address} ({sp})：该地址位于当前保留堆栈之外。",
-    "Possible pointer to {segment}{label}.": "可能指向 {segment}{label} 的指针。"
+    "Possible pointer to {segment}{label}.": "可能指向 {segment}{label} 的指针。",
+    "[{fileName}] {reason}": "[文件 {fileName}] {reason}",
+    "Maximum execution steps must be a non-negative integer.": "最大执行步数必须是非负整数。"
   });
 })();

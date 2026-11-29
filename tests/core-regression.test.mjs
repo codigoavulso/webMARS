@@ -603,7 +603,19 @@ test("editor font preferences reach the visible overlay without a reload", async
   // refreshStatus has to be the public entry point that redraws decorations.
   const refreshStatus = editorSource.match(/refreshStatus\(\) \{(?<body>[^}]*)\}/)?.groups?.body || "";
   assert.match(refreshStatus, /updateStatus\(\);/);
-  assert.match(editorSource, /function updateStatus\(\) \{[\s\S]*?updateEditorDecorations\(text, lineCount\);/);
+  const sourceText = ".text\nnop\nnop";
+  const redraws = [];
+  vm.runInNewContext(`
+    ${extractNamedFunction(editorSource, "editorLineMetrics")}
+    ${extractNamedFunction(editorSource, "updateStatus")}
+    updateStatus();
+  `, {
+    editor: { value: sourceText, selectionStart: 6 },
+    status: { lines: {}, caret: {} },
+    translateText: (message) => message,
+    updateEditorDecorations: (...args) => redraws.push(args)
+  });
+  assert.deepEqual(redraws, [[sourceText, 3]]);
 
   // The gutter has to be measured with the editor font, not fixed-width digits.
   const decorations = extractNamedFunction(editorSource, "updateEditorDecorations");

@@ -396,6 +396,32 @@ test("oversized startup resource JSON is cancelled before parsing", async () => 
   assert.equal(cancelled, true);
 });
 
+test("startup resource streams with excessive empty chunks are cancelled", async () => {
+  const maximumChunks = 65_536;
+  let chunksRead = 0;
+  let cancelled = false;
+  const response = {
+    headers: { get: () => null },
+    body: { getReader: () => ({
+      async read() {
+        chunksRead += 1;
+        return chunksRead <= maximumChunks + 1
+          ? { done: false, value: new Uint8Array(0) }
+          : { done: true };
+      },
+      async cancel() { cancelled = true; },
+      releaseLock() {}
+    }) }
+  };
+
+  await assert.rejects(
+    readBoundedStartupJson(response, 1),
+    /Startup package contains more than 65536 chunks/
+  );
+  assert.equal(chunksRead, maximumChunks + 1);
+  assert.equal(cancelled, true);
+});
+
 test("a stalled resource package aborts and all consumers fall back to individual assets", async () => {
   let receivedSignal;
   let finishBody;

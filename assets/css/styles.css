@@ -1095,6 +1095,8 @@ circle.usage-stats-chart-cursor,
 }
 .editor-surface.editor-overwrite-mode { box-shadow: inset 0 0 0 1px var(--accent); }
 .editor-surface.editor-rectangular-selection { box-shadow: inset 0 0 0 1px var(--warning, var(--accent)); }
+.editor-surface.editor-plain-text-mode { grid-template-columns: minmax(0, 1fr); }
+.editor-surface.editor-plain-text-mode #source-editor { color: var(--text); }
 
 .editor-gutter {
   border-right: 1px solid var(--line-soft);

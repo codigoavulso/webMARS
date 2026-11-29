@@ -3,6 +3,13 @@
 Todas as alterações relevantes deste subprojeto são registadas aqui. O formato
 segue *Keep a Changelog* e o manual usa versionamento semântico próprio.
 
+## [0.3.2] — 2026-11-29
+
+Tag da edição `manual-v0.3.2`.
+
+- Documentado o modo de texto simples do editor do webMARS 0.8.2, incluindo os limites a partir dos quais o realce e a numeração de linhas desaparecem.
+- Explicado o aviso do Stack Visualizer ao atingir o limite de 4 096 frames durante a observação de chamadas aninhadas.
+
 ## [0.3.1] — 2026-11-29
 
 Tag prevista para esta edição: `manual-v0.3.1`.

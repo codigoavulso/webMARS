@@ -2,9 +2,52 @@
   "use strict";
   const registry = root.WebMarsModules || (root.WebMarsModules = {});
   const LOCAL_API = "http://localhost:5000/api";
+  const CLOUD_REQUEST_TIMEOUT_MS = 30_000;
+
+  function createCloudRequestSignal(parentSignal) {
+    if (typeof root.AbortController !== "function" || typeof root.setTimeout !== "function") {
+      return { signal: parentSignal, didTimeout: () => false, dispose() {} };
+    }
+    const controller = new root.AbortController();
+    let timedOut = false;
+    const abortFromParent = () => controller.abort();
+    if (parentSignal?.aborted) controller.abort();
+    else parentSignal?.addEventListener?.("abort", abortFromParent, { once: true });
+    const timeout = root.setTimeout(() => {
+      if (!controller.signal.aborted) {
+        timedOut = true;
+        controller.abort();
+      }
+    }, CLOUD_REQUEST_TIMEOUT_MS);
+    return {
+      signal: controller.signal,
+      didTimeout: () => timedOut,
+      dispose() {
+        root.clearTimeout?.(timeout);
+        parentSignal?.removeEventListener?.("abort", abortFromParent);
+      }
+    };
+  }
+
+  function cloudRequestTimeoutError() {
+    const error = new Error(`Cloud request timed out after ${CLOUD_REQUEST_TIMEOUT_MS} milliseconds.`);
+    error.code = "ETIMEDOUT";
+    return error;
+  }
 
   function normalizeCloudApiBase(value) {
     return String(value || "").trim().replace(/\/+$/g, "");
+  }
+
+  function cloudProjectPath(projectId) {
+    if (!(typeof projectId === "string" || (typeof projectId === "number" && Number.isFinite(projectId)))) {
+      throw new TypeError("Cloud project ID must be a string or finite number.");
+    }
+    const id = String(projectId);
+    if (!id || id !== id.trim() || id === "." || id === ".." || /[\\/\\\\\u0000-\u001f\u007f]/.test(id)) {
+      throw new TypeError("Cloud project ID must be a single safe path segment.");
+    }
+    return `/projects/${encodeURIComponent(id)}`;
   }
 
   function describeCloudError(error, fallback = "Cloud request failed.") {
@@ -61,37 +104,45 @@
         headers["Content-Type"] = "application/json";
       }
 
-      let response;
+      const requestSignal = createCloudRequestSignal(options.signal);
       try {
-        response = await fetchResponse(url, {
-          method, headers, credentials: sameApiOrigin ? "include" : "omit",
-          mode: /^https?:\/\//i.test(url) ? "cors" : "same-origin",
-          redirect: "error",
-          signal: options.signal,
-          body: hasBody
-            ? (typeof options.body === "string" ? options.body : JSON.stringify(options.body))
-            : undefined
-        });
-      } catch (error) {
-        throw new Error(`Could not reach cloud service at ${getApiBase()}. ${describeCloudError(error, "")}`.trim());
-      }
+        let response;
+        try {
+          response = await fetchResponse(url, {
+            method, headers, credentials: sameApiOrigin ? "include" : "omit",
+            mode: /^https?:\/\//i.test(url) ? "cors" : "same-origin",
+            redirect: "error",
+            signal: requestSignal.signal,
+            body: hasBody
+              ? (typeof options.body === "string" ? options.body : JSON.stringify(options.body))
+              : undefined
+          });
+        } catch (error) {
+          throw new Error(`Could not reach cloud service at ${getApiBase()}. ${describeCloudError(error, "")}`.trim());
+        }
 
-      const readBoundedResponseText = root.WebMarsModules?.httpResponse?.readBoundedResponseText;
-      if (typeof readBoundedResponseText !== "function") throw new Error("Bounded HTTP response reader is unavailable.");
-      const rawText = await readBoundedResponseText(response);
-      let payload = null;
-      try {
-        if (rawText) payload = JSON.parse(rawText);
-      } catch {
-        // A proxy can return a non-JSON error page.
-      }
-      if (!response.ok) {
-        const error = new Error(String(payload?.error || `HTTP ${response.status}`));
-        error.status = response.status;
-        error.payload = payload;
+        const readBoundedResponseText = root.WebMarsModules?.httpResponse?.readBoundedResponseText;
+        if (typeof readBoundedResponseText !== "function") throw new Error("Bounded HTTP response reader is unavailable.");
+        const rawText = await readBoundedResponseText(response);
+        let payload = null;
+        try {
+          if (rawText) payload = JSON.parse(rawText);
+        } catch {
+          // A proxy can return a non-JSON error page.
+        }
+        if (!response.ok) {
+          const error = new Error(String(payload?.error || `HTTP ${response.status}`));
+          error.status = response.status;
+          error.payload = payload;
+          throw error;
+        }
+        return payload;
+      } catch (error) {
+        if (requestSignal.didTimeout()) throw cloudRequestTimeoutError();
         throw error;
+      } finally {
+        requestSignal.dispose();
       }
-      return payload;
     }
 
     function invalidateSessionCheck() {
@@ -133,7 +184,7 @@
     }
 
     async function loadCloudProject(projectId) {
-      const payload = await cloudRequestJson(`/projects/${projectId}`);
+      const payload = await cloudRequestJson(cloudProjectPath(projectId));
       return payload?.project && typeof payload.project === "object" ? payload.project : null;
     }
 
@@ -143,9 +194,10 @@
 
     return Object.freeze({
       resolveDefaultCloudApiBase, resolveCloudApiBase, cloudRequestJson,
-      refreshCloudSession, invalidateSessionCheck, listCloudProjects, loadCloudProject, toCloudServerTime
+      refreshCloudSession, invalidateSessionCheck, listCloudProjects, loadCloudProject,
+      cloudProjectPath, toCloudServerTime
     });
   }
 
-  registry.cloudClient = Object.freeze({ createCloudClient, normalizeCloudApiBase, describeCloudError });
+  registry.cloudClient = Object.freeze({ createCloudClient, normalizeCloudApiBase, describeCloudError, cloudProjectPath });
 })(typeof window !== "undefined" ? window : globalThis);

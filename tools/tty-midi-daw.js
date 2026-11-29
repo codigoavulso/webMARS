@@ -155,6 +155,7 @@
         }
 
         function newDocument(key, title, song) {
+          midi.validateEventCount(song.tracks);
           documents.set(key, { title, song, savedSong: song, track: 0, undo: [], redo: [], muted: new Set(), solo: new Set(), loop: null });
         }
 
@@ -428,6 +429,7 @@
         }
 
         function changeSong(song, trackIndex = doc().track) {
+          midi.validateEventCount(song.tracks);
           const current = doc();
           transport.pause();
           current.undo.push(snapshot(current));

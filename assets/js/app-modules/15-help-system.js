@@ -767,6 +767,7 @@
     const docUrlNode = docWin.querySelector("#mars-help-doc-url");
     const docFrameNode = docWin.querySelector("#mars-help-doc-frame");
     const docCloseButton = docWin.querySelector("#mars-help-doc-close");
+    const docTitleCloseButton = docWin.querySelector('[data-win-action="close"]');
 
     const state = {
       sectionId: "mips",
@@ -781,6 +782,7 @@
       },
       renderToken: 0,
       aboutToken: 0,
+      docToken: 0,
       mipsSplitRatio: 0.22,
       docUrl: "",
       docTitle: DOC_VIEWER_TITLE
@@ -866,32 +868,37 @@
       });
     }
 
-    async function renderGeneratedList(host, page) {
+    async function renderGeneratedList(host, page, token) {
       renderLoading(host);
       const reference = await helpResources.getReference();
+      if (token !== state.renderToken) return;
       const items = reference?.[page.listKey] || [];
       host.innerHTML = `<div class="mars-help-panel-fill">${renderReferenceList(items, page.listKey)}</div>`;
     }
 
-    async function renderTextPage(host, page) {
+    async function renderTextPage(host, page, token) {
       renderLoading(host);
       const path = await helpResources.resolvePath(page.file);
+      if (token !== state.renderToken) return;
       try {
         const text = await loadTextResource(path);
+        if (token !== state.renderToken) return;
         host.innerHTML = `
           <div class="mars-help-text-wrap">
             <pre class="mars-help-text">${escape(text)}</pre>
           </div>
         `;
       } catch {
+        if (token !== state.renderToken) return;
         renderError(host, "Failed to load this help page.");
         postMarsError("[error] Failed to load selected help file.");
       }
     }
 
-    async function renderHtmlPage(host, page) {
+    async function renderHtmlPage(host, page, token) {
       renderLoading(host);
       const path = await helpResources.resolvePath(page.file);
+      if (token !== state.renderToken) return;
       host.innerHTML = `<div class="mars-help-panel-fill"><iframe class="mars-help-frame" title="${escape(translate(page.label))}"></iframe></div>`;
       const frame = host.querySelector("iframe");
       if (!(frame instanceof HTMLIFrameElement)) return;
@@ -903,13 +910,14 @@
     }
 
     async function renderPage(host, page, token) {
+      if (token !== state.renderToken) return;
       try {
         if (page.type === "generated-list") {
-          await renderGeneratedList(host, page);
+          await renderGeneratedList(host, page, token);
         } else if (page.type === "text") {
-          await renderTextPage(host, page);
+          await renderTextPage(host, page, token);
         } else if (page.type === "html") {
-          await renderHtmlPage(host, page);
+          await renderHtmlPage(host, page, token);
         } else {
           renderError(host, "This help page type is not implemented.");
         }
@@ -987,8 +995,9 @@
     }
 
     async function openDocument(pathOrFile, title = DOC_VIEWER_TITLE, options = {}) {
+      const token = ++state.docToken;
       const resolvedUrl = await helpResources.resolvePath(pathOrFile, options);
-      if (!resolvedUrl) return;
+      if (token !== state.docToken || !resolvedUrl) return;
       const resolvedTitle = String(title || options.viewerTitle || DOC_VIEWER_TITLE).trim() || DOC_VIEWER_TITLE;
       state.docTitle = resolvedTitle;
       state.docUrl = resolvedUrl;
@@ -998,6 +1007,10 @@
       windowManager.show(docWin.id);
     }
 
+    function cancelPendingDocumentOpen() {
+      state.docToken += 1;
+    }
+
     bindHelpFrameLinks(docFrameNode, openDocument);
     docFrameNode.addEventListener("error", () => {
       postMarsError("[error] Failed to load selected help document.");
@@ -1005,7 +1018,13 @@
 
     helpCloseButton.addEventListener("click", () => windowManager.hide(helpWin.id));
     aboutCloseButton.addEventListener("click", () => windowManager.hide(aboutWin.id));
-    docCloseButton.addEventListener("click", () => windowManager.hide(docWin.id));
+    docCloseButton.addEventListener("click", () => {
+      cancelPendingDocumentOpen();
+      windowManager.hide(docWin.id);
+    });
+    // The window manager's close action is delegated to the same button. Run
+    // cancellation during capture so a pending URL resolution cannot reopen it.
+    docTitleCloseButton?.addEventListener("click", cancelPendingDocumentOpen, { capture: true });
 
     window.addEventListener("keydown", (event) => {
       if (event.key !== "Escape") return;
@@ -1014,6 +1033,7 @@
         return;
       }
       if (!docWin.classList.contains("window-hidden")) {
+        cancelPendingDocumentOpen();
         windowManager.hide(docWin.id);
         return;
       }

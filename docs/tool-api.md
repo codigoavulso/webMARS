@@ -180,8 +180,10 @@ instead of rebuilding full snapshots, which is the difference between a tool
 that keeps up during Run and one that does not.
 
 An event carries the executed instruction, `stepAfter`, `memoryAccesses`,
-register writes, and `historyStartStep`. `onRuntimeBatchEnd(delivery)` fires
-once per batch: do a single render there rather than one per event.
+register writes, and `historyStartStep`. Events and their delta arrays are
+read-only and shared across active consumers; do not mutate them.
+`onRuntimeBatchEnd(delivery)` fires once per batch: do a single render there
+rather than one per event.
 
 ## Central delta history and backstep
 

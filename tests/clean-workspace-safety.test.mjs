@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { cleanWorkspace } from "../scripts/clean-workspace.mjs";
+import {
+  cleanWorkspace,
+  MAX_CLEANUP_DIRECTORY_ENTRIES,
+  planWorkspaceCleanup
+} from "../scripts/clean-workspace.mjs";
 
 test("cleanup refuses a linked workspace root without deleting its target data", async (t) => {
   const parent = await mkdtemp(join(tmpdir(), "webmars-clean-root-"));
@@ -59,4 +63,21 @@ test("cleanup rejects excessive generated-directory depth before removing anythi
 
   await assert.rejects(cleanWorkspace(root, { apply: true }), /64-level depth limit/);
   assert.equal(await readFile(protectedFile, "utf8"), "preserve");
+});
+
+test("cleanup bounds the initial release-directory inventory", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "webmars-clean-inventory-limit-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const distribution = join(root, "dist");
+  await mkdir(distribution);
+  await writeFile(join(root, "package.json"), JSON.stringify({ version: "0.8.0" }), "utf8");
+  for (let index = 0; index <= MAX_CLEANUP_DIRECTORY_ENTRIES; index += 1) {
+    await mkdir(join(distribution, `unrelated-${index}`));
+  }
+
+  await assert.rejects(
+    planWorkspaceCleanup(root),
+    new RegExp(`directory contains more than ${MAX_CLEANUP_DIRECTORY_ENTRIES} entries`)
+  );
+  assert.equal((await readdir(distribution)).length, MAX_CLEANUP_DIRECTORY_ENTRIES + 1);
 });

@@ -297,6 +297,7 @@
   "No labels": "Нет ярлыков",
   "Condition Flags:": "Флаги состояния:",
   "Type input for syscall and press Enter": "Введите ввод для системного вызова и нажмите Enter.",
+  "Input queue is full. Wait for the program to consume queued input.": "Очередь ввода заполнена. Подождите, пока программа прочитает данные из очереди.",
   "Clear the Mars Messages area": "Очистите область сообщений Марса.",
   "Clear the Run I/O area": "Очистите область «Выполнить ввод-вывод».",
   " ({prompt})": "({prompt})",
@@ -2197,6 +2198,8 @@
     "$sp is outside the stack region.": "$sp находится за пределами области стека.",
     "{address} changed from {before} to {after}": "{address} изменен с {before} на {after}",
     "Read {address} below $sp ({sp}): this address is outside the currently reserved stack.": "Прочтите {address} ниже $sp ({sp}): этот адрес находится за пределами текущего зарезервированного стека.",
-    "Possible pointer to {segment}{label}.": "Возможный указатель на {segment}{label}."
+    "Possible pointer to {segment}{label}.": "Возможный указатель на {segment}{label}.",
+    "[{fileName}] {reason}": "[файл {fileName}] {reason}",
+    "Maximum execution steps must be a non-negative integer.": "Максимальное число шагов выполнения должно быть неотрицательным целым числом."
   });
 })();

@@ -135,6 +135,16 @@ test("workload preparation and cleanup stay outside every measured interval", as
   }
 });
 
+test("workload cleanup still runs when preparation returns no measurement function", async () => {
+  let cleanups = 0;
+  const collected = await collectWorkloadSamples(async () => ({
+    cleanup() { cleanups += 1; }
+  }), { warmupRuns: 0, repetitions: 5 });
+
+  assert.equal(collected, null);
+  assert.equal(cleanups, 1);
+});
+
 test("tool workload uses the baseline program through the real instruction observer hook", async () => {
   const engines = [];
   const createEngine = async () => {
@@ -156,6 +166,7 @@ test("tool workload uses the baseline program through the real instruction obser
         record.goLimit = limit;
         for (let index = 0; index < 130; index += 1) record.observer?.({});
         record.steps = 130;
+        return { ok: true, done: true, haltReason: "exit", stepsExecuted: record.steps };
       },
       getSnapshot() {
         record.snapshotReads += 1;
@@ -188,7 +199,7 @@ test("tool workload uses the baseline program through the real instruction obser
   assert.equal(await withTool.measure(), 130);
   await withTool.cleanup();
   assert.equal(engines[0].goLimit, engines[1].goLimit);
-  assert.equal(engines[1].snapshotReads, 3, "two periodic reads plus the final step count");
+  assert.equal(engines[1].snapshotReads, 2, "only the two periodic tool snapshots should run");
   assert.equal(engines[1].observerDetaches, 1);
 });
 
@@ -299,6 +310,41 @@ test("benchmark publication refuses a symlinked destination directory", async (t
   );
   assert.equal(await readFile(history, "utf8"), "preserve benchmark history");
   assert.equal(await readFile(report, "utf8"), "preserve benchmark report");
+});
+
+test("benchmark read and publication refuse roots reached through linked ancestors", async (t) => {
+  const sandbox = await mkdtemp(resolve(tmpdir(), "webmars-benchmark-ancestor-link-"));
+  t.after(() => rm(sandbox, { recursive: true, force: true }));
+  const actualParent = join(sandbox, "actual");
+  const linkedParent = join(sandbox, "linked");
+  const actualDirectory = join(actualParent, "workspace", "docs");
+  const linkedDirectory = join(linkedParent, "workspace", "docs");
+  await mkdir(actualDirectory, { recursive: true });
+  const historyPath = join(actualDirectory, "benchmark-history.json");
+  const reportPath = join(actualDirectory, "benchmark.md");
+  const originalHistory = JSON.stringify({ schema: "webmars.benchmark-history/1", runs: [] });
+  await writeFile(historyPath, originalHistory, "utf8");
+  await writeFile(reportPath, "preserve benchmark report", "utf8");
+  try {
+    await symlink(actualParent, linkedParent, process.platform === "win32" ? "junction" : "dir");
+  } catch (error) {
+    if (["EACCES", "EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"].includes(error?.code)) {
+      t.skip("directory links are unavailable");
+      return;
+    }
+    throw error;
+  }
+
+  const readResult = await readBenchmarkHistory(join(linkedDirectory, "benchmark-history.json"))
+    .then(() => null, (error) => error);
+  const publishResult = await publishBenchmarkArtifacts({ history: "new history", report: "new report" }, {
+    historyPath: join(linkedDirectory, "benchmark-history.json"),
+    reportPath: join(linkedDirectory, "benchmark.md")
+  }).then(() => null, (error) => error);
+  assert.match(readResult?.message ?? "", /unsafe benchmark destination directory/);
+  assert.match(publishResult?.message ?? "", /unsafe benchmark destination directory/);
+  assert.equal(await readFile(historyPath, "utf8"), originalHistory);
+  assert.equal(await readFile(reportPath, "utf8"), "preserve benchmark report");
 });
 
 test("the published report records the environment it was produced on", async () => {

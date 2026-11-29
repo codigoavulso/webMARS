@@ -1,5 +1,5 @@
 import { lstat, opendir } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join, parse, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const projectRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -8,13 +8,27 @@ const localOutputs = new Set([".openclaw", "coverage", "output", "tmp", "vendor"
 const MAX_SOURCE_ENTRY_COUNT = 32_768;
 const MAX_SOURCE_DEPTH = 64;
 
-export async function listSourceFiles(directory = projectRoot) {
-  const scanRoot = resolve(directory);
-  const files = [];
-  const directoryInfo = await lstat(scanRoot);
-  if (!directoryInfo.isDirectory() || directoryInfo.isSymbolicLink()) {
-    throw new Error(`Source scan root is not a regular directory: ${scanRoot}`);
+async function assertRealDirectoryChain(path) {
+  const absolute = resolve(path);
+  const volumeRoot = parse(absolute).root;
+  let current = volumeRoot;
+  let info = await lstat(current);
+  if (!info.isDirectory() || info.isSymbolicLink()) {
+    throw new Error(`Source scan root is not a regular directory: ${absolute}`);
   }
+  for (const part of absolute.slice(volumeRoot.length).split(sep).filter(Boolean)) {
+    current = resolve(current, part);
+    info = await lstat(current);
+    if (!info.isDirectory() || info.isSymbolicLink()) {
+      throw new Error(`Source scan root is not a regular directory: ${absolute}`);
+    }
+  }
+  return absolute;
+}
+
+export async function listSourceFiles(directory = projectRoot) {
+  const scanRoot = await assertRealDirectoryChain(directory);
+  const files = [];
   const isWorkspaceRoot = scanRoot === projectRoot;
   const pending = [{ path: scanRoot, depth: 0 }];
   let entryCount = 0;

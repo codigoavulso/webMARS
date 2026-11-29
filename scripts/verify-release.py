@@ -12,6 +12,7 @@ import stat
 import sys
 import tarfile
 import zlib
+import unicodedata
 
 
 CHECKSUMS = "SHA256SUMS"
@@ -29,6 +30,8 @@ MAX_ARCHIVE_ENTRIES = 32768
 MAX_ARCHIVE_FILES = 16384
 MAX_ARCHIVE_FILE_BYTES = 128 * 1024 * 1024
 MAX_ARCHIVE_TOTAL_FILE_BYTES = 768 * 1024 * 1024
+MAX_RELEASE_PATH_CHARACTERS = 4096
+MAX_RELEASE_PATH_COMPONENTS = 65  # 64 directory levels plus the filename.
 MAX_CHECKSUM_MANIFEST_BYTES = 16 * 1024 * 1024
 MAX_BUILD_MANIFEST_BYTES = 64 * 1024
 
@@ -53,7 +56,11 @@ class BoundedReader:
 
 
 def path_parts(name):
+    if not isinstance(name, str) or len(name) > MAX_RELEASE_PATH_CHARACTERS:
+        raise ValueError(f"Invalid release path: path exceeds {MAX_RELEASE_PATH_CHARACTERS} characters")
     parts = name.split("/")
+    if len(parts) > MAX_RELEASE_PATH_COMPONENTS:
+        raise ValueError(f"Invalid release path: path exceeds {MAX_RELEASE_PATH_COMPONENTS} components")
     if (any(not part or part.startswith(".") for part in parts)
             or any(ch in WINDOWS_INVALID_COMPONENT_CHARS or ord(ch) < 32 or ord(ch) == 127 for ch in name)
             or any(part.endswith((" ", "."))
@@ -61,6 +68,21 @@ def path_parts(name):
                    for part in parts)):
         raise ValueError(f"Invalid release path: {name!r}")
     return parts
+
+
+def portable_path_component_key(component):
+    return unicodedata.normalize("NFC", component).casefold()
+
+
+def register_portable_path(prefixes, name):
+    parts = path_parts(name)
+    for length in range(1, len(parts) + 1):
+        prefix = "/".join(parts[:length])
+        key = "/".join(portable_path_component_key(part) for part in parts[:length])
+        previous = prefixes.get(key)
+        if previous is not None and previous != prefix:
+            raise ValueError(f"Release paths collide on case-insensitive or normalization-insensitive filesystems: {previous!r} and {prefix!r}")
+        prefixes[key] = prefix
 
 
 def entry_mode(info, name):
@@ -138,6 +160,7 @@ def verify(root, expected_id=None, expected_manifest=None):
     entry_count = 0
     file_count = 0
     total_file_bytes = 0
+    portable_prefixes = {}
     while pending:
         directory = pending.pop()
         with os.scandir(directory) as entries:
@@ -148,6 +171,7 @@ def verify(root, expected_id=None, expected_manifest=None):
                 path = Path(entry.path)
                 name = path.relative_to(root).as_posix()
                 path_parts(name)
+                register_portable_path(portable_prefixes, name)
                 # DirEntry.stat() does not report hard-link counts on Windows.
                 info = path.lstat()
                 if entry_mode(info, name) == "directory":
@@ -171,12 +195,18 @@ def verify(root, expected_id=None, expected_manifest=None):
         raise ValueError("Checksum manifest differs from the verified local package")
 
     expected_files, expected_directories = {}, set()
+    checksum_entry_count = 0
+    manifest_prefixes = {}
     for line in manifest.decode("utf-8").splitlines():
+        checksum_entry_count += 1
+        if checksum_entry_count > MAX_ARCHIVE_FILES:
+            raise ValueError(f"{CHECKSUMS} exceeds {MAX_ARCHIVE_FILES} file entries")
         match = CHECKSUM_LINE.fullmatch(line)
         if not match:
             raise ValueError(f"Invalid line in {CHECKSUMS}")
         digest, name = match.groups()
         parts = path_parts(name)
+        register_portable_path(manifest_prefixes, name)
         if name == CHECKSUMS or name in expected_files:
             raise ValueError(f"Unexpected repeated or self-referential checksum path: {name!r}")
         expected_files[name] = digest
@@ -208,6 +238,7 @@ def unpack(root, stream):
     # and directories; never apply archive permissions, links or metadata.
     root.mkdir()
     seen = set()
+    portable_prefixes = {}
     entry_count = 0
     file_count = 0
     total_file_bytes = 0
@@ -223,6 +254,8 @@ def unpack(root, stream):
                 if name == "." and member.isdir():
                     name = ""
                 target = root.joinpath(*path_parts(name)) if name else root
+                if name:
+                    register_portable_path(portable_prefixes, name)
                 if name in seen:
                     raise ValueError(f"Duplicate release archive entry: {name!r}")
                 seen.add(name)

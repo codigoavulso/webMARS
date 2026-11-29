@@ -297,6 +297,7 @@
   "No labels": "Etiket yok",
   "Condition Flags:": "Durum Bayrakları:",
   "Type input for syscall and press Enter": "Sistem çağrısı için girişi yazın ve Enter'a basın",
+  "Input queue is full. Wait for the program to consume queued input.": "Girdi kuyruğu dolu. Programın kuyruktaki girdileri okumasını bekleyin.",
   "Clear the Mars Messages area": "Mars Mesajları alanını temizleyin",
   "Clear the Run I/O area": "Çalıştırma G/Ç alanını temizleyin",
   " ({prompt})": "({prompt})",
@@ -2197,6 +2198,8 @@
     "$sp is outside the stack region.": "$sp yığın bölgesinin dışında.",
     "{address} changed from {before} to {after}": "{address}, {before}'den {after}'ye değiştirildi",
     "Read {address} below $sp ({sp}): this address is outside the currently reserved stack.": "Aşağıdaki {address}'i okuyun: $sp ({sp}): bu adres şu anda ayrılmış yığının dışında.",
-    "Possible pointer to {segment}{label}.": "{segment}{label} için olası işaretçi."
+    "Possible pointer to {segment}{label}.": "{segment}{label} için olası işaretçi.",
+    "[{fileName}] {reason}": "[{fileName} dosyası] {reason}",
+    "Maximum execution steps must be a non-negative integer.": "Maksimum yürütme adımı negatif olmayan bir tam sayı olmalıdır."
   });
 })();

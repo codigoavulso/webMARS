@@ -297,6 +297,7 @@
   "No labels": "कोई लेबल नहीं",
   "Condition Flags:": "स्थिति झंडे:",
   "Type input for syscall and press Enter": "Syscall के लिए इनपुट टाइप करें और Enter दबाएँ",
+  "Input queue is full. Wait for the program to consume queued input.": "इनपुट कतार भर गई है। प्रोग्राम के कतार में मौजूद इनपुट को पढ़ने तक प्रतीक्षा करें।",
   "Clear the Mars Messages area": "मंगल संदेश क्षेत्र साफ़ करें",
   "Clear the Run I/O area": "रन I/O क्षेत्र साफ़ करें",
   " ({prompt})": "({prompt})",
@@ -2197,6 +2198,8 @@
     "$sp is outside the stack region.": "$sp स्टैक क्षेत्र के बाहर है।",
     "{address} changed from {before} to {after}": "{address} को {before} से {after} में बदल दिया गया",
     "Read {address} below $sp ({sp}): this address is outside the currently reserved stack.": "{address} नीचे पढ़ें $sp ({sp}): यह पता वर्तमान में आरक्षित स्टैक के बाहर है।",
-    "Possible pointer to {segment}{label}.": "{segment}{label} का संभावित संकेतक।"
+    "Possible pointer to {segment}{label}.": "{segment}{label} का संभावित संकेतक।",
+    "[{fileName}] {reason}": "[फ़ाइल {fileName}] {reason}",
+    "Maximum execution steps must be a non-negative integer.": "अधिकतम निष्पादन चरण एक गैर-ऋणात्मक पूर्णांक होना चाहिए।"
   });
 })();

@@ -3,6 +3,7 @@
   const registry = root.WebMarsModules || (root.WebMarsModules = {});
   const CLOUD_PROJECT_DOCUMENT_KIND = "webmars-project";
   const CLOUD_PROJECT_DOCUMENT_VERSION = 1;
+  const MAX_CLOUD_PROJECT_FILE_COUNT = 4096;
 
   function createCloudProjects(workspace) {
     const {
@@ -45,7 +46,12 @@
       let files = Array.isArray(payload.files) ? payload.files : [];
       let activeFileId = String(payload.activeFileId || "");
       if (!files.length && payload.files && typeof payload.files === "object") {
-        const fileEntries = Object.entries(payload.files);
+        const fileEntries = [];
+        for (const path in payload.files) {
+          if (!Object.prototype.hasOwnProperty.call(payload.files, path)) continue;
+          if (fileEntries.length >= MAX_CLOUD_PROJECT_FILE_COUNT) break;
+          fileEntries.push([path, payload.files[path]]);
+        }
         files = fileEntries.map(([path, source], index) => ({
           id: `cloud-file-${index + 1}`,
           path,

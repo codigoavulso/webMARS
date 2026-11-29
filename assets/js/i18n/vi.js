@@ -297,6 +297,7 @@
   "No labels": "Không có nhãn",
   "Condition Flags:": "Cờ điều kiện:",
   "Type input for syscall and press Enter": "Nhập đầu vào cho syscall và nhấn Enter",
+  "Input queue is full. Wait for the program to consume queued input.": "Hàng đợi đầu vào đã đầy. Hãy chờ chương trình đọc dữ liệu trong hàng đợi.",
   "Clear the Mars Messages area": "Xóa khu vực Tin nhắn sao Hỏa",
   "Clear the Run I/O area": "Xóa vùng Run I/O",
   " ({prompt})": "({prompt})",
@@ -2197,6 +2198,8 @@
     "$sp is outside the stack region.": "$sp nằm ngoài vùng ngăn xếp.",
     "{address} changed from {before} to {after}": "{address} đã thay đổi từ {before} thành {after}",
     "Read {address} below $sp ({sp}): this address is outside the currently reserved stack.": "Đọc {address} bên dưới $sp ({sp}): địa chỉ này nằm ngoài ngăn xếp hiện được bảo lưu.",
-    "Possible pointer to {segment}{label}.": "Con trỏ có thể tới {segment}{label}."
+    "Possible pointer to {segment}{label}.": "Con trỏ có thể tới {segment}{label}.",
+    "[{fileName}] {reason}": "[tệp {fileName}] {reason}",
+    "Maximum execution steps must be a non-negative integer.": "Số bước thực thi tối đa phải là một số nguyên không âm."
   });
 })();

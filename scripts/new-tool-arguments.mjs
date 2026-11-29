@@ -1,5 +1,9 @@
+export const MAX_NEW_TOOL_ID_LENGTH = 64;
+
 export function isValidNewToolId(id) {
-  return typeof id === "string" && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(id);
+  return typeof id === "string"
+    && id.length <= MAX_NEW_TOOL_ID_LENGTH
+    && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(id);
 }
 
 export function toCamelToolId(id) {

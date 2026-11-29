@@ -9,13 +9,16 @@ import { isStartupCompressiblePath, isStartupSidecar, startupEncodingSuffixes } 
 
 const projectRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 export const MAX_BUILD_MANIFEST_BYTES = 64 * 1024;
+const isCliEntrypoint = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 const host = process.env.HOST || "127.0.0.1";
-const portArgumentIndex = process.argv.indexOf("--port");
+const portArgumentIndex = isCliEntrypoint ? process.argv.indexOf("--port") : -1;
 const rawPort = portArgumentIndex >= 0 ? process.argv[portArgumentIndex + 1] : process.env.PORT;
 const normalizedPort = String(rawPort || "8080").trim();
-const port = /^\d+$/.test(normalizedPort) ? Number(normalizedPort) : Number.NaN;
+const port = portArgumentIndex >= 0 && !rawPort
+  ? Number.NaN
+  : /^\d+$/.test(normalizedPort) ? Number(normalizedPort) : Number.NaN;
 
-if (!Number.isInteger(port) || port < 1 || port > 65535) {
+if (isCliEntrypoint && (!Number.isInteger(port) || port < 1 || port > 65535)) {
   console.error(`[serve] Invalid port: ${rawPort}`);
   process.exit(1);
 }
@@ -122,15 +125,20 @@ function acceptedEncodings(header = "") {
   return qualities;
 }
 
+function identityQuality(qualities) {
+  const identity = qualities.get("identity");
+  // Identity is acceptable by default unless explicitly excluded, including
+  // through a zero-quality wildcard without an identity override.
+  return identity ?? (qualities.get("*") === 0 ? 0 : 1);
+}
+
 async function startupRepresentation(file, header) {
   const qualities = acceptedEncodings(header);
   const wildcard = qualities.get("*");
   const candidates = Object.entries(startupEncodingSuffixes).map(([coding, suffix]) => ({
     coding, suffix, weight: qualities.get(coding) ?? wildcard ?? 0
   }));
-  const identity = qualities.get("identity");
-  // Identity is implicitly acceptable at quality 1 unless explicitly excluded.
-  candidates.push({ coding: "identity", weight: identity ?? (wildcard === 0 ? 0 : 1) });
+  candidates.push({ coding: "identity", weight: identityQuality(qualities) });
   candidates.sort((left, right) => right.weight - left.weight);
 
   for (const { coding, suffix, weight } of candidates) {
@@ -194,6 +202,9 @@ async function serveRequest(request, response, documentRoot) {
     if (!publicFile) { sendText(response, 403, "Forbidden"); return; }
     target = publicFile.target;
     const path = relative(root, target).replaceAll(sep, "/");
+    const acceptEncoding = request.headers["accept-encoding"];
+    const encodingQualities = acceptedEncodings(acceptEncoding);
+    response.setHeader("Vary", "Accept-Encoding");
     const build = new URL(request.url, "http://localhost").searchParams.get("b") || "";
     const versionedPath = path === "webmars-config.js" || /^(?:assets|examples|help|libs|tools)\//.test(path);
     const immutable = versionedPath && BUILD_ID_PATTERN.test(build);
@@ -206,12 +217,14 @@ async function serveRequest(request, response, documentRoot) {
 
     let representation = publicFile;
     if (isStartupCompressiblePath(path)) {
-      response.setHeader("Vary", "Accept-Encoding");
-      representation = await startupRepresentation(publicFile, request.headers["accept-encoding"]);
+      representation = await startupRepresentation(publicFile, acceptEncoding);
       if (!representation) {
         sendText(response, 406, "No acceptable content encoding");
         return;
       }
+    } else if (identityQuality(encodingQualities) === 0) {
+      sendText(response, 406, "No acceptable content encoding");
+      return;
     }
     openedHandle = await openResolvedPublicFile(representation);
     if (response.destroyed) return;
@@ -241,19 +254,19 @@ export function createStaticServer(root = projectRoot) {
   return createServer((request, response) => serveRequest(request, response, documentRoot));
 }
 
-const rootArgumentIndex = process.argv.indexOf("--root");
+const rootArgumentIndex = isCliEntrypoint ? process.argv.indexOf("--root") : -1;
 const rawRoot = rootArgumentIndex < 0 ? projectRoot : process.argv[rootArgumentIndex + 1];
-if (!rawRoot || rawRoot.startsWith("--")) {
+if (isCliEntrypoint && (!rawRoot || rawRoot.startsWith("--"))) {
   console.error("[serve] --root requires a deployment directory.");
   process.exit(1);
 }
-export const server = createStaticServer(rawRoot);
+export const server = createStaticServer(rawRoot && !rawRoot.startsWith("--") ? rawRoot : projectRoot);
 server.on("error", (error) => {
   console.error(`[serve] ${error.message}`);
   process.exitCode = 1;
 });
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isCliEntrypoint) {
   server.listen(port, host, () => {
     console.log(`[serve] webMARS: http://${host}:${port}`);
   });

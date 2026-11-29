@@ -97,6 +97,35 @@
   };
   const BITMAP_MMIO_TARGET_TERMINAL = 2;
 
+  function createCursorQueue() {
+    let values = [];
+    let head = 0;
+    return {
+      get length() { return values.length - head; },
+      push(value) {
+        values.push(value);
+      },
+      shift() {
+        if (head >= values.length) return undefined;
+        const value = values[head];
+        values[head] = undefined;
+        head += 1;
+        if (head === values.length) {
+          values = [];
+          head = 0;
+        } else if (head >= 1024 && head * 2 >= values.length) {
+          values = values.slice(head);
+          head = 0;
+        }
+        return value;
+      },
+      clear() {
+        values = [];
+        head = 0;
+      }
+    };
+  }
+
   const BASE_OPTIONS = [
     { value: 0x10008000, label: "0x10008000 (global data)" },
     { value: 0x10010000, label: "0x10010000 (static data)" },
@@ -221,7 +250,7 @@
       let sourceImageData = null;
       let sourceData = null;
       let framePending = false;
-      let keyQueue = [];
+      let keyQueue = createCursorQueue();
       let detachMemoryObserver = () => {};
       let lastBitmapMmioKey = null;
       let bitmapMmioActive = false;
@@ -555,7 +584,7 @@
         bitmapMmioActive = false;
         manualConfigBeforeMmio = null;
         applyConfigToControls();
-        keyQueue = [];
+        keyQueue.clear();
         const { RECEIVER_CONTROL } = addresses();
         detachMmioObserver();
         writeByteSafe(RECEIVER_CONTROL, readyBitCleared(RECEIVER_CONTROL));
