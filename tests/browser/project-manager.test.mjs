@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { chromium } from "playwright";
+import { chromium, expect } from "playwright/test";
 import { createStaticServer } from "../../scripts/serve.mjs";
 
 const projectRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -95,15 +95,14 @@ async function openSharedProjectInTwoTabs(t, root, { showManager = true } = {}) 
 }
 
 async function waitForMirroredRoots(page, roots) {
-  await page.waitForFunction(async expected => {
+  await expect.poll(() => page.evaluate(async () => {
     const db = await WebMarsProjectRepository.ready;
     const request = db.transaction("projects", "readonly").objectStore("projects").getAll();
-    const actual = await new Promise((resolve, reject) => {
+    return new Promise((resolve, reject) => {
       request.onsuccess = () => resolve(request.result.map(entry => entry.project.rootPath).sort());
       request.onerror = () => reject(request.error);
     });
-    return JSON.stringify(actual) === JSON.stringify(expected);
-  }, roots);
+  }), { timeout: 8_000 }).toEqual(roots);
 }
 
 async function openCloudConflict(t, root, holdUpload = async () => {}) {
