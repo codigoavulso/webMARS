@@ -1,29 +1,6 @@
-injectRuntimeStyles();
-
-const startupUiUsable = new Promise((resolve) => {
-  if (window.__webMarsUiUsable === true) resolve();
-  else window.addEventListener("webmars:ui-usable", resolve, { once: true });
-});
-const startupResourceFiles = startupUiUsable.then(async () => {
-  if (document.querySelector('meta[name="webmars-startup-packages"]')?.content !== "1") return null;
-  try {
-    const path = "./assets/startup-resources.json";
-    const response = await fetch(window.WebMarsAppVersion?.withVersion?.(path) || path);
-    if (!response.ok) return null;
-    const payload = await response.json();
-    const files = payload?.files;
-    return files && typeof files === "object" && !Array.isArray(files) ? files : null;
-  } catch {
-    // Source deployments and missing optional packages use the individual files.
-    return null;
-  }
-});
-
-async function loadStartupTextResource(path) {
-  const files = await startupResourceFiles;
-  const text = files?.[path.replace(/^\.\//, "")];
-  return typeof text === "string" ? text : loadTextResource(path);
-}
+const { uiUsable: startupUiUsable, resources: startupResources } = window.WebMarsModules.startup;
+const startupResourceFiles = startupResources.files;
+const loadStartupTextResource = path => startupResources.readText(path, loadTextResource);
 
 const preferences = loadPreferences();
 const runtimeSettings = { ...DEFAULT_SETTINGS };
@@ -226,68 +203,113 @@ function createTransientDialogSystem(windowOptions = {}) {
   return dialogSystem;
 }
 
-async function runDialogPrompt(options = {}, windowOptions = {}) {
+async function runTransientDialog(method, options, windowOptions, signal) {
+  if (signal?.aborted) return undefined;
   const dialogSystem = createTransientDialogSystem(windowOptions);
+  const cancel = () => dialogSystem.close();
+  signal?.addEventListener("abort", cancel, { once: true });
   try {
-    return await dialogSystem.prompt(options);
+    return await dialogSystem[method](options);
   } finally {
+    signal?.removeEventListener("abort", cancel);
     transientDialogSystems.delete(dialogSystem);
     dialogSystem.destroy?.();
   }
 }
 
-async function runDialogConfirm(options = {}, windowOptions = {}) {
-  const dialogSystem = createTransientDialogSystem(windowOptions);
-  try {
-    return await dialogSystem.confirm(options);
-  } finally {
-    transientDialogSystems.delete(dialogSystem);
-    dialogSystem.destroy?.();
-  }
+function runDialogPrompt(options = {}, windowOptions = {}, signal) {
+  return runTransientDialog("prompt", options, windowOptions, signal);
 }
 
-async function runDialogForm(options = {}, windowOptions = {}) {
-  const dialogSystem = createTransientDialogSystem(windowOptions);
-  try {
-    return await dialogSystem.form(options);
-  } finally {
-    transientDialogSystems.delete(dialogSystem);
-    dialogSystem.destroy?.();
-  }
+function runDialogConfirm(options = {}, windowOptions = {}, signal) {
+  return runTransientDialog("confirm", options, windowOptions, signal);
 }
-const SESSION_STORAGE_KEY = "mars45-web-session-v3";
-const LEGACY_SESSION_STORAGE_KEY = "mars45-web-session-v1";
-const SESSION_SERVER_DRAFT_KEY = "mars45-web-session-server-draft-v1";
-const BUILD_UPDATE_SESSION_KEY = "webmars-build-update-workspace-v1";
-const SESSION_SCHEMA_VERSION = 3;
-const SESSION_PERSIST_DEBOUNCE_MS = 180;
-const SESSION_PERSIST_INTERVAL_MS = 2 * 60 * 1000;
-const SESSION_STORAGE_TARGET_MAX_CHARS = 3600000;
+
+function runDialogForm(options = {}, windowOptions = {}) {
+  return runTransientDialog("form", options, windowOptions);
+}
+const { PROJECT_SCHEMA_VERSION, PROJECT_LIBRARY_SCHEMA_VERSION, PROJECT_STATE_SLOT_COUNT } = moduleRegistry.projectWorkspace;
+const projectWorkspace = moduleRegistry.projectWorkspace.createProjectWorkspace({
+  normalizeFilename, initialSource: INITIAL_SOURCE, getCrypto: () => window.crypto
+});
+const {
+  normalizeRestoredFile, buildStartupEditorFiles, resolveStartupActiveFileId,
+  normalizeWindowSessionData, normalizeProjectName, normalizeProjectRootKey,
+  normalizeProjectRootPath, normalizeProjectPath, splitProjectPathSegments,
+  projectPathBasename, projectPathDirname, normalizeProjectFolderPath,
+  normalizeProjectFolderPaths, normalizeProjectFiles, normalizeProjectStateSnapshot,
+  normalizeProjectStateSlots, normalizeProjectData, normalizeProjectLibraryData,
+  createDefaultProjectData, mapProjectFilesToEditorFiles, buildProjectStoreState,
+  isPathInsideFolder
+} = projectWorkspace;
+const projectFiles = moduleRegistry.projectFiles.createProjectFiles({ workspace: projectWorkspace, getPathExtension });
+const { PROJECT_STORAGE_KEY, PROJECT_LIBRARY_STORAGE_KEY } = moduleRegistry.projectStorage;
+const PROJECT_TRASH_STORAGE_KEY = "webmars-project-trash-v1";
+let projectCatalogueWritable = true;
+const {
+  loadProjectData, loadProjectLibraryData, saveProjectData, saveProjectLibraryData,
+  saveProjectAndLibraryData, restoreProjectStorageValue
+} = moduleRegistry.projectStorage.createProjectStorage({
+  workspace: projectWorkspace,
+  getStorage: () => window.localStorage,
+  getRepository: () => window.WebMarsProjectRepository,
+  trackLibrary: true,
+  allowProjectWrites: () => projectCatalogueWritable,
+  getOpenProject: () => projectIsOpen() ? projectState : null,
+  validateMergedLibrary: library => ensureProjectLibraryQuota(library).ok,
+  onLibraryConflict: () => postMarsMessage("[warn] This project changed in another tab. Download your edits before reloading."),
+  onMirrorError: (error) => console.warn("Project recovery mirror failed.", error)
+});
+const cloudProjects = moduleRegistry.cloudProjects.createCloudProjects(projectWorkspace);
+const {
+  parseTimestampValue,
+  deserializeProjectFromCloudDocument, chooseLatestRemoteProjectByName,
+  clearCloudProjectSyncDocuments, setCloudProjectSyncDocument,
+  getCloudProjectSyncDocument,
+  buildProjectCloudSyncSummary
+} = cloudProjects;
+
+const { createWorkspaceSession, installWorkspacePersistenceEvents, localStorageKeys: workspaceSessionKeys } =
+  moduleRegistry.workspaceSession;
+const workspaceSession = createWorkspaceSession({
+  getLocalStorage: () => window.localStorage,
+  getUpdateStorage: () => window.sessionStorage,
+  normalizeFile: normalizeRestoredFile,
+  normalizeWindowState: normalizeWindowSessionData,
+  readWorkspace() {
+    const files = editor.getFiles();
+    if (!Array.isArray(files) || !files.length) return null;
+    const currentProject = projectIsOpen() ? findProjectInLibrary(projectState.rootPath) : null;
+    return {
+      files,
+      activeFileId: (editor.getActiveFile() || files[0]).id,
+      projectRootPath: projectIsOpen() ? projectState.rootPath : "",
+      project: currentProject
+    };
+  },
+  readWindowState: () => typeof windowManager.exportSessionWindowState === "function"
+    ? windowManager.exportSessionWindowState() : null,
+  saveMirror: payload => window.WebMarsProjectRepository?.saveSession?.(payload),
+  shouldSuppress: () => suppressPersistenceForResetReload || !projectCatalogueWritable,
+  setTimer: (callback, delay) => window.setTimeout(callback, delay),
+  clearTimer: timer => window.clearTimeout(timer)
+});
+const { loadWorkspaceSession, persistWorkspaceSession, scheduleWorkspacePersist, clearBuildUpdateSession } = workspaceSession;
+
 const ABOUT_VISITED_KEY = "mars45-web-about-visited-v1";
 const ONLINE_SOURCE_STORAGE_KEY = "mars45-web-online-source-folder-v1";
 const ONLINE_SOURCE_MAX_BYTES = Math.max(1024, Math.floor(Number(DEFAULT_SETTINGS?.maxUserStorageBytes) || (1024 * 1024)));
-const PROJECT_STORAGE_KEY = "mars45-web-project-v1";
-const PROJECT_LIBRARY_STORAGE_KEY = "mars45-web-project-library-v1";
-const CLOUD_PROJECT_DOCUMENT_KIND = "webmars-project";
-const CLOUD_PROJECT_DOCUMENT_VERSION = 1;
-const CLOUD_LOCAL_DEV_API_BASE = "http://localhost:5000/api";
 const RESETTABLE_LOCAL_STORAGE_KEYS = Object.freeze([
-  SESSION_STORAGE_KEY,
-  LEGACY_SESSION_STORAGE_KEY,
-  SESSION_SERVER_DRAFT_KEY,
+  ...workspaceSessionKeys,
   ABOUT_VISITED_KEY,
   ONLINE_SOURCE_STORAGE_KEY,
   PROJECT_STORAGE_KEY,
-  PROJECT_LIBRARY_STORAGE_KEY,
   "mars45-web-preferences",
   "webmars-language-v1",
   "mars45-window-layout-history-v1",
   "mars45-window-layout-saved-v1",
   "webmars-vfs-v1"
 ]);
-const PROJECT_SCHEMA_VERSION = 1;
-const PROJECT_LIBRARY_SCHEMA_VERSION = 1;
-const PROJECT_STATE_SLOT_COUNT = 5;
 const C_SOURCE_FILE_EXTENSIONS = normalizeExtensionAliasList(fileKindsModule.cSourceExtensions, [".c", ".c0"]);
 const C_HEADER_FILE_EXTENSIONS = normalizeExtensionAliasList(fileKindsModule.cHeaderExtensions, [".h", ".h0"]);
 const ASM_SOURCE_FILE_EXTENSIONS = normalizeExtensionAliasList(fileKindsModule.asmSourceExtensions, [".s", ".asm", ".mips"]);
@@ -298,107 +320,33 @@ const SUPPORTED_PROJECT_FILE_EXTENSIONS = new Set([
   ...C_HEADER_FILE_EXTENSIONS,
   ...OPENABLE_TEXT_FILE_EXTENSIONS
 ]);
-const DEFAULT_PROJECT_C_TEMPLATE = [
-  "int main(void) {",
-  "  int n = 5;",
-  "  int acc = 1;",
-  "  while (n > 1) {",
-  "    acc = acc * n;",
-  "    n = n - 1;",
-  "  }",
-  "  print_int(acc);",
-  "  print_char(10);",
-  "  return 0;",
-  "}",
-  ""
-].join("\n");
 const textEncoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
-let cloudApiBase = resolveCloudApiBase();
+const { describeCloudError, normalizeCloudApiBase, createCloudClient } = moduleRegistry.cloudClient;
+const cloudClient = createCloudClient({
+  getConfiguration: () => ({
+    instance: publicLibraryModule.config,
+    legacyBase: typeof window.WebMarsCloudConfig === "object" ? window.WebMarsCloudConfig?.baseUrl : "",
+    hostname: window.location?.hostname,
+    defaultBase: DEFAULT_SETTINGS?.cloudApiBase
+  }),
+  getApiBase: () => cloudApiBase,
+  getContext: () => window.WebMarsUsage?.getContext?.(),
+  fetchResponse: (...args) => fetch(...args),
+  parseTimestampValue,
+  onSessionResult: applyCloudSessionResult
+});
+const {
+  resolveDefaultCloudApiBase, resolveCloudApiBase, cloudRequestJson,
+  refreshCloudSession, invalidateSessionCheck, listCloudProjects, loadCloudProject
+} = cloudClient;
+let cloudApiBase = resolveCloudApiBase(preferences);
 let cloudAuthState = "unknown";
 let cloudUser = null;
+let cloudSessionEpoch = 0;
+let projectManagerCloudScope = {};
 let cloudLastError = "";
 let cloudSyncInFlight = false;
 let cloudLastSyncAt = 0;
-let cloudSessionRefreshPromise = null;
-let cloudProjectSyncRefreshPromise = null;
-let cloudProjectSyncRefreshOwner = null;
-const cloudProjectSyncDocuments = new Map();
-// ETag per project root, so a save can tell the service which version it read.
-const cloudProjectVersionTokens = new Map();
-// Server clock minus browser clock, refreshed whenever the project list loads.
-let cloudServerClockSkewMs = 0;
-
-function resolveDefaultCloudApiBase() {
-  const instanceDefault = normalizeCloudApiBase(publicLibraryModule?.config?.backMarsApiBase || "");
-  if (instanceDefault) return instanceDefault;
-  const configuredDefault = normalizeCloudApiBase(DEFAULT_SETTINGS?.cloudApiBase || "");
-  if (typeof window === "undefined" || !window.location) return configuredDefault || CLOUD_LOCAL_DEV_API_BASE;
-  const host = String(window.location.hostname || "").trim().toLowerCase();
-  if (host === "localhost" || host === "127.0.0.1" || host === "::1") {
-    return CLOUD_LOCAL_DEV_API_BASE;
-  }
-  return configuredDefault || CLOUD_LOCAL_DEV_API_BASE;
-}
-
-function normalizeCloudApiBase(value) {
-  return String(value || "").trim().replace(/\/+$/g, "");
-}
-
-function resolveCloudApiBase(preferenceState = preferences) {
-  const scope = typeof window !== "undefined" ? window : globalThis;
-  const config = (scope && typeof scope.WebMarsCloudConfig === "object" && scope.WebMarsCloudConfig) || {};
-  const preferred = normalizeCloudApiBase(preferenceState?.cloudApiBase || "");
-  const configured = normalizeCloudApiBase(publicLibraryModule?.config?.backMarsApiBase || config.baseUrl || "");
-  const allowsOverride = publicLibraryModule?.config?.allowBackMarsOverride === true;
-  const selected = allowsOverride
-    ? (preferred || configured || resolveDefaultCloudApiBase())
-    : (configured || resolveDefaultCloudApiBase());
-  return normalizeCloudApiBase(selected);
-}
-
-function parseTimestampValue(value, fallback = 0) {
-  const numeric = Number(value);
-  if (Number.isFinite(numeric) && numeric > 0) return Math.floor(numeric);
-  const parsed = Date.parse(String(value || ""));
-  return Number.isFinite(parsed) ? Math.floor(parsed) : fallback;
-}
-
-function formatTimestampForDisplay(value) {
-  const timestamp = parseTimestampValue(value, 0);
-  if (!timestamp) return "unknown";
-  try {
-    return new Date(timestamp).toLocaleString();
-  } catch {
-    return String(value || "unknown");
-  }
-}
-
-function describeCloudError(error, fallback = "Cloud request failed.") {
-  if (error && typeof error === "object" && typeof error.message === "string" && error.message.trim()) {
-    return error.message.trim();
-  }
-  return fallback;
-}
-
-function formatCloudAttemptProgress(template, url, startedAt) {
-  const elapsedSeconds = Math.max(0, Math.floor((Date.now() - Number(startedAt || Date.now())) / 1000));
-  return translateText(template, {
-    url: String(url || cloudApiBase || ""),
-    seconds: elapsedSeconds
-  });
-}
-
-function startCloudAttemptStatus(dialog, template, url) {
-  const startedAt = Date.now();
-  const update = () => {
-    dialog.setMessage(formatCloudAttemptProgress(template, url, startedAt), "info");
-  };
-  update();
-  const timer = window.setInterval(update, 1000);
-  return () => {
-    window.clearInterval(timer);
-  };
-}
 
 function buildCloudStoreState() {
   return {
@@ -438,98 +386,6 @@ function showWelcomeOnFirstVisit() {
   }
 }
 
-function normalizeRestoredFile(file, index) {
-  if (!file || typeof file !== "object") return null;
-  const source = String(file.source ?? "");
-  const savedSource = typeof file.savedSource === "string" ? String(file.savedSource) : source;
-  return {
-    id: String(file.id || `file-restored-${index}`),
-    name: normalizeFilename(file.name || `restored_${index + 1}.s`),
-    source,
-    savedSource,
-    projectOwned: file.projectOwned !== false,
-    readOnly: file.readOnly === true,
-    sourceKind: String(file.sourceKind || (file.projectOwned === false ? "external" : "project")),
-    sourceProjectRootPath: String(file.sourceProjectRootPath || ""),
-    sourceProjectPath: String(file.sourceProjectPath || file.name || ""),
-    originKey: String(file.originKey || ""),
-    undoStack: [source],
-    redoStack: []
-  };
-}
-
-function collectSessionExternalEditorFiles(files = [], existingFiles = []) {
-  const existingIds = new Set(
-    (Array.isArray(existingFiles) ? existingFiles : [])
-      .map((file) => String(file?.id || "").trim())
-      .filter(Boolean)
-  );
-  return (Array.isArray(files) ? files : [])
-    .filter((file) => file && typeof file === "object" && file.projectOwned === false)
-    .filter((file) => {
-      const id = String(file.id || "").trim();
-      return !id || !existingIds.has(id);
-    })
-    .map((file, index) => normalizeRestoredFile(file, index))
-    .filter(Boolean);
-}
-
-function buildStartupEditorFiles(project, restoredSession = null, fallbackFiles = [], { buildUpdate = false } = {}) {
-  const restoredFiles = Array.isArray(restoredSession?.files) ? restoredSession.files : [];
-  if (project?.isOpen === true) {
-    const projectUpdatedAt = Number(project.updatedAt) || 0;
-    const sessionUpdatedAt = Number(restoredSession?.updatedAt) || 0;
-    const sessionRoot = String(restoredSession?.projectRootPath || "").trim();
-    const matchingProject = !sessionRoot || normalizeProjectRootKey(sessionRoot) === normalizeProjectRootKey(project.rootPath);
-    const projectSessionFiles = matchingProject ? restoredFiles.filter((file) => file?.projectOwned !== false) : [];
-    const projectFiles = mapProjectFilesToEditorFiles(project.files, projectSessionFiles, {
-      preferFallbackSource: matchingProject && (buildUpdate || sessionUpdatedAt >= projectUpdatedAt)
-    });
-    return [
-      ...projectFiles,
-      ...collectSessionExternalEditorFiles(restoredFiles, projectFiles)
-    ];
-  }
-  return Array.isArray(restoredFiles) && restoredFiles.length ? restoredFiles : fallbackFiles;
-}
-
-function resolveStartupActiveFileId(project, restoredSession, files = []) {
-  const restoredActiveId = String(restoredSession?.activeFileId || "").trim();
-  if (restoredActiveId && files.some((file) => String(file?.id || "") === restoredActiveId)) {
-    return restoredActiveId;
-  }
-  if (project?.isOpen === true) {
-    const projectActiveId = String(project?.activeFileId || "").trim();
-    if (projectActiveId && files.some((file) => String(file?.id || "") === projectActiveId)) {
-      return projectActiveId;
-    }
-  }
-  return String(files[0]?.id || "");
-}
-
-function normalizeWindowSessionData(windowState) {
-  if (!windowState || typeof windowState !== "object") return null;
-  const windows = Array.isArray(windowState.windows)
-    ? windowState.windows.filter((entry) => entry && typeof entry === "object")
-    : [];
-  if (!windows.length) return null;
-  return {
-    version: Number.isFinite(windowState.version) ? (windowState.version | 0) : 1,
-    layoutMode: String(windowState.layoutMode || ""),
-    windows
-  };
-}
-
-function normalizeProjectName(name) {
-  const raw = String(name || "").trim();
-  if (!raw) return "project";
-  return raw.replace(/[\\/:*?"<>|]+/g, "_");
-}
-
-function normalizeProjectRootKey(rootPath) {
-  return String(rootPath || "").trim().toLowerCase();
-}
-
 function normalizeExtensionAliasList(values, fallback) {
   const source = Array.isArray(values) && values.length ? values : fallback;
   return Array.from(new Set(
@@ -559,334 +415,6 @@ function isSupportedProjectFilePath(pathValue) {
   return SUPPORTED_PROJECT_FILE_EXTENSIONS.has(extension);
 }
 
-function normalizeProjectRootPath(rootPath, fallbackName = "project") {
-  const safeFallback = `${normalizeProjectName(fallbackName)}.p`;
-  const raw = String(rootPath || "").trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/^\/+/, "");
-  if (!raw) return safeFallback;
-  return /\.p$/i.test(raw) ? raw : `${raw}.p`;
-}
-
-function normalizeProjectPath(pathValue, fallbackName = "untitled.s") {
-  const raw = String(pathValue || "")
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/^\.\/+/, "")
-    .replace(/^\/+/, "");
-  const candidate = raw || fallbackName;
-  return normalizeFilename(candidate);
-}
-
-function splitProjectPathSegments(pathValue = "") {
-  return String(pathValue || "")
-    .trim()
-    .replace(/\\/g, "/")
-    .split("/")
-    .map((segment) => String(segment || "").trim())
-    .filter(Boolean);
-}
-
-function joinProjectPathSegments(segments = []) {
-  return segments
-    .map((segment) => String(segment || "").trim())
-    .filter(Boolean)
-    .join("/");
-}
-
-function projectPathBasename(pathValue = "") {
-  const segments = splitProjectPathSegments(pathValue);
-  return segments.length ? segments[segments.length - 1] : "";
-}
-
-function projectPathDirname(pathValue = "") {
-  const segments = splitProjectPathSegments(pathValue);
-  if (segments.length <= 1) return "";
-  return joinProjectPathSegments(segments.slice(0, -1));
-}
-
-function normalizeProjectFolderSegment(value, fallbackValue = "folder") {
-  const raw = String(value || "").trim();
-  const fallback = String(fallbackValue || "folder").trim() || "folder";
-  const candidate = raw || fallback;
-  const sanitized = candidate
-    .replace(/[\u0000-\u001f]+/g, "")
-    .replace(/[\\/:*?"<>|]+/g, "_")
-    .replace(/\s+/g, " ")
-    .trim();
-  return sanitized || fallback;
-}
-
-function normalizeProjectFolderPath(pathValue, fallbackName = "folder") {
-  const rawSegments = splitProjectPathSegments(pathValue);
-  const fallback = normalizeProjectFolderSegment(fallbackName, "folder");
-  const segments = (rawSegments.length ? rawSegments : [fallback])
-    .map((segment) => normalizeProjectFolderSegment(segment, fallback))
-    .map((segment) => String(segment || "").trim())
-    .filter(Boolean);
-  return joinProjectPathSegments(segments);
-}
-
-function normalizeProjectFolderPaths(paths, files = []) {
-  const normalized = new Set();
-  (Array.isArray(paths) ? paths : []).forEach((entry, index) => {
-    const folderPath = normalizeProjectFolderPath(entry, `folder_${index + 1}`);
-    const parts = splitProjectPathSegments(folderPath);
-    if (!parts.length) return;
-    for (let cursor = 1; cursor <= parts.length; cursor += 1) {
-      normalized.add(joinProjectPathSegments(parts.slice(0, cursor)));
-    }
-  });
-  normalizeProjectFiles(files).forEach((file) => {
-    const filePath = normalizeProjectPath(file?.path, "untitled.s");
-    const parts = splitProjectPathSegments(filePath);
-    if (parts.length <= 1) return;
-    for (let cursor = 1; cursor < parts.length; cursor += 1) {
-      normalized.add(joinProjectPathSegments(parts.slice(0, cursor)));
-    }
-  });
-  return [...normalized].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
-}
-
-function normalizeProjectFileEntry(file, index = 0) {
-  if (!file || typeof file !== "object") return null;
-  const source = String(file.source ?? "");
-  const savedSource = typeof file.savedSource === "string" ? String(file.savedSource) : source;
-  const path = normalizeProjectPath(file.path || file.name, `src/file_${index + 1}.s`);
-  const updatedAtRaw = Number(file.updatedAt);
-  const updatedAt = Number.isFinite(updatedAtRaw) && updatedAtRaw > 0
-    ? Math.floor(updatedAtRaw)
-    : Date.now();
-  return {
-    id: String(file.id || `project-file-${index + 1}`),
-    path,
-    source,
-    savedSource,
-    updatedAt
-  };
-}
-
-function normalizeProjectFiles(files) {
-  const entries = Array.isArray(files) ? files : [];
-  const usedPaths = new Set();
-  const normalized = [];
-  entries.forEach((entry, index) => {
-    const next = normalizeProjectFileEntry(entry, index);
-    if (!next) return;
-    let candidate = next.path;
-    let suffix = 1;
-    while (usedPaths.has(candidate)) {
-      const dot = next.path.lastIndexOf(".");
-      const stem = dot > 0 ? next.path.slice(0, dot) : next.path;
-      const ext = dot > 0 ? next.path.slice(dot) : "";
-      candidate = `${stem}_${suffix}${ext}`;
-      suffix += 1;
-    }
-    usedPaths.add(candidate);
-    normalized.push({
-      ...next,
-      path: candidate
-    });
-  });
-  return normalized;
-}
-
-function normalizeProjectStateSnapshot(snapshot) {
-  if (!snapshot || typeof snapshot !== "object") return null;
-  const files = normalizeProjectFiles(snapshot.files);
-  if (!files.length) return null;
-  const activeFileId = String(snapshot.activeFileId || files[0].id);
-  return {
-    files,
-    activeFileId,
-    preferences: snapshot.preferences && typeof snapshot.preferences === "object"
-      ? { ...snapshot.preferences }
-      : null,
-    windowState: normalizeWindowSessionData(snapshot.windowState),
-    layoutState: normalizeWindowSessionData(snapshot.layoutState),
-    mode: String(snapshot.mode || "")
-  };
-}
-
-function normalizeProjectStateSlots(slots) {
-  const out = Array.from({ length: PROJECT_STATE_SLOT_COUNT }, () => null);
-  if (!Array.isArray(slots)) return out;
-  for (let index = 0; index < PROJECT_STATE_SLOT_COUNT; index += 1) {
-    const slot = slots[index];
-    if (!slot || typeof slot !== "object") continue;
-    const snapshot = normalizeProjectStateSnapshot(slot.snapshot);
-    if (!snapshot) continue;
-    out[index] = {
-      label: String(slot.label || "").trim(),
-      savedAt: Number(slot.savedAt) || Date.now(),
-      snapshot
-    };
-  }
-  return out;
-}
-
-function normalizeProjectData(project) {
-  if (!project || typeof project !== "object") return null;
-  const name = normalizeProjectName(project.name || "project");
-  const files = normalizeProjectFiles(project.files);
-  const folderPaths = normalizeProjectFolderPaths(project.folderPaths, files);
-  const activeFileId = String(project.activeFileId || files[0]?.id || "");
-  const existingId = String(project.id || "").trim();
-  let id = existingId;
-  if (!id) {
-    try {
-      id = typeof window.crypto?.randomUUID === "function"
-        ? window.crypto.randomUUID()
-        : `project-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
-    } catch {
-      id = `project-${Date.now().toString(36)}`;
-    }
-  }
-  return {
-    version: Number.isFinite(project.version) ? (project.version | 0) : PROJECT_SCHEMA_VERSION,
-    id,
-    isOpen: project.isOpen !== false,
-    name,
-    description: String(project.description || ""),
-    rootPath: normalizeProjectRootPath(project.rootPath, name),
-    folderPaths,
-    files,
-    activeFileId,
-    settings: project.settings && typeof project.settings === "object"
-      ? { ...project.settings }
-      : {},
-    layout: normalizeWindowSessionData(project.layout),
-    states: normalizeProjectStateSlots(project.states),
-    createdAt: Number(project.createdAt) || Date.now(),
-    updatedAt: Number(project.updatedAt) || Date.now()
-  };
-}
-
-function normalizeProjectLibraryData(library) {
-  const payload = library && typeof library === "object" ? library : {};
-  const sourceProjects = Array.isArray(payload.projects) ? payload.projects : [];
-  const projects = [];
-  const seenRoots = new Set();
-  sourceProjects.forEach((entry) => {
-    const normalized = normalizeProjectData(entry);
-    if (!normalized) return;
-    const rootKey = normalizeProjectRootKey(normalized.rootPath);
-    if (!rootKey || seenRoots.has(rootKey)) return;
-    seenRoots.add(rootKey);
-    projects.push(normalized);
-  });
-  projects.sort((a, b) => String(a.rootPath || "").localeCompare(String(b.rootPath || ""), undefined, { sensitivity: "base" }));
-  if (!projects.length) {
-    return {
-      version: PROJECT_LIBRARY_SCHEMA_VERSION,
-      activeRootPath: "",
-      projects: []
-    };
-  }
-  const rawActiveRootPath = normalizeProjectRootPath(payload.activeRootPath || projects[0].rootPath, projects[0].name);
-  const activeRootKey = normalizeProjectRootKey(rawActiveRootPath);
-  const activeProject = projects.find((entry) => normalizeProjectRootKey(entry.rootPath) === activeRootKey) || projects[0];
-  return {
-    version: Number.isFinite(payload.version) ? (payload.version | 0) : PROJECT_LIBRARY_SCHEMA_VERSION,
-    activeRootPath: activeProject.rootPath,
-    projects
-  };
-}
-
-function saveProjectLibraryData(library, options = {}) {
-  try {
-    window.localStorage.setItem(PROJECT_LIBRARY_STORAGE_KEY, JSON.stringify(library));
-    // localStorage is authoritative until the runtime can await IDB commits.
-    // Never mirror a partial multi-key write that may still be rolled back.
-    if (options.mirror !== false) {
-      const mirror = window.WebMarsProjectRepository?.mirrorLibrary?.(library);
-      if (mirror && typeof mirror.catch === "function") mirror.catch((error) => console.warn("Project recovery mirror failed.", error));
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function loadProjectLibraryData() {
-  try {
-    const raw = window.localStorage.getItem(PROJECT_LIBRARY_STORAGE_KEY);
-    if (!raw) return null;
-    return normalizeProjectLibraryData(JSON.parse(raw));
-  } catch {
-    return null;
-  }
-}
-
-function saveProjectData(project, options = {}) {
-  try {
-    window.localStorage.setItem(PROJECT_STORAGE_KEY, JSON.stringify(project));
-    if (options.mirror !== false) {
-      const mirror = window.WebMarsProjectRepository?.saveProject?.(project);
-      if (mirror && typeof mirror.catch === "function") mirror.catch((error) => console.warn("Project recovery mirror failed.", error));
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function readProjectStorageSnapshot() {
-  try {
-    return {
-      project: window.localStorage.getItem(PROJECT_STORAGE_KEY),
-      library: window.localStorage.getItem(PROJECT_LIBRARY_STORAGE_KEY)
-    };
-  } catch {
-    return null;
-  }
-}
-
-function restoreProjectStorageValue(key, value) {
-  try {
-    if (value == null) window.localStorage.removeItem(key);
-    else window.localStorage.setItem(key, value);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function saveProjectAndLibraryData(project, library) {
-  const previous = readProjectStorageSnapshot();
-  if (!previous) return false;
-  if (!saveProjectLibraryData(library, { mirror: false })) return false;
-
-  let savedProject = false;
-  if (project && typeof project === "object") {
-    savedProject = saveProjectData(project, { mirror: false });
-  } else {
-    try {
-      window.localStorage.removeItem(PROJECT_STORAGE_KEY);
-      savedProject = true;
-    } catch {
-      savedProject = false;
-    }
-  }
-  if (savedProject) {
-    const mirror = window.WebMarsProjectRepository?.mirrorLibrary?.(library);
-    if (mirror && typeof mirror.catch === "function") mirror.catch((error) => console.warn("Project recovery mirror failed.", error));
-    return true;
-  }
-
-  restoreProjectStorageValue(PROJECT_LIBRARY_STORAGE_KEY, previous.library);
-  restoreProjectStorageValue(PROJECT_STORAGE_KEY, previous.project);
-  return false;
-}
-
-function loadProjectData() {
-  try {
-    const raw = window.localStorage.getItem(PROJECT_STORAGE_KEY);
-    if (!raw) return null;
-    return normalizeProjectData(JSON.parse(raw));
-  } catch {
-    return null;
-  }
-}
-
 function clearRecoverableLocalStorageData() {
   let removed = 0;
   try {
@@ -906,10 +434,7 @@ function clearRecoverableLocalStorageData() {
 function enterResetReloadMode() {
   suppressPersistenceForResetReload = true;
   allowPageUnload = true;
-  if (persistTimer !== null) {
-    window.clearTimeout(persistTimer);
-    persistTimer = null;
-  }
+  workspaceSession.cancelScheduledSave();
   if (projectPersistTimer !== null) {
     window.clearTimeout(projectPersistTimer);
     projectPersistTimer = null;
@@ -917,163 +442,21 @@ function enterResetReloadMode() {
   projectPersistWantsEditorSync = false;
 }
 
-function createDefaultProjectData(options = {}) {
-  const name = normalizeProjectName(options.name || "project");
-  const seedFiles = normalizeProjectFiles(options.files);
-  const files = seedFiles.length
-    ? seedFiles
-    : normalizeProjectFiles([
-      {
-        id: "project-file-c0",
-        path: "src/main.c",
-        source: DEFAULT_PROJECT_C_TEMPLATE,
-        savedSource: DEFAULT_PROJECT_C_TEMPLATE
-      },
-      {
-        id: "project-file-asm",
-        path: "src/main.s",
-        source: INITIAL_SOURCE,
-        savedSource: INITIAL_SOURCE
-      }
-    ]);
-  const activeFileId = String(options.activeFileId || files[0]?.id || "");
-  const folderPaths = normalizeProjectFolderPaths(options.folderPaths, files);
-  return normalizeProjectData({
-    version: PROJECT_SCHEMA_VERSION,
-    isOpen: true,
-    name,
-    description: String(options.description || ""),
-    rootPath: normalizeProjectRootPath(options.rootPath, name),
-    folderPaths,
-    files,
-    activeFileId,
-    settings: options.settings && typeof options.settings === "object" ? options.settings : {},
-    layout: options.layout || null,
-    states: Array.from({ length: PROJECT_STATE_SLOT_COUNT }, () => null),
-    updatedAt: Date.now()
-  });
+const localStartupLibrary = loadProjectLibraryData();
+const startupLibraryRecovery = moduleRegistry.startup?.projectLibraryRecovery;
+if (!localStartupLibrary && (startupLibraryRecovery?.unverified || startupLibraryRecovery?.hadValidLocal)) {
+  // A partial fallback would become authoritative on the next reload and
+  // could overwrite projects we could not inspect. Keep the raw key intact.
+  projectCatalogueWritable = false;
 }
-
-function mapProjectFilesToEditorFiles(projectFiles, fallbackFiles = [], options = {}) {
-  const fallbackByName = new Map(
-    (Array.isArray(fallbackFiles) ? fallbackFiles : [])
-      .filter((entry) => entry && typeof entry === "object")
-      .map((entry) => [String(entry.name || ""), entry])
-  );
-  const rawEntriesByPath = new Map(
-    (Array.isArray(projectFiles) ? projectFiles : [])
-      .filter((entry) => entry && typeof entry === "object")
-      .map((entry, index) => [
-        normalizeProjectPath(entry.path || entry.name, `src/file_${index + 1}.s`),
-        entry
-      ])
-  );
-  const normalized = normalizeProjectFiles(projectFiles);
-  return normalized.map((file, index) => {
-    const fallback = fallbackByName.get(file.path);
-    const rawEntry = rawEntriesByPath.get(file.path);
-    const hasRawSource = Boolean(rawEntry && Object.prototype.hasOwnProperty.call(rawEntry, "source"));
-    const hasRawSavedSource = Boolean(rawEntry && Object.prototype.hasOwnProperty.call(rawEntry, "savedSource"));
-    const useFallbackSource = options.preferFallbackSource === true && Boolean(fallback);
-    const source = useFallbackSource
-      ? String(fallback.source ?? "")
-      : (hasRawSource ? String(rawEntry.source ?? "") : String(fallback?.source ?? ""));
-    const savedSource = useFallbackSource && typeof fallback?.savedSource === "string"
-      ? fallback.savedSource
-      : (hasRawSavedSource
-        ? String(rawEntry.savedSource ?? source)
-        : (typeof fallback?.savedSource === "string" ? fallback.savedSource : source));
-    return {
-      id: String(file.id || `file-project-${index + 1}`),
-      name: file.path,
-      source,
-      savedSource,
-      projectOwned: true,
-      readOnly: false,
-      sourceKind: "project",
-      sourceProjectRootPath: "",
-      sourceProjectPath: file.path,
-      undoStack: [source],
-      redoStack: []
-    };
-  });
-}
-
-function buildProjectStoreState(project) {
-  const slots = Array.isArray(project?.states)
-    ? project.states.map((slot) => (
-      slot && typeof slot === "object"
-        ? {
-          label: String(slot.label || "").trim(),
-          savedAt: Number(slot.savedAt) || 0
-        }
-        : null
-    ))
-    : Array.from({ length: PROJECT_STATE_SLOT_COUNT }, () => null);
-  return {
-    isOpen: project?.isOpen === true,
-    name: String(project?.name || "project"),
-    description: String(project?.description || ""),
-    rootPath: String(project?.rootPath || "project.p"),
-    states: slots
-  };
-}
-
-function readWorkspaceSession(storage, key) {
-  try {
-    const parsed = JSON.parse(storage.getItem(key));
-    if (!Array.isArray(parsed?.files)) return null;
-    const files = parsed.files.map(normalizeRestoredFile).filter(Boolean);
-    if (!files.length) return null;
-    const active = files.find((file) => file.id === String(parsed.activeFileId)) || files[0];
-    return {
-      files,
-      activeFileId: active.id,
-      active,
-      windowState: normalizeWindowSessionData(parsed.windowState),
-      projectRootPath: String(parsed.projectRootPath || ""),
-      updatedAt: Number(parsed.updatedAt) || 0
-    };
-  } catch {
-    return null;
-  }
-}
-
-function loadWorkspaceSession() {
-  try {
-    const storage = window.localStorage;
-    return readWorkspaceSession(storage, SESSION_STORAGE_KEY) || readWorkspaceSession(storage, LEGACY_SESSION_STORAGE_KEY);
-  } catch {
-    return null;
-  }
-}
-
-function loadBuildUpdateSession() {
-  if (!window.WebMarsBuildUpdate?.isReload) return null;
-  try {
-    return readWorkspaceSession(window.sessionStorage, BUILD_UPDATE_SESSION_KEY);
-  } catch {
-    return null;
-  }
-}
-
-function selectBuildUpdateProject(library, session) {
-  if (!library?.projects?.length || !session) return library;
-  const rootKey = normalizeProjectRootKey(session.projectRootPath || library.activeRootPath);
-  const active = library.projects.find((project) => normalizeProjectRootKey(project.rootPath) === rootKey);
-  if (!active) return library;
-  return {
-    ...library,
-    activeRootPath: active.rootPath,
-    projects: library.projects.map((project) => project === active
-      ? { ...project, isOpen: Boolean(session.projectRootPath) }
-      : project)
-  };
-}
-
-const buildUpdateSession = loadBuildUpdateSession();
+const recoveredStartupLibrary = !localStartupLibrary && startupLibraryRecovery?.library
+  ? normalizeProjectLibraryData(startupLibraryRecovery.library) : null;
+const buildUpdateSession = window.WebMarsBuildUpdate?.isReload && !localStartupLibrary?.resetToDefault
+  ? workspaceSession.loadBuildUpdateSession() : null;
 const projectBootstrap = moduleRegistry.projectBootstrap.resolve({
-  library: selectBuildUpdateProject(loadProjectLibraryData(), buildUpdateSession),
+  library: moduleRegistry.projectBootstrap.selectBuildUpdateProject(
+    localStartupLibrary || recoveredStartupLibrary, buildUpdateSession, normalizeProjectRootKey
+  ),
   project: loadProjectData(),
   session: buildUpdateSession || loadWorkspaceSession(),
   createDefault: options => createDefaultProjectData({ ...options, settings: preferences }),
@@ -1123,6 +506,26 @@ const postMarsRaw = (template, variables = {}, options = {}) => (
 const postMarsMessage = (template, variables = {}, options = {}) => (
   messagesPane.postMars(`${translateText(template, variables)}\n`, { translate: false, ...options })
 );
+const {
+  renameCloudProjectByName, refreshCloudProjectSyncDocuments, saveProjectToCloud, reconcileProjectLibrary,
+  isCloudStaleVersionError, isCloudDuplicateNameError, reportCloudSaveConflict
+} = moduleRegistry.cloudProjectSync.createCloudProjectSync({
+  workspace: projectWorkspace, documents: cloudProjects, client: cloudClient,
+  isAuthenticated: () => cloudAuthState === "authenticated",
+  getUser: () => cloudUser,
+  getSessionEpoch: () => cloudSessionEpoch,
+  getLocalProject: getCurrentLocalProjectForCloud,
+  getLocalProjects: () => Array.isArray(projectLibraryState?.projects) ? projectLibraryState.projects : [],
+  isLocallyDeleted(rootPath) {
+    try {
+      const trash = parseLocalProjectTrash(window.localStorage.getItem(PROJECT_TRASH_STORAGE_KEY));
+      return Array.isArray(trash) && trash.some(entry => normalizeProjectRootKey(entry.rootPath) === normalizeProjectRootKey(rootPath));
+    } catch { return false; }
+  },
+  upsertProjectInLibrary, importCloudProjectRecord, resolveCloudProjectConflict,
+  refreshTree: () => renderProjectTree(true),
+  postMarsMessage, translateText, describeCloudError
+});
 const postMarsSystemLine = (template, variables = {}, options = {}) => {
   const prefix = messagesPane.marsEndsWithNewline?.() === false ? "\n" : "";
   messagesPane.postMars(`${prefix}${translateText(template, variables)}\n`, { translate: false, ...options });
@@ -1163,7 +566,6 @@ const RUN_SPEED_TABLE = [
 ];
 const MOBILE_RUN_SPEED_PRESET_INDEXES = Object.freeze([5, 6, 7, 10, 15, 25, 40]);
 
-let runTimer = null;
 let runActive = false;
 let runStopRequested = false;
 let runBenchmarkSession = null;
@@ -1176,8 +578,6 @@ let backstepDepthEstimate = 0;
 let allowPageUnload = false;
 let suppressPersistenceForResetReload = false;
 let pendingLaunchRoutes = 0;
-let runScheduleGeneration = 0;
-let runImmediateTaskPending = false;
 const RUN_LOOP_INTERVAL_MS = 16;
 const RUN_LOOP_MAX_IDLE_DELAY_MS = 50;
 const RUN_LOOP_MAX_BATCH = 240;
@@ -1198,429 +598,55 @@ const RUN_STEP_OPTIONS_TRACED = Object.freeze({
   includeMessage: false,
   includeRuntimeEvent: true
 });
-const runLoopTaskChannel = typeof window.MessageChannel === "function"
-  ? new window.MessageChannel()
-  : null;
-if (runLoopTaskChannel) {
-  runLoopTaskChannel.port1.onmessage = (event) => {
-    if (event.data !== runScheduleGeneration) return;
-    runImmediateTaskPending = false;
-    if (runActive) runLoopTick();
-  };
-}
-const MINI_C_DEFAULT_TEMPLATE = miniCCompilerModule.defaultTemplate;
-// Keep the framebuffer clear of Mini-C globals, which start at 0x10010000.
-const MINI_C_BITMAP_DEFAULT_BASE = 0x10020000;
-const MINI_C_NATIVE_LIB_BITMAP_RECT = [
-  `int _bitmap_base_address = ${MINI_C_BITMAP_DEFAULT_BASE};`,
-  "",
-  "void bitmap_set_base_address(int baseAddress) {",
-  "  if (baseAddress == 0) {",
-  "    return;",
-  "  }",
-  "  _bitmap_base_address = baseAddress;",
-  "}",
-  "",
-  "// webMARS Bitmap MMIO extension; MARS 4.5 ignores these unused words.",
-  "void bitmap_configure_target(int displayWidth, int displayHeight, int unitWidth, int unitHeight, int baseAddress, int target) {",
-  "  if (displayWidth <= 0) return;",
-  "  if (displayHeight <= 0) return;",
-  "  if (unitWidth <= 0) return;",
-  "  if (unitHeight <= 0) return;",
-  "  if (baseAddress == 0) return;",
-  "  if (target < 1 || target > 3) return;",
-  "  int* control = (int*)-65504;",
-  "  control[0] = 1463962960;",
-  "  control[1] = 1;",
-  "  control[2] = target;",
-  "  control[3] = displayWidth;",
-  "  control[4] = displayHeight;",
-  "  control[5] = unitWidth;",
-  "  control[6] = unitHeight;",
-  "  control[7] = baseAddress;",
-  "  control[8] = 1;",
-  "  _bitmap_base_address = baseAddress;",
-  "}",
-  "",
-  "void bitmap_configure_display(int displayWidth, int displayHeight, int unitWidth, int unitHeight, int baseAddress) {",
-  "  bitmap_configure_target(displayWidth, displayHeight, unitWidth, unitHeight, baseAddress, 1);",
-  "}",
-  "",
-  "void bitmap_configure_terminal(int displayWidth, int displayHeight, int unitWidth, int unitHeight, int baseAddress) {",
-  "  bitmap_configure_target(displayWidth, displayHeight, unitWidth, unitHeight, baseAddress, 2);",
-  "}",
-  "",
-  "void bitmap_configure_all(int displayWidth, int displayHeight, int unitWidth, int unitHeight, int baseAddress) {",
-  "  bitmap_configure_target(displayWidth, displayHeight, unitWidth, unitHeight, baseAddress, 3);",
-  "}",
-  "",
-  "void bitmap_clear_tool_configuration(void) {",
-  "  int* control = (int*)-65504;",
-  "  control[8] = 2;",
-  "}",
-  "",
-  "int bitmap_get_base_address(void) {",
-  "  return _bitmap_base_address;",
-  "}",
-  "",
-  "int* bitmap_framebuffer_base(void) {",
-  "  return (int*)_bitmap_base_address;",
-  "}",
-  "",
-  "int bitmap_point_in_bounds(int x, int y, int cols, int rows) {",
-  "  if (x < 0) return 0;",
-  "  if (y < 0) return 0;",
-  "  if (x >= cols) return 0;",
-  "  if (y >= rows) return 0;",
-  "  return 1;",
-  "}",
-  "",
-  "void bitmap_put_pixel(int x, int y, int cols, int rows, int color) {",
-  "  if (bitmap_point_in_bounds(x, y, cols, rows) == 0) return;",
-  "  int* fb = bitmap_framebuffer_base();",
-  "  fb[y * cols + x] = color;",
-  "}",
-  "",
-  "void bitmap_fill_rect(int x, int y, int width, int height, int cols, int rows, int color) {",
-  "  if (width <= 0) return;",
-  "  if (height <= 0) return;",
-  "  int x0 = x;",
-  "  int y0 = y;",
-  "  int x1 = x + width;",
-  "  int y1 = y + height;",
-  "  if (x0 < 0) x0 = 0;",
-  "  if (y0 < 0) y0 = 0;",
-  "  if (x1 > cols) x1 = cols;",
-  "  if (y1 > rows) y1 = rows;",
-  "  if (x0 >= x1) return;",
-  "  if (y0 >= y1) return;",
-  "  int* fb = bitmap_framebuffer_base();",
-  "  int span = x1 - x0;",
-  "  int yy = y0;",
-  "  while (yy < y1) {",
-  "    int index = yy * cols + x0;",
-  "    int remaining = span;",
-  "    while (remaining >= 4) {",
-  "      fb[index] = color;",
-  "      fb[index + 1] = color;",
-  "      fb[index + 2] = color;",
-  "      fb[index + 3] = color;",
-  "      index = index + 4;",
-  "      remaining = remaining - 4;",
-  "    }",
-  "    while (remaining > 0) {",
-  "      fb[index] = color;",
-  "      index = index + 1;",
-  "      remaining = remaining - 1;",
-  "    }",
-  "    yy = yy + 1;",
-  "  }",
-  "}",
-  ""
-].join("\n");
-const MINI_C_NATIVE_LIB_BITMAP_ASCII = [
-  "#use <bitmap_rect>",
-  "",
-  "int bitmap_ascii_normalize(int ch) {",
-  "  if (ch >= 97 && ch <= 122) return ch - 32;",
-  "  return ch;",
-  "}",
-  "",
-  "int bitmap_ascii_row_bits(int ch, int row) {",
-  "  if (row < 0 || row > 6) return 0;",
-  "  if (ch == 32) return 0;",
-  "",
-  "  if (ch == 64) {",
-  "    if (row == 0) return 14;",
-  "    if (row == 1) return 17;",
-  "    if (row == 2) return 23;",
-  "    if (row == 3) return 21;",
-  "    if (row == 4) return 23;",
-  "    if (row == 5) return 16;",
-  "    if (row == 6) return 14;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 48) {",
-  "    if (row == 0) return 14;",
-  "    if (row == 1) return 17;",
-  "    if (row == 2) return 19;",
-  "    if (row == 3) return 21;",
-  "    if (row == 4) return 25;",
-  "    if (row == 5) return 17;",
-  "    if (row == 6) return 14;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 50) {",
-  "    if (row == 0) return 14;",
-  "    if (row == 1) return 17;",
-  "    if (row == 2) return 1;",
-  "    if (row == 3) return 2;",
-  "    if (row == 4) return 4;",
-  "    if (row == 5) return 8;",
-  "    if (row == 6) return 31;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 54) {",
-  "    if (row == 0) return 6;",
-  "    if (row == 1) return 8;",
-  "    if (row == 2) return 16;",
-  "    if (row == 3) return 30;",
-  "    if (row == 4) return 17;",
-  "    if (row == 5) return 17;",
-  "    if (row == 6) return 14;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 65) {",
-  "    if (row == 0) return 14;",
-  "    if (row == 1) return 17;",
-  "    if (row == 2) return 17;",
-  "    if (row == 3) return 31;",
-  "    if (row == 4) return 17;",
-  "    if (row == 5) return 17;",
-  "    if (row == 6) return 17;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 66) {",
-  "    if (row == 0) return 30;",
-  "    if (row == 1) return 17;",
-  "    if (row == 2) return 17;",
-  "    if (row == 3) return 30;",
-  "    if (row == 4) return 17;",
-  "    if (row == 5) return 17;",
-  "    if (row == 6) return 30;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 67) {",
-  "    if (row == 0) return 14;",
-  "    if (row == 1) return 17;",
-  "    if (row == 2) return 16;",
-  "    if (row == 3) return 16;",
-  "    if (row == 4) return 16;",
-  "    if (row == 5) return 17;",
-  "    if (row == 6) return 14;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 68) {",
-  "    if (row == 0) return 30;",
-  "    if (row == 1) return 17;",
-  "    if (row == 2) return 17;",
-  "    if (row == 3) return 17;",
-  "    if (row == 4) return 17;",
-  "    if (row == 5) return 17;",
-  "    if (row == 6) return 30;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 69) {",
-  "    if (row == 0) return 31;",
-  "    if (row == 1) return 16;",
-  "    if (row == 2) return 16;",
-  "    if (row == 3) return 30;",
-  "    if (row == 4) return 16;",
-  "    if (row == 5) return 16;",
-  "    if (row == 6) return 31;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 70) {",
-  "    if (row == 0) return 31;",
-  "    if (row == 1) return 16;",
-  "    if (row == 2) return 16;",
-  "    if (row == 3) return 30;",
-  "    if (row == 4) return 16;",
-  "    if (row == 5) return 16;",
-  "    if (row == 6) return 16;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 72) {",
-  "    if (row == 0) return 17;",
-  "    if (row == 1) return 17;",
-  "    if (row == 2) return 17;",
-  "    if (row == 3) return 31;",
-  "    if (row == 4) return 17;",
-  "    if (row == 5) return 17;",
-  "    if (row == 6) return 17;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 73) {",
-  "    if (row == 0) return 14;",
-  "    if (row == 1) return 4;",
-  "    if (row == 2) return 4;",
-  "    if (row == 3) return 4;",
-  "    if (row == 4) return 4;",
-  "    if (row == 5) return 4;",
-  "    if (row == 6) return 14;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 76) {",
-  "    if (row == 0) return 16;",
-  "    if (row == 1) return 16;",
-  "    if (row == 2) return 16;",
-  "    if (row == 3) return 16;",
-  "    if (row == 4) return 16;",
-  "    if (row == 5) return 16;",
-  "    if (row == 6) return 31;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 77) {",
-  "    if (row == 0) return 17;",
-  "    if (row == 1) return 27;",
-  "    if (row == 2) return 21;",
-  "    if (row == 3) return 21;",
-  "    if (row == 4) return 17;",
-  "    if (row == 5) return 17;",
-  "    if (row == 6) return 17;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 78) {",
-  "    if (row == 0) return 17;",
-  "    if (row == 1) return 25;",
-  "    if (row == 2) return 21;",
-  "    if (row == 3) return 19;",
-  "    if (row == 4) return 17;",
-  "    if (row == 5) return 17;",
-  "    if (row == 6) return 17;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 79) {",
-  "    if (row == 0) return 14;",
-  "    if (row == 1) return 17;",
-  "    if (row == 2) return 17;",
-  "    if (row == 3) return 17;",
-  "    if (row == 4) return 17;",
-  "    if (row == 5) return 17;",
-  "    if (row == 6) return 14;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 80) {",
-  "    if (row == 0) return 30;",
-  "    if (row == 1) return 17;",
-  "    if (row == 2) return 17;",
-  "    if (row == 3) return 30;",
-  "    if (row == 4) return 16;",
-  "    if (row == 5) return 16;",
-  "    if (row == 6) return 16;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 82) {",
-  "    if (row == 0) return 30;",
-  "    if (row == 1) return 17;",
-  "    if (row == 2) return 17;",
-  "    if (row == 3) return 30;",
-  "    if (row == 4) return 20;",
-  "    if (row == 5) return 18;",
-  "    if (row == 6) return 17;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 83) {",
-  "    if (row == 0) return 15;",
-  "    if (row == 1) return 16;",
-  "    if (row == 2) return 16;",
-  "    if (row == 3) return 14;",
-  "    if (row == 4) return 1;",
-  "    if (row == 5) return 1;",
-  "    if (row == 6) return 30;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 84) {",
-  "    if (row == 0) return 31;",
-  "    if (row == 1) return 4;",
-  "    if (row == 2) return 4;",
-  "    if (row == 3) return 4;",
-  "    if (row == 4) return 4;",
-  "    if (row == 5) return 4;",
-  "    if (row == 6) return 4;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 87) {",
-  "    if (row == 0) return 17;",
-  "    if (row == 1) return 17;",
-  "    if (row == 2) return 17;",
-  "    if (row == 3) return 21;",
-  "    if (row == 4) return 21;",
-  "    if (row == 5) return 21;",
-  "    if (row == 6) return 10;",
-  "    return 0;",
-  "  }",
-  "",
-  "  if (ch == 89) {",
-  "    if (row == 0) return 17;",
-  "    if (row == 1) return 17;",
-  "    if (row == 2) return 10;",
-  "    if (row == 3) return 4;",
-  "    if (row == 4) return 4;",
-  "    if (row == 5) return 4;",
-  "    if (row == 6) return 4;",
-  "    return 0;",
-  "  }",
-  "",
-  "  return 0;",
-  "}",
-  "",
-  "void bitmap_ascii_put_char(int x, int y, int cols, int rows, int ch, int fgColor, int bgColor) {",
-  "  int normalized = bitmap_ascii_normalize(ch);",
-  "  int* fb = bitmap_framebuffer_base();",
-  "  int row = 0;",
-  "  while (row < 7) {",
-  "    int bits = bitmap_ascii_row_bits(normalized, row);",
-    "    int col = 0;",
-  "    while (col < 5) {",
-  "      int mask = 1 << (4 - col);",
-  "      int px = x + col;",
-  "      int py = y + row;",
-  "      int color = bgColor;",
-  "      if ((bits & mask) != 0) color = fgColor;",
-  "      if (bitmap_point_in_bounds(px, py, cols, rows) != 0) {",
-  "        fb[py * cols + px] = color;",
-  "      }",
-  "      col = col + 1;",
-  "    }",
-  "    row = row + 1;",
-  "  }",
-  "}",
-  ""
-].join("\n");
-const MINI_C_NATIVE_LIBRARY_SOURCES = Object.freeze({
-  stdio: "",
-  bitmap_rect: MINI_C_NATIVE_LIB_BITMAP_RECT,
-  bitmap_ascii: MINI_C_NATIVE_LIB_BITMAP_ASCII
+const { clear: clearRunTimer, schedule: scheduleRunLoop } = moduleRegistry.runScheduler.createRunScheduler({
+  channel: typeof window.MessageChannel === "function" ? new window.MessageChannel() : null,
+  setTimer: window.setTimeout.bind(window),
+  clearTimer: window.clearTimeout.bind(window),
+  tick: runLoopTick
 });
-const MINI_C_GLOBAL_LIBRARIES_ROOT = "./libs";
-const MINI_C_GLOBAL_LIBRARIES_MANIFEST_PATH = `${MINI_C_GLOBAL_LIBRARIES_ROOT}/manifest.json`;
-const MINI_C_LIBRARY_EXTENSION_PATTERN = /\.(h0|h|c0|c)$/i;
-const MINI_C_GLOBAL_LIBRARY_FALLBACK_ENTRIES = Object.freeze(
-  Object.keys(MINI_C_NATIVE_LIBRARY_SOURCES || {}).map((name) => {
-    const normalized = String(name || "").trim().toLowerCase();
-    return {
-      name: normalized.replace(MINI_C_LIBRARY_EXTENSION_PATTERN, ""),
-      path: `${normalized}.c0`
-    };
-  })
-);
-const miniCGlobalLibrarySources = new Map();
-let miniCGlobalLibraryEntries = MINI_C_GLOBAL_LIBRARY_FALLBACK_ENTRIES.map((entry) => ({ ...entry }));
-let miniCGlobalLibrariesReady = false;
-let miniCGlobalLibrariesPromise = null;
+const { snapshotHasProgramRows, createRuntimeSnapshots } = moduleRegistry.runtimeSnapshots;
+const {
+  resolveStableRuntimeSnapshot, syncSnapshot, resetBaseline: resetSnapshotBaseline, getLastError: getSnapshotSyncError
+} = createRuntimeSnapshots({
+  readSnapshot: () => engine.getSnapshot(),
+  hasAvailableBackstep,
+  getPreferences: () => store.getState().preferences || preferences,
+  updateControls: syncSnapshotControls,
+  executePane,
+  registersPane,
+  renderStatus: renderSnapshotStatus,
+  deliverToTools: (...args) => toolManager.onSnapshot(...args),
+  updateStore: snapshot => {
+    store.setState({ assembled: snapshot.assembled, halted: snapshot.halted, running: runActive });
+  },
+  recoverControls: scheduleBackstepButtonRecovery,
+  logError: error => {
+    if (typeof console !== "undefined" && typeof console.error === "function") console.error(error);
+  }
+});
 
-let persistTimer = null;
+const MINI_C_DEFAULT_TEMPLATE = miniCCompilerModule.defaultTemplate;
+const { normalizeMiniCSubsetPreferenceToken, normalizeMiniCLibraryIdentifier } = moduleRegistry.miniCWorkspace;
+const {
+  buildMiniCOutput,
+  formatMiniCDiagnosticEntry,
+  getProjectTreeGlobalLibraryEntries,
+  ensureMiniCGlobalLibrariesLoaded,
+  resolveMiniCGlobalLibrarySource
+} = moduleRegistry.miniCWorkspace.createMiniCWorkspace({
+  compiler: miniCCompilerModule,
+  loadText: loadStartupTextResource,
+  getProjectFiles: () => projectState?.files,
+  getEditorFiles: editor.getFiles,
+  normalizeProjectPath,
+  translateText,
+  translateDiagnosticMessage,
+  measureCompile: (compile, metadata) => benchmarkCollector.measure(
+    "compile", () => measureUsageOperation("compile", compile), metadata
+  ),
+  reportOutcome: reportMiniCCompileOutcome
+});
+
 let lastSuccessfulAssemblyContext = null;
 let lastSuccessfulAssemblySelection = {
   fileId: "",
@@ -1658,13 +684,16 @@ const projectTreeCheckedNodes = new Map();
 let projectFileManagerViews = [];
 let lastProjectTreeActivationInfo = { key: "", at: 0 };
 
+editor.setProjectFileNames?.(() => projectIsOpen()
+  ? projectState.files.map(file => ({ id: file.id, name: file.path }))
+  : []);
 editor.setFilesChangeGuard?.((files, _activeFileId, context = {}) => {
   const reason = String(context?.reason || "").trim().toLowerCase();
   if (reason === "activate" || reason === "close" || reason === "closeall" || reason === "rename" || reason === "marksaved" || reason === "markprojectsaved") {
     return true;
   }
   if (!projectIsOpen()) return true;
-  const usageBytes = computeEditorProjectOwnedUsageBytes(files);
+  const usageBytes = computeProjectFileListUsageBytes(collectProjectFilesFromEditor({ editorFiles: files }));
   if (usageBytes <= ONLINE_SOURCE_MAX_BYTES) return true;
   postProjectQuotaExceededMessage(usageBytes);
   return false;
@@ -1730,11 +759,21 @@ function getCloudUserDisplayName(user = cloudUser) {
   return username || email || "user";
 }
 
-function setCloudSessionState(nextState, user = null, errorMessage = "") {
+function setCloudSessionState(nextState, user = null, errorMessage = "", { sessionCheck = false, sameIdentityUpdate = false } = {}) {
+  if (!sessionCheck) invalidateSessionCheck();
+  const previousState = cloudAuthState;
+  const previousAccountId = cloudUser?.id;
   cloudAuthState = String(nextState || "unknown").trim().toLowerCase() || "unknown";
   cloudUser = user && typeof user === "object" ? { ...user } : null;
+  const scopeChanged = (!sessionCheck && !sameIdentityUpdate)
+    || previousState !== cloudAuthState || previousAccountId !== cloudUser?.id;
+  if (scopeChanged) {
+    cloudSessionEpoch++;
+    cloudSyncInFlight = false;
+    projectManagerCloudScope = {};
+  }
   cloudLastError = String(errorMessage || "");
-  if (cloudAuthState !== "authenticated") {
+  if (cloudAuthState !== "authenticated" || previousAccountId !== cloudUser?.id) {
     clearCloudProjectSyncDocuments();
     renderProjectTree(true);
   }
@@ -1752,7 +791,7 @@ function setCloudSessionState(nextState, user = null, errorMessage = "") {
   }
   linkCloudMetricsSession();
   if (cloudAuthState !== "authenticated" || cloudUser?.isAdmin !== true) usageStatisticsWindow?.revoke?.();
-  window.dispatchEvent(new CustomEvent("webmars:cloud-session-changed"));
+  if (scopeChanged) window.dispatchEvent(new CustomEvent("webmars:cloud-session-changed"));
 }
 
 function setCloudSyncState(active, errorMessage = "", options = {}) {
@@ -1764,302 +803,31 @@ function setCloudSyncState(active, errorMessage = "", options = {}) {
   updateCloudStoreState();
 }
 
-async function cloudRequestJson(path, options = {}) {
-  const method = String(options.method || "GET").trim().toUpperCase() || "GET";
-  const rawPath = String(path || "").trim();
-  const url = /^https?:\/\//i.test(rawPath) ? rawPath : `${cloudApiBase}${rawPath.startsWith("/") ? rawPath : `/${rawPath}`}`;
-  const headers = {
-    Accept: "application/json",
-    "X-WebMARS-Context": window.WebMarsUsage?.getContext?.() || "public",
-    ...(options.headers && typeof options.headers === "object" ? options.headers : {})
-  };
-  const hasBody = Object.prototype.hasOwnProperty.call(options, "body");
-  if (hasBody && !Object.keys(headers).some((key) => key.toLowerCase() === "content-type")) {
-    headers["Content-Type"] = "application/json";
+function applyCloudSessionResult(state, user, message, options) {
+  setCloudSessionState(state, user, message, { sessionCheck: true });
+  if (state === "authenticated") {
+    if (options.silent !== true) {
+      postMarsMessage("Cloud session ready: {name}.", { name: getCloudUserDisplayName(user) });
+    }
+    if (options.syncProjects === true) {
+      void refreshCloudProjectSyncDocuments({
+        render: true,
+        postStatus: options.postSyncStatus !== false,
+        reason: options.syncReason || "session"
+      }).catch(() => {});
+    }
+  } else if (options.silent !== true) {
+    if (state === "anonymous") postMarsMessage("[info] Cloud session is not signed in.");
+    else postMarsMessage("[warn] Cloud session check failed: {message}", { message });
   }
-
-  let response;
-  try {
-    response = await fetch(url, {
-      method,
-      headers,
-      credentials: "include",
-      mode: /^https?:\/\//i.test(url) ? "cors" : "same-origin",
-      signal: options.signal,
-      body: hasBody
-        ? (typeof options.body === "string" ? options.body : JSON.stringify(options.body))
-        : undefined
-    });
-  } catch (error) {
-    throw new Error(`Could not reach cloud service at ${cloudApiBase}. ${describeCloudError(error, "")}`.trim());
-  }
-
-  const rawText = await response.text();
-  let payload = null;
-  try {
-    payload = rawText ? JSON.parse(rawText) : null;
-  } catch {
-    payload = null;
-  }
-
-  if (!response.ok) {
-    const error = new Error(String(payload?.error || `HTTP ${response.status}`));
-    error.status = response.status;
-    error.payload = payload;
-    throw error;
-  }
-
-  return payload;
-}
-
-async function refreshCloudSession(options = {}) {
-  const silent = options.silent === true;
-  const syncProjects = options.syncProjects === true;
-  if (cloudSessionRefreshPromise) return cloudSessionRefreshPromise;
-  cloudSessionRefreshPromise = (async () => {
-    try {
-      const payload = await cloudRequestJson("/me");
-      if (payload?.authenticated === true && payload.user && typeof payload.user === "object") {
-        setCloudSessionState("authenticated", payload.user, "");
-        if (!silent) {
-          postMarsMessage("Cloud session ready: {name}.", { name: getCloudUserDisplayName(payload.user) });
-        }
-        if (syncProjects) {
-          void refreshCloudProjectSyncDocuments({
-            render: true,
-            postStatus: options.postSyncStatus !== false,
-            reason: options.syncReason || "session"
-          }).catch(() => {});
-        }
-      } else {
-        setCloudSessionState("anonymous", null, "");
-        if (!silent) {
-          postMarsMessage("[info] Cloud session is not signed in.");
-        }
-      }
-      return buildCloudStoreState();
-    } catch (error) {
-      const message = describeCloudError(error, "Cloud session check failed.");
-      setCloudSessionState("error", null, message);
-      if (!silent) {
-        postMarsMessage("[warn] Cloud session check failed: {message}", { message });
-      }
-      return buildCloudStoreState();
-    } finally {
-      cloudSessionRefreshPromise = null;
-    }
-  })();
-  return cloudSessionRefreshPromise;
-}
-
-function serializeProjectForCloud(project) {
-  const normalized = normalizeProjectData(project);
-  if (!normalized) return null;
-  return {
-    kind: CLOUD_PROJECT_DOCUMENT_KIND,
-    version: CLOUD_PROJECT_DOCUMENT_VERSION,
-    savedAt: new Date().toISOString(),
-    project: normalized
-  };
-}
-
-function deserializeProjectFromCloudDocument(documentPayload, fallbackRootPath = "project.p") {
-  let payload = documentPayload;
-  if (
-    payload
-    && typeof payload === "object"
-    && String(payload.kind || "").trim() === CLOUD_PROJECT_DOCUMENT_KIND
-    && payload.project
-    && typeof payload.project === "object"
-  ) {
-    payload = payload.project;
-  }
-  if (!payload || typeof payload !== "object") return null;
-
-  let files = Array.isArray(payload.files) ? payload.files : [];
-  let activeFileId = String(payload.activeFileId || "");
-  if (!files.length && payload.files && typeof payload.files === "object") {
-    const fileEntries = Object.entries(payload.files);
-    files = fileEntries.map(([path, source], index) => ({
-      id: `cloud-file-${index + 1}`,
-      path,
-      source: String(source ?? ""),
-      savedSource: String(source ?? ""),
-      updatedAt: parseTimestampValue(payload.updatedAt, Date.now()) || Date.now()
-    }));
-    const activePath = typeof payload.activeFile === "string" ? normalizeProjectPath(payload.activeFile, "src/main.s") : "";
-    const activeEntry = activePath
-      ? files.find((entry) => normalizeProjectPath(entry.path, entry.path) === activePath)
-      : files[0];
-    activeFileId = String(activeEntry?.id || files[0]?.id || "");
-  }
-
-  const normalized = normalizeProjectData({
-    ...payload,
-    rootPath: normalizeProjectRootPath(payload.rootPath || fallbackRootPath, payload.name || fallbackRootPath),
-    files,
-    activeFileId
-  });
-  return normalized;
-}
-
-function chooseLatestRemoteProjectByName(projects = []) {
-  const out = new Map();
-  projects.forEach((project) => {
-    const key = normalizeProjectRootKey(project?.name || "");
-    if (!key) return;
-    const existing = out.get(key);
-    if (!existing || parseTimestampValue(project.updatedAt, 0) >= parseTimestampValue(existing.updatedAt, 0)) {
-      out.set(key, project);
-    }
-  });
-  return out;
-}
-
-async function listCloudProjects(options = {}) {
-  const startedAt = Date.now();
-  const payload = await cloudRequestJson(options.includeDocuments === true ? "/projects?include=documents" : "/projects");
-  const receivedAt = Date.now();
-  // Local timestamps come from the browser clock and remote ones from the
-  // server clock. Comparing them directly let a skewed machine pick the wrong
-  // sync direction and overwrite the newer copy, so record the offset and
-  // convert before comparing.
-  const serverTime = Date.parse(String(payload?.serverTime || ""));
-  cloudServerClockSkewMs = Number.isFinite(serverTime)
-    ? serverTime - Math.floor((startedAt + receivedAt) / 2)
-    : 0;
-  return Array.isArray(payload?.projects) ? payload.projects.filter((entry) => entry && typeof entry === "object") : [];
-}
-
-function toCloudServerTime(localTimestamp) {
-  return parseTimestampValue(localTimestamp, 0) + cloudServerClockSkewMs;
-}
-
-async function loadCloudProject(projectId) {
-  const payload = await cloudRequestJson(`/projects/${projectId}`);
-  return payload?.project && typeof payload.project === "object" ? payload.project : null;
-}
-
-async function renameCloudProjectByName(previousRootPath, nextRootPath) {
-  if (cloudAuthState !== "authenticated") return false;
-  const previousName = String(previousRootPath || "").trim();
-  const nextName = String(nextRootPath || "").trim();
-  if (!previousName || !nextName || previousName === nextName) return false;
-  try {
-    const remoteProjects = await listCloudProjects();
-    const remote = remoteProjects.find((entry) => (
-      normalizeProjectRootKey(entry?.name || "") === normalizeProjectRootKey(previousName)
-    ));
-    if (!remote || !Number.isFinite(Number(remote.id))) return false;
-    let versionToken = String(remote.etag || getCloudProjectVersionToken(previousName) || "").trim();
-    if (!versionToken) {
-      const current = await loadCloudProject(remote.id);
-      versionToken = String(current?.etag || "").trim();
-    }
-    if (!versionToken) throw new Error(translateText("The cloud service did not provide a project version token."));
-    const payload = await cloudRequestJson(`/projects/${remote.id}`, {
-      method: "PUT",
-      headers: { "If-Match": versionToken },
-      body: { name: nextName }
-    });
-    setCloudProjectSyncDocument(previousName, null);
-    setCloudProjectSyncDocument(
-      nextName,
-      deserializeProjectFromCloudDocument(payload?.project?.project, nextName),
-      payload?.project?.etag
-    );
-    return true;
-  } catch (error) {
-    const conflict = isCloudStaleVersionError(error) || isCloudDuplicateNameError(error);
-    postMarsMessage(
-      conflict
-        ? "[warn] Could not rename '{from}' in the cloud because its stored version changed or '{to}' already exists."
-        : "[warn] Could not rename '{from}' in the cloud: {message}",
-      {
-        from: previousName,
-        to: nextName,
-        message: describeCloudError(error, "Cloud request failed.")
-      }
-    );
-    return false;
-  }
-}
-
-async function refreshCloudProjectSyncDocuments(options = {}) {
-  const owner = cloudUser;
-  if (cloudProjectSyncRefreshPromise && cloudProjectSyncRefreshOwner === owner) return cloudProjectSyncRefreshPromise;
-  const shouldPostStatus = options.postStatus === true;
-  const isCurrentSession = () => cloudAuthState === "authenticated" && cloudUser === owner;
-  cloudProjectSyncRefreshOwner = owner;
-  const refresh = (async () => {
-    if (cloudAuthState !== "authenticated") {
-      clearCloudProjectSyncDocuments();
-      if (options.render !== false) renderProjectTree(true);
-      return { ok: true, count: 0 };
-    }
-
-    const localProjects = Array.isArray(projectLibraryState?.projects) ? projectLibraryState.projects : [];
-    if (!localProjects.length) {
-      clearCloudProjectSyncDocuments();
-      if (options.render !== false) renderProjectTree(true);
-      return { ok: true, count: 0 };
-    }
-
-    if (shouldPostStatus) {
-      postMarsMessage("Syncing Cloud projects...");
-    }
-
-    const remoteProjects = await listCloudProjects();
-    if (!isCurrentSession()) return { ok: false, count: 0 };
-    const remoteByName = chooseLatestRemoteProjectByName(remoteProjects);
-    clearCloudProjectSyncDocuments();
-
-    for (let index = 0; index < localProjects.length; index += 1) {
-      const localProject = normalizeProjectData(localProjects[index]);
-      if (!localProject) continue;
-      const remoteMeta = remoteByName.get(normalizeProjectRootKey(localProject.rootPath));
-      if (!remoteMeta?.id) continue;
-      try {
-        const projectRecord = remoteMeta.project
-          ? remoteMeta
-          : await loadCloudProject(remoteMeta.id);
-        if (!isCurrentSession()) return { ok: false, count: 0 };
-        const normalizedRemote = deserializeProjectFromCloudDocument(projectRecord?.project, remoteMeta.name || localProject.rootPath);
-        setCloudProjectSyncDocument(localProject.rootPath, normalizedRemote, projectRecord?.etag);
-      } catch {
-        if (!isCurrentSession()) return { ok: false, count: 0 };
-        setCloudProjectSyncDocument(localProject.rootPath, null);
-      }
-    }
-
-    if (options.render !== false) renderProjectTree(true);
-    if (shouldPostStatus) {
-      postMarsMessage("Cloud project sync finished: {count} project(s) checked.", {
-        count: cloudProjectSyncDocuments.size
-      });
-    }
-    return { ok: true, count: cloudProjectSyncDocuments.size };
-  })().catch((error) => {
-    if (!isCurrentSession()) return { ok: false, count: 0 };
-    const message = describeCloudError(error, "Cloud project sync failed.");
-    if (shouldPostStatus) {
-      postMarsMessage("[warn] Cloud project sync failed: {message}", { message });
-    }
-    throw error;
-  }).finally(() => {
-    if (cloudProjectSyncRefreshPromise === refresh) {
-      cloudProjectSyncRefreshPromise = null;
-      cloudProjectSyncRefreshOwner = null;
-    }
-  });
-  cloudProjectSyncRefreshPromise = refresh;
-  return refresh;
+  return buildCloudStoreState();
 }
 
 function importCloudProjectRecord(projectRecord, options = {}) {
   const fallbackRootPath = String(projectRecord?.name || "project.p").trim() || "project.p";
-  const normalized = deserializeProjectFromCloudDocument(projectRecord?.project, fallbackRootPath);
-  if (!normalized) return null;
+  const remote = deserializeProjectFromCloudDocument(projectRecord?.project, fallbackRootPath);
+  if (!remote) return null;
+  const normalized = options.rootPath ? { ...remote, rootPath: options.rootPath } : remote;
 
   const shouldOpen = options.open === true
     || (projectIsOpen() && isSameProjectRootPath(projectState.rootPath, normalized.rootPath));
@@ -2088,7 +856,7 @@ function importCloudProjectRecord(projectRecord, options = {}) {
   return normalized;
 }
 
-async function resolveCloudProjectConflict(local, remote) {
+async function resolveCloudProjectConflict(local, remote, { epoch, previous } = {}) {
   const preview = project => (project.files || []).map(file => `${file.path || file.name}\n${file.source || ""}`).join("\n\n────────\n\n");
   return runDialogForm({
     title: translateText("Project conflict"), width: "900px", height: "640px",
@@ -2098,20 +866,26 @@ async function resolveCloudProjectConflict(local, remote) {
       { title: translateText("On this device"), className: "cloud-conflict-preview", fields: [{ name: "localPreview", label: local.rootPath, type: "textarea", readOnly: true, value: preview(local) }] },
       { title: translateText("Cloud"), className: "cloud-conflict-preview", fields: [{ name: "cloudPreview", label: remote.rootPath, type: "textarea", readOnly: true, value: preview(remote) }] },
       { title: translateText("Action"), className: "cloud-conflict-choice", fields: [
-        { name: "choice", label: translateText("Keep"), type: "select", value: "both", options: [
+        { name: "choice", label: translateText("Keep"), type: "select", value: previous?.choice || "both", options: [
           { value: "both", label: translateText("Keep both (rename the local project)") },
           { value: "local", label: translateText("Keep local version (replace cloud)") },
           { value: "cloud", label: translateText("Keep cloud version (replace local)") }
         ] },
-        { name: "newName", label: translateText("New project name"), value: "" }
+        { name: "newName", label: translateText("New project name"), value: previous?.newName || "" }
       ] }
     ],
     beforeResolve: async (values, dialog) => {
+      if (epoch !== undefined && epoch !== cloudSessionEpoch) return { close: true, result: { ok: false } };
       if (values.choice !== "both") return { close: true };
       const name = String(values.newName || "").trim();
+      const rootPath = normalizeProjectRootPath(name);
+      if (!name || /[\\/\x00-\x1f]/.test(name) || findProjectInLibrary(rootPath)) {
+        dialog.setMessage(translateText("Choose an unused project name."), "error");
+        return { close: false };
+      }
       const projects = await listCloudProjects();
-      if (!name || /[\\/\x00-\x1f]/.test(name) || findProjectInLibrary(name)
-        || projects.some(project => normalizeProjectRootKey(project.name) === normalizeProjectRootKey(name))) {
+      if (epoch !== undefined && epoch !== cloudSessionEpoch) return { close: true, result: { ok: false } };
+      if (projects.some(project => normalizeProjectRootKey(normalizeProjectRootPath(project.name)) === normalizeProjectRootKey(rootPath))) {
         dialog.setMessage(translateText("Choose an unused project name."), "error");
         return { close: false };
       }
@@ -2120,147 +894,11 @@ async function resolveCloudProjectConflict(local, remote) {
   }, { windowIdPrefix: "window-cloud-project-conflict" });
 }
 
-async function saveProjectToCloud(project, remoteProjectsByName = null, options = {}) {
-  const normalized = normalizeProjectData(project);
-  if (!normalized) throw new Error("Active project is not valid.");
-  const document = serializeProjectForCloud(normalized);
-  if (!document) throw new Error("Failed to serialize project for cloud sync.");
-
-  const projectName = normalized.rootPath;
-  const existing = remoteProjectsByName instanceof Map
-    ? remoteProjectsByName.get(normalizeProjectRootKey(projectName))
-    : null;
-  if (existing && Number.isFinite(Number(existing.id))) {
-    const current = await loadCloudProject(existing.id);
-    const currentDocument = deserializeProjectFromCloudDocument(current?.project, projectName);
-    if (!currentDocument) throw new Error(translateText("The cloud project is invalid."));
-    if (buildProjectCloudSyncSummary(normalized, currentDocument).projectTone === "green") {
-      setCloudProjectSyncDocument(projectName, currentDocument, current.etag);
-      return { created: false, unchanged: true, project: current };
-    }
-    const resolution = options.interactive !== false && await resolveCloudProjectConflict(normalized, currentDocument);
-    if (!resolution?.ok || !resolution?.value) {
-      const error = new Error("Cloud project differs; both copies were preserved.");
-      error.status = 412;
-      error.payload = { code: "stale_version", project: current };
-      throw error;
-    }
-    if (resolution.value.choice === "both") {
-      const copy = normalizeProjectData({ ...normalized, rootPath: String(resolution.value.newName).trim() });
-      if (!upsertProjectInLibrary(copy)) throw new Error(translateText("The cloud project could not be saved locally."));
-      const result = await saveProjectToCloud(copy, new Map(), options);
-      const imported = importCloudProjectRecord(current, { open: false });
-      if (!imported) throw new Error(translateText("The cloud project could not be saved locally."));
-      setCloudProjectSyncDocument(projectName, imported, current.etag);
-      return result;
-    }
-    if (resolution.value.choice === "cloud") {
-      const imported = importCloudProjectRecord(current, { open: false });
-      if (!imported) throw new Error(translateText("The cloud project could not be saved locally."));
-      setCloudProjectSyncDocument(projectName, imported, current.etag);
-      return { created: false, direction: "pull", project: current };
-    }
-    if (resolution.value.choice !== "local") throw new Error("Invalid conflict resolution.");
-    // Send the version this workspace last read. The service answers 412 when
-    // the stored copy moved on, which turns a silent overwrite into a reported
-    // conflict.
-    let versionToken = String(current.etag || "").trim();
-    if (!versionToken) {
-      const current = await loadCloudProject(existing.id);
-      versionToken = String(current?.etag || "").trim();
-      const currentDocument = deserializeProjectFromCloudDocument(current?.project, projectName);
-      if (currentDocument && versionToken) {
-        setCloudProjectSyncDocument(projectName, currentDocument, versionToken);
-      }
-    }
-    if (!versionToken) throw new Error(translateText("The cloud service did not provide a project version token."));
-    const payload = await cloudRequestJson(`/projects/${existing.id}`, {
-      method: "PUT",
-      headers: { "If-Match": versionToken },
-      body: {
-        name: projectName,
-        project: document
-      }
-    });
-    setCloudProjectSyncDocument(
-      projectName,
-      deserializeProjectFromCloudDocument(payload?.project?.project, projectName),
-      payload?.project?.etag
-    );
-    return {
-      created: false,
-      project: payload?.project || null
-    };
-  }
-
-  const payload = await cloudRequestJson("/projects", {
-    method: "POST",
-    body: {
-      name: projectName,
-      project: document
-    }
-  });
-  setCloudProjectSyncDocument(
-    projectName,
-    deserializeProjectFromCloudDocument(payload?.project?.project, projectName),
-    payload?.project?.etag
-  );
-  return {
-    created: true,
-    project: payload?.project || null
-  };
-}
-
-function isCloudStaleVersionError(error) {
-  return Number(error?.status) === 412 || String(error?.payload?.code || "") === "stale_version";
-}
-
-function isCloudDuplicateNameError(error) {
-  return Number(error?.status) === 409;
-}
-
-// A conflict means somebody else's work is in the way. Keep both copies: the
-// remote one is adopted as the new sync baseline so the tree turns amber, and
-// the local project is left untouched for the user to merge.
-function reportCloudSaveConflict(rootPath, error) {
-  const remote = error?.payload?.project;
-  if (remote) {
-    setCloudProjectSyncDocument(
-      rootPath,
-      deserializeProjectFromCloudDocument(remote.project, rootPath),
-      remote.etag
-    );
-  }
-  postMarsMessage(
-    "[warn] '{name}' changed in the cloud since it was loaded; nothing was overwritten. Sync again to review the difference.",
-    { name: rootPath }
-  );
-}
-
-async function chooseCloudProjectId(projects = []) {
-  if (!projects.length) return null;
-  return new Promise(resolve => {
-    const browser = window.WebMarsFileManager.createCollectionWindow(windowManager, refs.windows.desktop, {
-      id: `window-cloud-projects-${++transientDialogCounter}`, title: "Open Cloud Project",
-      height:"380px",
-      closeLabel: "Cancel", key: item => item?.id,
-      columns: [{label:"Project", value:item=>item.name}, {label:"Modified", value:item=>window.WebMarsFileManager.formatDate(Date.parse(item.updatedAt)) || "—"},
-        {label:"Created", value:item=>window.WebMarsFileManager.formatDate(Date.parse(item.createdAt)) || "—"}],
-      details: item => `${item.name}\n${translateText("Modified")}: ${formatTimestampForDisplay(item.updatedAt)}`,
-      load: async ({query, offset, limit}) => {
-        const filtered = projects.filter(item=>String(item.name || "").toLocaleLowerCase().includes(query.toLocaleLowerCase()));
-        return {items:filtered.slice(offset,offset+limit), hasMore:offset+limit<filtered.length};
-      }, actions:[{id:"open",label:"Open",primary:true}],
-      onAction: (_action,item) => { resolve(Number(item.id)); browser.destroy(); },
-      onClose: () => { resolve(null); browser.destroy(); }
-    });
-    browser.open();
-  });
-}
-
 async function cloudSocialSections(intent = "login", configured = null) {
+  const isCurrentSession = captureCloudAuthScope(intent === "link");
   try { configured ||= await cloudRequestJson("/auth/providers", { signal: AbortSignal.timeout(3000) }); }
   catch { return []; }
+  if (!isCurrentSession()) return [];
   const providers = (configured?.providers || []).filter((name) => name === "google"
     && (intent !== "link" || !(configured.connected || []).includes(name)));
   if (!providers.length) return [];
@@ -2268,11 +906,14 @@ async function cloudSocialSections(intent = "login", configured = null) {
   return [{ title: translateText(intent === "link" ? "Linked sign-in methods" : "Continue with an existing account"),
     fields: providers.map((provider) => ({ type: "button", name: `social-${provider}`, icon: "google",
       label: translateText(intent === "link" ? "Link {provider}" : "Continue with {provider}", { provider: providerNames[provider] }),
-      onClick: (dialog) => startCloudSocialLogin(provider, intent, dialog)
+      onClick: (dialog) => isCurrentSession() ? startCloudSocialLogin(provider, intent, dialog) : cancelCloudAuthForm()
     })) }];
 }
 
 async function startCloudSocialLogin(provider, intent, dialog) {
+  const apiBase = cloudApiBase;
+  const isCurrentSession = captureCloudAuthScope();
+  const accountId = intent === "link" ? cloudUser?.id : null;
   const popup = window.open("about:blank", "webmars-cloud-sign-in", "popup,width=520,height=680");
   if (!popup) throw new Error(translateText("Allow the sign-in window to open and try again."));
   dialog.setMessage(translateText("Complete sign-in in the provider window."), "info");
@@ -2291,23 +932,34 @@ async function startCloudSocialLogin(provider, intent, dialog) {
     const start = await cloudRequestJson(`/auth/${provider}/start`, { method: "POST",
       body: { intent, context: window.WebMarsUsage?.getContext?.() || "public" } });
     if (cancelled) return { close: false };
+    if (!isCurrentSession()) return cancelCloudAuthForm();
+    if (typeof start?.state !== "string" || !start.state) throw new Error(translateText("Social sign-in failed. Try again."));
     const target = new URL(start.url);
     const allowedHost = provider === "google" ? "accounts.google.com" : "www.facebook.com";
     if (target.protocol !== "https:" || target.hostname !== allowedHost) throw new Error("Invalid sign-in destination.");
     let result = await new Promise((resolve, reject) => {
       cancelPending = resolve;
-      const apiOrigin = new URL(cloudApiBase, window.location.href).origin;
+      const apiOrigin = new URL(apiBase, window.location.href).origin;
+      const cancelIfStale = () => { if (!isCurrentSession()) resolve("cancelled"); };
       const listener = (event) => {
+        if (!isCurrentSession()) { cancelIfStale(); return; }
         if (event.origin !== apiOrigin || event.source !== popup || event.data?.type !== "webmars-social-auth"
           || event.data?.state !== start.state || event.data?.provider !== provider) return;
         resolve(event.data.status);
       };
       const timer = window.setInterval(() => { if (popup.closed) resolve("cancelled"); }, 700);
       const timeout = window.setTimeout(() => reject(new Error(translateText("Sign-in timed out. Try again."))), 10 * 60 * 1000);
-      cleanup = () => { window.removeEventListener("message", listener); window.clearInterval(timer); window.clearTimeout(timeout); };
+      cleanup = () => {
+        window.removeEventListener("message", listener);
+        window.removeEventListener("webmars:cloud-session-changed", cancelIfStale);
+        window.clearInterval(timer);
+        window.clearTimeout(timeout);
+      };
       window.addEventListener("message", listener);
+      window.addEventListener("webmars:cloud-session-changed", cancelIfStale);
       popup.location.href = target.href;
     });
+    if (!isCurrentSession()) return cancelCloudAuthForm();
     if (result === "cancelled") {
       dialog.setMessage(translateText("Google sign-in cancelled. You can try again."), "info");
       return { close: false };
@@ -2317,9 +969,8 @@ async function startCloudSocialLogin(provider, intent, dialog) {
     dialog.setCancelHandler?.(null);
     dialog.setBusy?.(true);
     if (result === "merge_required" && intent === "link") {
-      cleanup();
-      popup.close();
       const preview = await cloudRequestJson("/auth/merge");
+      if (!isCurrentSession()) return cancelCloudAuthForm();
       const confirmation = await runDialogForm({
         title: translateText("Merge Cloud accounts"),
         message: translateText("Merge {source} into {target}? Transfer {projects} project(s) and {publications} publication(s). Keep {target}'s password and both sign-ins. Same-name projects stay separate.", {
@@ -2332,17 +983,24 @@ async function startCloudSocialLogin(provider, intent, dialog) {
           name: "password", label: translateText("Password"), type: "password", reveal: true, autocomplete: "current-password"
         }] }],
         beforeResolve: async (values, form) => {
+          if (!isCurrentSession()) return cancelCloudAuthForm();
           if (!values.password) { form.setMessage(translateText("Fill in all account fields."), "error"); return { close: false }; }
           form.setBusy(true);
           try {
-            await cloudRequestJson("/auth/merge", { method: "POST", body: { confirm: true, password: values.password } });
+            const payload = await cloudRequestJson("/auth/merge", { method: "POST", body: { confirm: true, password: values.password } });
+            if (!isCurrentSession()) return cancelCloudAuthForm();
+            if (!isCloudAuthUser(payload?.user) || payload.user.id !== accountId) {
+              throw new Error(translateText("Social sign-in failed. Try again."));
+            }
             return { result: { ok: true } };
           } catch (error) {
+            if (!isCurrentSession()) return cancelCloudAuthForm();
             form.setMessage(cloudAuthError(error), "error");
             return { close: false };
           } finally { form.setBusy(false); }
         }
       }, { windowIdPrefix: "window-cloud-merge" });
+      if (!isCurrentSession()) return cancelCloudAuthForm();
       if (!confirmation?.ok) return { close: false };
       result = "linked";
     }
@@ -2356,12 +1014,17 @@ async function startCloudSocialLogin(provider, intent, dialog) {
       throw new Error(translateText(messages[result] || "Social sign-in failed. Try again."));
     }
     const payload = await cloudRequestJson("/me");
-    if (!payload?.authenticated || !payload?.user) throw new Error(translateText("Social sign-in failed. Try again."));
+    if (!isCurrentSession()) return cancelCloudAuthForm();
+    if (payload?.authenticated !== true || !isCloudAuthUser(payload.user) || (intent === "link" && payload.user.id !== accountId)) {
+      throw new Error(translateText("Social sign-in failed. Try again."));
+    }
     if (intent !== "link" && provider === "google" && /^user-[a-f0-9]{12}$/i.test(String(payload.user.username || ""))) {
-      const chosenUser = await chooseCloudUsername(payload.user);
+      const chosenUser = await chooseCloudUsername(payload.user, isCurrentSession);
+      if (!isCurrentSession()) return cancelCloudAuthForm();
       if (chosenUser) payload.user = chosenUser;
       if (!chosenUser) {
         try { await cloudRequestJson("/logout", { method: "POST" }); } catch {}
+        if (!isCurrentSession()) return cancelCloudAuthForm();
         setCloudSessionState("anonymous", null, "");
         dialog.setMessage(translateText("Google sign-in cancelled. You can try again."), "info");
         return { close: false };
@@ -2374,6 +1037,7 @@ async function startCloudSocialLogin(provider, intent, dialog) {
     void refreshCloudProjectSyncDocuments({ render: true, postStatus: true, reason: "login" }).catch(() => {});
     return { close: true, result: { ok: true, value: true } };
   } catch (error) {
+    if (!isCurrentSession()) return cancelCloudAuthForm();
     window.WebMarsUsage?.track("login_error", provider);
     throw error;
   } finally {
@@ -2384,7 +1048,7 @@ async function startCloudSocialLogin(provider, intent, dialog) {
   }
 }
 
-async function chooseCloudUsername(user) {
+async function chooseCloudUsername(user, isCurrentSession = captureCloudAuthScope()) {
   let updatedUser = null;
   const usernameResult = await runDialogForm({
     title: translateText("Choose a username"),
@@ -2393,14 +1057,20 @@ async function chooseCloudUsername(user) {
     width: "430px", height: "220px",
     sections: [{ title: translateText("Username"), fields: [{ name: "username", label: translateText("Username"), autocomplete: "username", value: "" }] }],
     beforeResolve: async (values, form) => {
+      if (!isCurrentSession()) return cancelCloudAuthForm();
       const username = String(values?.username || "").trim();
       if (!username) { form.setMessage(translateText("Username is required."), "error"); return { close: false }; }
       form.setBusy(true);
       try {
         const updated = await cloudRequestJson("/me", { method: "PATCH", body: { username } });
-        updatedUser = updated?.user || { ...user, username };
+        if (!isCurrentSession()) return cancelCloudAuthForm();
+        if (!isCloudAuthUser(updated?.user) || updated.user.id !== user?.id) {
+          throw new Error(translateText("The service could not be reached."));
+        }
+        updatedUser = updated.user;
         return { result: { ok: true, value: true } };
       } catch (error) {
+        if (!isCurrentSession()) return cancelCloudAuthForm();
         if (Number(error?.status) === 409) form.setMessage(translateText("Username already exists. Please choose another username and try again."), "error");
         else form.setMessage(describeCloudError(error, "Could not save the username."), "error");
         return { close: false };
@@ -2454,9 +1124,25 @@ function cloudAuthError(error, registering = false) {
   return describeCloudError(error, registering ? "Cloud user creation failed." : "Cloud login failed.");
 }
 
+function cancelCloudAuthForm() {
+  return { close: true, result: { ok: false, value: false } };
+}
+
+function captureCloudAuthScope(requireSameSession = true) {
+  const apiBase = cloudApiBase;
+  const epoch = cloudSessionEpoch;
+  return () => cloudApiBase === apiBase && (!requireSameSession || cloudSessionEpoch === epoch);
+}
+
+function isCloudAuthUser(user) {
+  return user != null && typeof user === "object" && Number.isSafeInteger(user.id) && user.id > 0;
+}
+
 async function openCloudCredentialsDialog(mode = "login", initial = {}) {
+  const apiBase = cloudApiBase;
   const registering = mode === "register";
   const socialSections = await cloudSocialSections();
+  if (cloudApiBase !== apiBase) return null;
   const fields = [
     ...socialSections.flatMap((section) => section.fields),
     { name: "username", label: translateText(registering ? "Username" : "Username or email"),
@@ -2476,6 +1162,8 @@ async function openCloudCredentialsDialog(mode = "login", initial = {}) {
     cancelLabel: translateText("Cancel"), width: "460px", height: registering ? "440px" : "340px",
     sections: [{ title: translateText("Account"), layout: "table", fields }],
     beforeResolve: async (values, dialog) => {
+      if (cloudApiBase !== apiBase) return cancelCloudAuthForm();
+      const epoch = cloudSessionEpoch;
       const username = String(values?.username || "").trim();
       const email = String(values?.email || "").trim().toLowerCase();
       const password = String(values?.password || "");
@@ -2503,7 +1191,8 @@ async function openCloudCredentialsDialog(mode = "login", initial = {}) {
           body: registering ? { username, email, password } : { username, password }
         });
         if (cancelled) return { close: false };
-        if (!payload?.user) throw new Error(translateText("Cloud login failed."));
+        if (epoch !== cloudSessionEpoch) return cancelCloudAuthForm();
+        if (!isCloudAuthUser(payload?.user)) throw new Error(translateText("Cloud login failed."));
         setCloudSessionState("authenticated", payload.user, "");
         if (registering) window.WebMarsUsage?.track("account_created", "password");
         window.WebMarsUsage?.track("login_success", "password");
@@ -2512,6 +1201,7 @@ async function openCloudCredentialsDialog(mode = "login", initial = {}) {
         return { result: { ok: true, value: true } };
       } catch (error) {
         if (cancelled) return { close: false };
+        if (epoch !== cloudSessionEpoch) return cancelCloudAuthForm();
         window.WebMarsUsage?.track("login_error", "password");
         dialog.setMessage(cloudAuthError(error, registering), "error");
         return { close: false };
@@ -2532,6 +1222,7 @@ async function openCloudRegisterDialog() {
 }
 
 async function openPasswordResetConfirmDialog(emailAddress, options = {}) {
+  const apiBase = cloudApiBase;
   const email = String(emailAddress || "").trim().toLowerCase();
   const result = await runDialogForm({
     title: translateText("Reset Password"),
@@ -2570,10 +1261,15 @@ async function openPasswordResetConfirmDialog(emailAddress, options = {}) {
         {
           type: "button", name: "resend-code", label: translateText("Send a new code"),
           onClick: async (dialog) => {
+            if (cloudApiBase !== apiBase) return cancelCloudAuthForm();
             try {
               await cloudRequestJson("/password-reset/request", { method: "POST", body: { email } });
+              if (cloudApiBase !== apiBase) return cancelCloudAuthForm();
               dialog.setMessage(translateText("If this email belongs to an account, a code has been sent. Check your inbox and spam folder."), "info");
-            } catch (error) { dialog.setMessage(cloudAuthError(error), "error"); }
+            } catch (error) {
+              if (cloudApiBase !== apiBase) return cancelCloudAuthForm();
+              dialog.setMessage(cloudAuthError(error), "error");
+            }
             return { close: false };
           }
         },
@@ -2581,6 +1277,8 @@ async function openPasswordResetConfirmDialog(emailAddress, options = {}) {
       ]
     }],
     beforeResolve: async (values, dialog) => {
+      if (cloudApiBase !== apiBase) return cancelCloudAuthForm();
+      const epoch = cloudSessionEpoch;
       const code = String(values?.code || "").trim();
       const password = String(values?.password || "");
       const repeatPassword = String(values?.repeatPassword || "");
@@ -2598,16 +1296,18 @@ async function openPasswordResetConfirmDialog(emailAddress, options = {}) {
           method: "POST",
           body: { email, code, password }
         });
-        setCloudSessionState("authenticated", payload?.user || { email }, "");
+        if (epoch !== cloudSessionEpoch) return cancelCloudAuthForm();
+        if (!isCloudAuthUser(payload?.user)) throw new Error(translateText("Cloud login failed."));
+        setCloudSessionState("authenticated", payload.user, "");
         void refreshCloudProjectSyncDocuments({ render: true, postStatus: true, reason: "recovery" }).catch(() => {});
         postMarsMessage("Password reset completed. You are signed in.");
       } catch (error) {
-        dialog.setBusy(false);
+        if (epoch !== cloudSessionEpoch) return cancelCloudAuthForm();
         dialog.setMessage(Number(error?.status) === 400
           ? translateText("The code is invalid or expired. Try again or request a new code.")
           : cloudAuthError(error), "error");
         return { close: false };
-      }
+      } finally { dialog.setBusy(false); }
       return undefined;
     }
   }, {
@@ -2617,11 +1317,12 @@ async function openPasswordResetConfirmDialog(emailAddress, options = {}) {
     width: "460px",
     height: "400px"
   });
-  if (result?.route === "recover") return openCloudPasswordResetDialog(email, options);
+  if (result?.route === "recover" && cloudApiBase === apiBase) return openCloudPasswordResetDialog(email, options);
   return result?.ok === true;
 }
 
 async function openCloudPasswordResetDialog(initialEmail = "", options = {}) {
+  const apiBase = cloudApiBase;
   const result = await runDialogForm({
     title: translateText("Forgot Password"),
     message: translateText("Request a code by email or use one you already have."),
@@ -2650,6 +1351,7 @@ async function openCloudPasswordResetDialog(initialEmail = "", options = {}) {
       ]
     }],
     beforeResolve: async (values, dialog) => {
+      if (cloudApiBase !== apiBase) return cancelCloudAuthForm();
       const email = String(values?.email || "").trim().toLowerCase();
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         dialog.setMessage(translateText("Enter a valid email address."), "error");
@@ -2662,11 +1364,12 @@ async function openCloudPasswordResetDialog(initialEmail = "", options = {}) {
           method: "POST",
           body: { email }
         });
+        if (cloudApiBase !== apiBase) return cancelCloudAuthForm();
       } catch (error) {
-        dialog.setBusy(false);
+        if (cloudApiBase !== apiBase) return cancelCloudAuthForm();
         dialog.setMessage(describeCloudError(error, translateText("Could not request a temporary code.")), "error");
         return { close: false };
-      }
+      } finally { dialog.setBusy(false); }
       return undefined;
     }
   }, {
@@ -2676,17 +1379,21 @@ async function openCloudPasswordResetDialog(initialEmail = "", options = {}) {
     width: "460px",
     height: "285px"
   });
-  if (!result?.ok) return false;
+  if (!result?.ok || cloudApiBase !== apiBase) return false;
   const email = String(result.value?.email || "").trim().toLowerCase();
   return openPasswordResetConfirmDialog(email, options);
 }
 
-async function openCloudEmailVerificationDialog() {
+async function openCloudEmailVerificationDialog(isCurrentSession = () => true) {
+  if (!isCurrentSession()) return false;
   if (!await ensureCloudAuthenticated("verifying the account email")) return false;
+  if (!isCurrentSession()) return false;
   if (cloudUser?.emailVerified === true) {
     postMarsMessage("Email address is already verified.");
     return true;
   }
+  const epoch = cloudSessionEpoch;
+  const accountId = cloudUser?.id;
   const result = await runDialogForm({
     title: translateText("Verify Email"),
     message: translateText("Enter the six-digit code sent to your account email."),
@@ -2697,14 +1404,20 @@ async function openCloudEmailVerificationDialog() {
         { name: "code", label: translateText("Temporary code"), inputMode: "numeric", autocomplete: "one-time-code" },
         { type: "button", name: "resend-code", label: translateText("Send a new code"),
           onClick: async (dialog) => {
+            if (epoch !== cloudSessionEpoch) return cancelCloudAuthForm();
             try {
               await cloudRequestJson("/email-verification/request", { method: "POST", body: {} });
+              if (epoch !== cloudSessionEpoch) return cancelCloudAuthForm();
               dialog.setMessage(translateText("A new code has been sent. It replaces the previous code."), "info");
-            } catch (error) { dialog.setMessage(cloudAuthError(error), "error"); }
+            } catch (error) {
+              if (epoch !== cloudSessionEpoch) return cancelCloudAuthForm();
+              dialog.setMessage(cloudAuthError(error), "error");
+            }
             return { close: false };
           } }
       ] }],
     beforeResolve: async (values, dialog) => {
+      if (epoch !== cloudSessionEpoch) return cancelCloudAuthForm();
       const code = String(values?.code || "").trim();
       if (!/^\d{6}$/.test(code)) {
         dialog.setMessage(translateText("Enter the six-digit temporary code."), "error");
@@ -2713,10 +1426,16 @@ async function openCloudEmailVerificationDialog() {
       dialog.setBusy(true);
       try {
         const payload = await cloudRequestJson("/email-verification/confirm", { method: "POST", body: { code } });
-        setCloudSessionState("authenticated", payload?.user || cloudUser, "");
+        if (epoch !== cloudSessionEpoch) return cancelCloudAuthForm();
+        const user = payload?.user;
+        if (!isCloudAuthUser(user) || user.id !== accountId || user.emailVerified !== true) {
+          throw new Error(translateText("The service could not be reached."));
+        }
+        setCloudSessionState("authenticated", user, "", { sameIdentityUpdate: true });
         postMarsMessage("Email address verified.");
         return { result: { ok: true, value: true } };
       } catch (error) {
+        if (epoch !== cloudSessionEpoch) return cancelCloudAuthForm();
         dialog.setMessage(Number(error?.status) === 400
           ? translateText("The code is invalid or expired. Try again or request a new code.")
           : cloudAuthError(error), "error");
@@ -2802,16 +1521,24 @@ function syncOpenProjectBeforeCloudAction() {
   return normalizeProjectData(projectState);
 }
 
+function getCurrentLocalProjectForCloud(rootPath) {
+  const project = findProjectInLibrary(rootPath);
+  if (!project || !projectIsOpen() || projectState.id !== project.id
+      || !isSameProjectRootPath(projectState.rootPath, project.rootPath)) return project;
+  const files = collectProjectFilesFromEditor();
+  const active = resolveProjectOwnedEditorActiveFile(files, editor.getActiveFile());
+  return { ...project, files, activeFileId: active?.id || "" };
+}
+
 function saveActiveFileToBrowser(activeFile) {
   const target = activeFile && typeof activeFile === "object" ? activeFile : editor.getActiveFile();
   if (!target) return { ok: false, reason: "missing" };
   return saveOnlineSourceFile(target.name, target.source);
 }
 
-function persistOpenProjectLocally() {
+function persistOpenProjectLocally(options = {}) {
   if (!projectIsOpen()) return { ok: true, skipped: true };
-  syncProjectFromEditor(true);
-  const ok = persistProjectNow({ syncFromEditor: true });
+  const ok = persistProjectNow({ syncFromEditor: true, savedFileId: options.savedFileId });
   return {
     ok,
     skipped: false
@@ -2820,18 +1547,22 @@ function persistOpenProjectLocally() {
 
 async function saveActiveProjectToCloud(options = {}) {
   if (!ensureProjectOpenForAction("saving the active project")) return { ok: false, cancelled: true };
+  const original = projectState;
   if (!await ensureCloudAuthenticated("saving the active project")) return { ok: false, cancelled: true };
+  if (!options.localProject && (!projectIsOpen() || projectState.id !== original.id
+      || !isSameProjectRootPath(projectState.rootPath, original.rootPath))) return { ok: false, cancelled: true };
+  const epoch = cloudSessionEpoch;
 
   setCloudSyncState(true, "");
   try {
     const localProject = normalizeProjectData(options.localProject) || syncOpenProjectBeforeCloudAction();
     const remoteProjects = await listCloudProjects({ includeDocuments: true });
     const remoteByName = chooseLatestRemoteProjectByName(remoteProjects);
-    const result = await saveProjectToCloud(localProject, remoteByName);
+    const result = await saveProjectToCloud(localProject, remoteByName, { epoch });
     window.WebMarsUsage?.track("feature_use", "cloud_save");
     setCloudSyncState(false, "", { updateTimestamp: true });
     renderProjectTree(true);
-    if (options.silentSuccess !== true) {
+    if (options.silentSuccess !== true && !result.preservedOriginal) {
       postMarsMessage("Cloud project saved: {name}.", { name: localProject.rootPath });
     }
     return {
@@ -2840,6 +1571,11 @@ async function saveActiveProjectToCloud(options = {}) {
       name: localProject.rootPath
     };
   } catch (error) {
+    if (epoch !== cloudSessionEpoch) return { ok: false, cancelled: true };
+    if (error?.name === "AbortError") {
+      setCloudSyncState(false, "");
+      return { ok: false, cancelled: true };
+    }
     // A stale version or a name clash is somebody else's work in the way, not a
     // service failure: report it as a conflict and keep the local copy intact.
     if (isCloudStaleVersionError(error)) {
@@ -2864,11 +1600,13 @@ async function saveActiveProjectToCloud(options = {}) {
 
 async function syncSelectedProjectWithCloud(rootPath, direction = "sync") {
   const normalizedRoot = String(rootPath || "").trim();
-  let mode = ["sync", "push", "pull"].includes(direction) ? direction : "sync";
+  const mode = ["sync", "push", "pull"].includes(direction) ? direction : "sync";
   if (!normalizedRoot) return { ok: false, cancelled: true };
+  const targetId = findProjectInLibrary(normalizedRoot)?.id;
   if (!await ensureCloudAuthenticated(mode === "pull" ? "getting the project from the cloud" : mode === "push" ? "sending the project to the cloud" : "synchronizing the project")) {
     return { ok: false, cancelled: true };
   }
+  const epoch = cloudSessionEpoch;
 
   setCloudSyncState(true, "");
   try {
@@ -2877,171 +1615,92 @@ async function syncSelectedProjectWithCloud(rootPath, direction = "sync") {
     }
     const localProject = normalizeProjectData(findProjectInLibrary(normalizedRoot));
     if (!localProject) throw new Error(translateText("The local project could not be found."));
+    if (localProject.id !== targetId) return { ok: false, cancelled: true };
 
     const remoteProjects = await listCloudProjects({ includeDocuments: true });
+    if (epoch !== cloudSessionEpoch) return { ok: false, cancelled: true };
     const remoteByName = chooseLatestRemoteProjectByName(remoteProjects);
     const remoteMeta = remoteByName.get(normalizeProjectRootKey(normalizedRoot));
 
-    if (mode === "push") {
-      const result = await saveProjectToCloud(localProject, remoteByName);
-      postMarsMessage("Project sent to the cloud: {name}.", { name: normalizedRoot });
-      setCloudSyncState(false, "", { updateTimestamp: true });
-      renderProjectTree(true);
-      return { ok: true, direction: "push", created: result.created === true };
+    if (mode !== "pull") {
+      const result = await saveProjectToCloud(localProject, remoteByName, { epoch });
+      if (mode === "push" || !remoteMeta) {
+        if (!result.preservedOriginal) postMarsMessage("Project sent to the cloud: {name}.", { name: normalizedRoot });
+        return { ok: true, direction: "push", created: result.created === true };
+      }
+      return { ok: true, direction: result.direction || "sync", created: result.created === true };
     }
 
     if (!remoteMeta) {
-      if (mode === "pull") {
-        postMarsMessage("[info] No cloud project was found with the name '{name}'.", { name: normalizedRoot });
-        return { ok: false, missing: true };
-      }
-      const result = await saveProjectToCloud(localProject, remoteByName);
-      postMarsMessage("Project sent to the cloud: {name}.", { name: normalizedRoot });
-      return { ok: true, direction: "push", created: result.created === true };
+      postMarsMessage("[info] No cloud project was found with the name '{name}'.", { name: normalizedRoot });
+      return { ok: false, missing: true };
     }
 
     const projectRecord = remoteMeta.project ? remoteMeta : await loadCloudProject(remoteMeta.id);
     const remoteProject = deserializeProjectFromCloudDocument(projectRecord?.project, normalizedRoot);
     if (!remoteProject) throw new Error(translateText("The cloud project is invalid."));
 
-    if (mode === "sync") {
-      const result = await saveProjectToCloud(localProject, remoteByName);
-      return { ok: true, direction: result.direction || "sync", created: result.created === true };
+    const latestLocalCopy = () => {
+      if (epoch !== cloudSessionEpoch) return null;
+      const latest = getCurrentLocalProjectForCloud(normalizedRoot);
+      return latest?.id === targetId ? latest : null;
+    };
+    let reviewed = latestLocalCopy();
+    while (reviewed && buildProjectCloudSyncSummary(reviewed, remoteProject).projectTone !== "green") {
+      const accepted = await runDialogConfirm({
+        title: translateText("Get project from cloud"),
+        message: translateText("Replace the local project '{name}' with the cloud version?", { name: normalizedRoot }),
+        confirmLabel: translateText("Replace local copy"),
+        cancelLabel: translateText("Cancel")
+      }, { windowIdPrefix: "window-cloud-pull-project" });
+      if (!accepted) return { ok: false, cancelled: true };
+      const latest = latestLocalCopy();
+      // A later edit must be reviewed before its local copy is replaced.
+      if (latest && buildProjectCloudSyncSummary(reviewed, latest).projectTone === "green") break;
+      reviewed = latest;
     }
-
-    if (mode === "pull") {
-      const summary = buildProjectCloudSyncSummary(localProject, remoteProject);
-      const changed = summary.projectTone !== "green";
-      if (changed) {
-        const accepted = await runDialogConfirm({
-          title: translateText("Get project from cloud"),
-          message: translateText("Replace the local project '{name}' with the cloud version?", { name: normalizedRoot }),
-          confirmLabel: translateText("Replace local copy"),
-          cancelLabel: translateText("Cancel")
-        }, { windowIdPrefix: "window-cloud-pull-project" });
-        if (!accepted) return { ok: false, cancelled: true };
-      }
-      const imported = importCloudProjectRecord(projectRecord, {
-        open: projectIsOpen() && isSameProjectRootPath(projectState?.rootPath || "", normalizedRoot)
-      });
-      if (!imported) throw new Error(translateText("The cloud project could not be saved locally."));
-      setCloudProjectSyncDocument(normalizedRoot, imported, projectRecord?.etag);
-      postMarsMessage("Project received from the cloud: {name}.", { name: normalizedRoot });
-      return { ok: true, direction: "pull" };
-    }
-
-    const result = await saveProjectToCloud(localProject, remoteByName);
-    postMarsMessage("Project synchronized with the cloud: {name}.", { name: normalizedRoot });
-    return { ok: true, direction: "push", created: result.created === true };
+    if (!reviewed) return { ok: false, cancelled: true };
+    const imported = importCloudProjectRecord(projectRecord, {
+      open: projectIsOpen() && isSameProjectRootPath(projectState?.rootPath || "", normalizedRoot),
+      rootPath: reviewed.rootPath
+    });
+    if (!imported) throw new Error(translateText("The cloud project could not be saved locally."));
+    setCloudProjectSyncDocument(normalizedRoot, imported, projectRecord?.etag);
+    postMarsMessage("Project received from the cloud: {name}.", { name: normalizedRoot });
+    return { ok: true, direction: "pull" };
   } catch (error) {
+    if (error?.name === "AbortError" || epoch !== cloudSessionEpoch) return { ok: false, cancelled: true };
     if (isCloudStaleVersionError(error)) reportCloudSaveConflict(normalizedRoot, error);
     else postMarsMessage("[error] Project synchronization failed: {message}", { message: describeCloudError(error, "Cloud synchronization failed.") });
     return { ok: false, message: String(error?.message || error) };
   } finally {
-    setCloudSyncState(false, "", { updateTimestamp: true });
-    renderProjectTree(true);
-  }
-}
-
-async function openProjectFromCloud() {
-  if (!await ensureCloudAuthenticated("opening a cloud project")) return { ok: false, cancelled: true };
-  try {
-    if (runActive) stopRunLoop();
-    const projects = await listCloudProjects();
-    if (!projects.length) {
-      postMarsMessage("[warn] No cloud projects available.");
-      return { ok: false, empty: true };
+    if (epoch === cloudSessionEpoch) {
+      setCloudSyncState(false, "", { updateTimestamp: true });
+      renderProjectTree(true);
     }
-    const selectedId = await chooseCloudProjectId(projects);
-    if (selectedId == null) return { ok: false, cancelled: true };
-    syncOpenProjectBeforeCloudAction();
-    const projectRecord = await loadCloudProject(selectedId);
-    const imported = importCloudProjectRecord(projectRecord, { open: true });
-    if (!imported) throw new Error("Cloud project payload is invalid.");
-    setCloudProjectSyncDocument(imported.rootPath, imported, projectRecord?.etag);
-    setCloudSyncState(false, "", { updateTimestamp: true });
-    renderProjectTree(true);
-    window.WebMarsUsage?.track("feature_use", "cloud_load");
-    postMarsMessage("Cloud project opened: {name}.", { name: imported.rootPath });
-    return { ok: true, name: imported.rootPath };
-  } catch (error) {
-    const message = describeCloudError(error, "Cloud project open failed.");
-    setCloudSyncState(false, message);
-    postMarsMessage("[error] Cloud project open failed: {message}", { message });
-    return { ok: false, message };
   }
 }
 
 async function syncAllProjectsWithCloud() {
   if (!await ensureCloudAuthenticated("syncing all projects")) return { ok: false, cancelled: true };
+  const epoch = cloudSessionEpoch;
 
   setCloudSyncState(true, "");
   try {
     if (runActive) stopRunLoop();
     syncOpenProjectBeforeCloudAction();
-    const localProjects = Array.isArray(projectLibraryState?.projects) ? projectLibraryState.projects : [];
-    const remoteProjects = await listCloudProjects();
-    const remoteByName = chooseLatestRemoteProjectByName(remoteProjects);
-    let uploaded = 0;
-    let downloaded = 0;
-    let skipped = 0;
-    let conflicted = 0;
-
-    for (let index = 0; index < localProjects.length; index += 1) {
-      const localProject = normalizeProjectData(localProjects[index]);
-      if (!localProject) {
-        skipped += 1;
-        continue;
-      }
-
-      const remoteKey = normalizeProjectRootKey(localProject.rootPath);
-      const remoteMeta = remoteByName.get(remoteKey);
-      if (!remoteMeta) {
-        await saveProjectToCloud(localProject);
-        uploaded += 1;
-        continue;
-      }
-
-      try {
-        const result = await saveProjectToCloud(localProject, remoteByName);
-        if (result.unchanged) skipped += 1;
-        else if (result.direction === "pull") downloaded += 1;
-        else uploaded += 1;
-      } catch (error) {
-        if (!isCloudStaleVersionError(error) && !isCloudDuplicateNameError(error)) throw error;
-        reportCloudSaveConflict(localProject.rootPath, error);
-        conflicted += 1;
-      }
-      remoteByName.delete(remoteKey);
-    }
-
-    for (const remoteMeta of remoteByName.values()) {
-      // A local deletion is not a remote deletion, nor permission to recreate
-      // the removed local copy automatically during a bulk synchronization.
-      let locallyDeleted = false;
-      try {
-        const trash = JSON.parse(window.localStorage.getItem("webmars-project-trash-v1") || "[]");
-        locallyDeleted = Array.isArray(trash) && trash.some((entry) => normalizeProjectRootKey(entry.rootPath) === normalizeProjectRootKey(remoteMeta.name));
-      } catch { /* no readable tombstone */ }
-      if (locallyDeleted) { skipped += 1; continue; }
-      const projectRecord = remoteMeta.project
-        ? remoteMeta
-        : await loadCloudProject(remoteMeta.id);
-      const imported = importCloudProjectRecord(projectRecord, { open: false });
-      if (imported) downloaded += 1;
-      else skipped += 1;
-    }
-
+    const counts = await reconcileProjectLibrary(epoch);
     await refreshCloudProjectSyncDocuments({ render: true });
+    if (epoch !== cloudSessionEpoch) return { ok: false, cancelled: true };
     setCloudSyncState(false, "", { updateTimestamp: true });
-    postMarsMessage("Cloud sync complete: {uploaded} uploaded, {downloaded} downloaded, {skipped} skipped, {conflicted} in conflict.", {
-      uploaded,
-      downloaded,
-      skipped,
-      conflicted
-    });
-    return { ok: true, uploaded, downloaded, skipped, conflicted };
+    postMarsMessage("Cloud sync complete: {uploaded} uploaded, {downloaded} downloaded, {skipped} skipped, {conflicted} in conflict.", counts);
+    return { ok: true, ...counts };
   } catch (error) {
+    if (epoch !== cloudSessionEpoch) return { ok: false, cancelled: true };
+    if (error?.name === "AbortError") {
+      setCloudSyncState(false, "");
+      return { ok: false, cancelled: true };
+    }
     const message = describeCloudError(error, "Cloud sync failed.");
     setCloudSyncState(false, message);
     postMarsMessage("[error] Cloud sync failed: {message}", { message });
@@ -3049,31 +1708,35 @@ async function syncAllProjectsWithCloud() {
   }
 }
 
-function collectProjectFilesFromEditor() {
+function collectProjectFilesFromEditor({ savedFileId, discardFileIds, editorFiles = editor.getFiles() } = {}) {
   const previousFiles = normalizeProjectFiles(projectState?.files);
   const previousById = new Map(previousFiles.map((entry) => [String(entry.id), entry]));
   const previousByPath = new Map(previousFiles.map((entry) => [String(entry.path), entry]));
   const now = Date.now();
-  return normalizeProjectFiles(
-    editor.getFiles()
-      .filter((file) => file?.projectOwned !== false)
-      .map((file) => {
-      const normalizedPath = normalizeProjectPath(file.name, "untitled.s");
-      const previous = previousById.get(String(file.id)) || previousByPath.get(normalizedPath);
-      const source = String(file.source ?? "");
-      const savedSource = String(file.savedSource ?? source);
+  const openFiles = new Map(editorFiles.filter(file => file.projectOwned !== false).map(file => {
+      const path = normalizeProjectPath(file.name, "untitled.s");
+      const previous = previousById.get(String(file.id)) || previousByPath.get(path);
+      const source = String((discardFileIds?.has(file.id) ? file.savedSource : file.source) ?? "");
+      const savedSource = file.id === savedFileId ? source : String(file.savedSource ?? source);
       const changed = !previous
         || String(previous.source ?? "") !== source
         || String(previous.savedSource ?? source) !== savedSource;
-      return {
+      const previousRevision = Number(previous?.updatedAt) || 0;
+      return [file.id, {
         id: file.id,
-        path: normalizedPath,
+        path,
         source,
         savedSource,
-        updatedAt: changed ? now : Number(previous?.updatedAt || now)
-      };
-      })
-  );
+        updatedAt: changed ? Math.max(now, previousRevision + 1) : previousRevision || now
+      }];
+  }));
+  // An editor tab may close independently of its project file.
+  const files = previousFiles.map(file => {
+    const edited = openFiles.get(file.id);
+    openFiles.delete(file.id);
+    return edited || file;
+  });
+  return normalizeProjectFiles([...files, ...openFiles.values()]);
 }
 
 function resolveProjectOwnedEditorActiveFile(projectFiles, activeEditorFile) {
@@ -3114,16 +1777,6 @@ function getProjectLibrarySignature(library) {
       .join("\u0001");
     return `${rootPath}|${updatedAt}|${folderSignature}|${fileSignature}`;
   }).join("\u0002");
-}
-
-function formatProjectTimestamp(value) {
-  const timestamp = Number(value);
-  if (!Number.isFinite(timestamp) || timestamp <= 0) return "";
-  try {
-    return new Date(timestamp).toLocaleString();
-  } catch {
-    return "";
-  }
 }
 
 function countSourceLines(sourceText) {
@@ -3187,103 +1840,6 @@ function ensureProjectLibraryQuota(candidateLibrary, options = {}) {
     ok,
     usageBytes,
     maxBytes: ONLINE_SOURCE_MAX_BYTES
-  };
-}
-
-function computeEditorProjectOwnedUsageBytes(files = []) {
-  return (Array.isArray(files) ? files : [])
-    .filter((file) => file && typeof file === "object" && file.projectOwned !== false)
-    .reduce((total, file) => total + measureProjectSourceBytes(String(file?.source ?? "")), 0);
-}
-
-function clearCloudProjectSyncDocuments() {
-  cloudProjectSyncDocuments.clear();
-  cloudProjectVersionTokens.clear();
-}
-
-function setCloudProjectSyncDocument(rootPath, projectDocument = null, versionToken = "") {
-  const rootKey = normalizeProjectRootKey(rootPath);
-  if (!rootKey) return;
-  if (!projectDocument) {
-    cloudProjectSyncDocuments.delete(rootKey);
-    cloudProjectVersionTokens.delete(rootKey);
-    return;
-  }
-  const normalized = normalizeProjectData(projectDocument);
-  if (!normalized) {
-    cloudProjectSyncDocuments.delete(rootKey);
-    cloudProjectVersionTokens.delete(rootKey);
-    return;
-  }
-  cloudProjectSyncDocuments.set(rootKey, normalized);
-  const token = String(versionToken || "").trim();
-  if (token) cloudProjectVersionTokens.set(rootKey, token);
-  else cloudProjectVersionTokens.delete(rootKey);
-}
-
-function getCloudProjectVersionToken(rootPath) {
-  const rootKey = normalizeProjectRootKey(rootPath);
-  if (!rootKey) return "";
-  return cloudProjectVersionTokens.get(rootKey) || "";
-}
-
-function getCloudProjectSyncDocument(rootPath) {
-  const rootKey = normalizeProjectRootKey(rootPath);
-  if (!rootKey) return null;
-  return cloudProjectSyncDocuments.get(rootKey) || null;
-}
-
-function classifyCloudSyncTone(syncedCount, totalCount, hasRemoteOnly = false) {
-  if (totalCount <= 0) return hasRemoteOnly ? "red" : "green";
-  if (syncedCount <= 0) return "red";
-  if (syncedCount >= totalCount && !hasRemoteOnly) return "green";
-  return "orange";
-}
-
-function buildProjectCloudSyncSummary(localProject, remoteProject) {
-  const localFiles = normalizeProjectFiles(localProject?.files);
-  const remoteFiles = normalizeProjectFiles(remoteProject?.files);
-  const localFolders = normalizeProjectFolderPaths(localProject?.folderPaths, localFiles);
-  const remoteFolders = new Set(normalizeProjectFolderPaths(remoteProject?.folderPaths, remoteFiles));
-  const localPaths = new Set(localFiles.map((file) => normalizeProjectPath(file.path, "untitled.s")));
-  const remoteByPath = new Map(remoteFiles.map((file) => [
-    normalizeProjectPath(file.path, "untitled.s"),
-    String(file.source ?? "")
-  ]));
-  const remoteOnlyPaths = remoteFiles
-    .map((file) => normalizeProjectPath(file.path, "untitled.s"))
-    .filter((path) => !localPaths.has(path));
-  const fileTones = new Map();
-  let syncedFiles = 0;
-
-  localFiles.forEach((file) => {
-    const path = normalizeProjectPath(file.path, "untitled.s");
-    const remoteSource = remoteByPath.get(path);
-    const synced = typeof remoteSource === "string" && remoteSource === String(file.source ?? "");
-    if (synced) syncedFiles += 1;
-    fileTones.set(path, synced ? "green" : "red");
-  });
-
-  const folderTones = new Map();
-  localFolders.forEach((folderPath) => {
-    const localDescendants = localFiles.filter((file) => isPathInsideFolder(file.path, folderPath));
-    const syncedDescendants = localDescendants.filter((file) => fileTones.get(normalizeProjectPath(file.path, "untitled.s")) === "green").length;
-    const hasRemoteOnly = remoteOnlyPaths.some((path) => isPathInsideFolder(path, folderPath));
-    if (!localDescendants.length) {
-      folderTones.set(folderPath, remoteFolders.has(folderPath) && !hasRemoteOnly ? "green" : "red");
-      return;
-    }
-    folderTones.set(folderPath, classifyCloudSyncTone(syncedDescendants, localDescendants.length, hasRemoteOnly));
-  });
-
-  const remoteOnlyFolders = Array.from(remoteFolders).filter((folderPath) => !localFolders.includes(folderPath));
-  const localOnlyFolders = localFolders.filter((folderPath) => !remoteFolders.has(folderPath));
-  return {
-    projectTone: remoteProject
-      ? classifyCloudSyncTone(syncedFiles, localFiles.length, remoteOnlyPaths.length > 0 || remoteOnlyFolders.length > 0 || localOnlyFolders.length > 0)
-      : "red",
-    fileTones,
-    folderTones
   };
 }
 
@@ -3392,6 +1948,37 @@ function replaceProjectInLibrary(previousRootPath, nextProject, options = {}) {
   return normalizedProject;
 }
 
+function parseLocalProjectTrash(raw) {
+  try {
+    const records = raw === null ? null : JSON.parse(raw);
+    return Array.isArray(records) ? records : null;
+  } catch { return null; }
+}
+
+async function hydrateLocalProjectTrash() {
+  try {
+    const storage = window.localStorage;
+    const snapshot = storage.getItem(PROJECT_TRASH_STORAGE_KEY);
+    if (parseLocalProjectTrash(snapshot)) return true;
+
+    const repository = window.WebMarsProjectRepository;
+    const hasDatabase = Boolean(await repository?.ready);
+    const backup = hasDatabase ? await repository.listProjects({ trash: true }) : null;
+    const current = storage.getItem(PROJECT_TRASH_STORAGE_KEY);
+    // Another tab may have restored an item or written an empty, authoritative
+    // snapshot while IndexedDB was being read. Do not resurrect those items.
+    if (parseLocalProjectTrash(current)) return true;
+    if (current !== snapshot) return false;
+    if (hasDatabase && !Array.isArray(backup)) return false;
+    if (!hasDatabase && (current !== null || typeof window.indexedDB !== "undefined")) return false;
+    const recovered = (backup || []).map(({ id, project, deletedAt, deletedFrom }) => ({
+      ...project, id, deletedAt, deletedFrom
+    }));
+    storage.setItem(PROJECT_TRASH_STORAGE_KEY, JSON.stringify(recovered));
+    return true;
+  } catch { return false; }
+}
+
 function removeProjectFromLibrary(rootPath, options = {}) {
   const rootKey = normalizeProjectRootKey(rootPath);
   const projectId = String(options.projectId || "").trim();
@@ -3423,17 +2010,16 @@ function removeProjectFromLibrary(rootPath, options = {}) {
   )) || candidateProjects[0] || null;
   // Keep the recovery copy before touching the live catalogue. If quota or
   // storage access prevents this write, deletion must fail without data loss.
-  const trashKey = "webmars-project-trash-v1";
   let previousTrash;
   try {
-    previousTrash = window.localStorage.getItem(trashKey);
-    const trash = previousTrash ? JSON.parse(previousTrash) : [];
-    if (!Array.isArray(trash)) return false;
+    previousTrash = window.localStorage.getItem(PROJECT_TRASH_STORAGE_KEY);
+    const trash = parseLocalProjectTrash(previousTrash);
+    if (!trash) return false;
     trash.push({ ...removedProject, id: `trash-${Date.now()}-${Math.random().toString(36).slice(2)}`, deletedAt: Date.now(), deletedFrom: "local" });
-    window.localStorage.setItem(trashKey, JSON.stringify(trash));
+    window.localStorage.setItem(PROJECT_TRASH_STORAGE_KEY, JSON.stringify(trash));
   } catch { return false; }
   if (!saveProjectAndLibraryData(candidateActiveProject, candidateLibrary)) {
-    restoreProjectStorageValue(trashKey, previousTrash);
+    restoreProjectStorageValue(PROJECT_TRASH_STORAGE_KEY, previousTrash);
     return false;
   }
   projectLibraryState = candidateLibrary;
@@ -3444,7 +2030,9 @@ function removeProjectFromLibrary(rootPath, options = {}) {
 }
 
 function persistProjectStorageFromLibrary(preferredRootPath = "") {
-  const projects = Array.isArray(projectLibraryState?.projects) ? projectLibraryState.projects : [];
+  const library = loadProjectLibraryData();
+  if (!library) return false;
+  const projects = library.projects;
   if (!projects.length) {
     try {
       window.localStorage.removeItem(PROJECT_STORAGE_KEY);
@@ -3454,11 +2042,12 @@ function persistProjectStorageFromLibrary(preferredRootPath = "") {
     }
   }
   const preferredKey = normalizeProjectRootKey(preferredRootPath);
-  const activeKey = normalizeProjectRootKey(projectLibraryState?.activeRootPath || "");
+  const activeKey = normalizeProjectRootKey(library.activeRootPath);
+  if (preferredKey && preferredKey !== activeKey) return true;
   const preferredProject = projects.find((entry) => normalizeProjectRootKey(entry?.rootPath) === preferredKey)
     || projects.find((entry) => normalizeProjectRootKey(entry?.rootPath) === activeKey)
     || projects[0];
-  return saveProjectData(preferredProject);
+  return saveProjectData(preferredProject, { mirror: false });
 }
 
 function activateProjectInLibrary(rootPath, options = {}) {
@@ -3531,27 +2120,6 @@ function buildProjectTreeModel(project) {
   return root;
 }
 
-function getProjectTreeGlobalLibraryEntries() {
-  const entries = Array.isArray(miniCGlobalLibraryEntries) && miniCGlobalLibraryEntries.length
-    ? miniCGlobalLibraryEntries
-    : MINI_C_GLOBAL_LIBRARY_FALLBACK_ENTRIES;
-  const out = [];
-  const seen = new Set();
-  entries.forEach((entry) => {
-    const normalizedPath = normalizeMiniCLibraryIdentifier(entry?.path || "");
-    if (!normalizedPath) return;
-    if (!MINI_C_LIBRARY_EXTENSION_PATTERN.test(normalizedPath)) return;
-    if (seen.has(normalizedPath)) return;
-    seen.add(normalizedPath);
-    out.push({
-      path: normalizedPath,
-      name: normalizedPath.split("/").pop() || normalizedPath
-    });
-  });
-  out.sort((a, b) => String(a.path || "").localeCompare(String(b.path || ""), undefined, { sensitivity: "base" }));
-  return out;
-}
-
 function buildGlobalLibraryTreeModel() {
   const root = createProjectTreeBranchNode();
   getProjectTreeGlobalLibraryEntries().forEach((entry) => {
@@ -3589,14 +2157,8 @@ function getProjectTreeNodeKey(type, projectRootPath = "", nodePath = "") {
   const nodeType = String(type || "").trim().toLowerCase();
   if (nodeType === "root") return "root:/";
   if (nodeType === "libs-root") return "libs-root:libs";
-  if (nodeType === "project") {
-    return `project:${normalizeProjectRootKey(projectRootPath)}`;
-  }
-  if (nodeType === "folder") {
-    return `folder:${normalizeProjectRootKey(projectRootPath)}:${normalizeProjectFolderPath(nodePath, "folder").toLowerCase()}`;
-  }
-  if (nodeType === "file") {
-    return `file:${normalizeProjectRootKey(projectRootPath)}:${normalizeProjectPath(nodePath, "untitled.s").toLowerCase()}`;
+  if (nodeType === "project" || nodeType === "folder" || nodeType === "file") {
+    return projectFiles.localNodeKey(nodeType, projectRootPath, nodePath);
   }
   if (nodeType === "libs-folder") {
     return `libs-folder:${normalizeMiniCLibraryIdentifier(nodePath)}`;
@@ -3700,7 +2262,7 @@ function collectProjectSelectionFiles(selection) {
 
   if (type === "file") {
     const project = findProjectInLibrary(rootPath);
-    const entry = resolveProjectFileEntry(project, path);
+    const entry = projectFiles.findFile(project, path);
     if (!entry || !entry.file) return [];
     const sourceText = String(entry.file.source ?? "");
     return [{
@@ -4214,7 +2776,7 @@ function persistProjectNow(options = {}) {
   let nextProjectState = normalizeProjectData(projectState) || projectState;
 
   if (wasOpen && syncFromEditor) {
-    const files = collectProjectFilesFromEditor();
+    const files = collectProjectFilesFromEditor(options);
     const active = resolveProjectOwnedEditorActiveFile(files, editor.getActiveFile());
     nextProjectState = normalizeProjectData({
       ...nextProjectState,
@@ -4360,7 +2922,13 @@ function applyProjectStateSnapshot(snapshot) {
 
   const files = mapProjectFilesToEditorFiles(normalized.files);
   if (!files.length) return false;
+  const previousProject = projectState;
+  if (projectIsOpen()) projectState = { ...projectState, files: normalized.files, activeFileId: normalized.activeFileId };
   const activeFile = editor.setFiles(files, normalized.activeFileId || files[0].id);
+  if (!activeFile) {
+    projectState = previousProject;
+    return false;
+  }
   if (normalized.mode) modeController.setMode(normalized.mode);
   else modeController.syncForFileName?.(activeFile?.name || "");
 
@@ -4379,11 +2947,6 @@ function applyProjectStateSnapshot(snapshot) {
       skipLayoutRefresh: false,
       skipDesktopPersist: true
     });
-  }
-
-  if (projectIsOpen()) {
-    projectState.files = normalizeProjectFiles(normalized.files);
-    projectState.activeFileId = String(activeFile?.id || normalized.activeFileId || projectState.files[0]?.id || "");
   }
 
   syncProjectFromEditor(true);
@@ -4482,6 +3045,9 @@ function openProjectWorkspace(nextProject, options = {}) {
   if (!candidateLibrary || !ensureProjectLibraryQuota(candidateLibrary).ok) return false;
   if (!saveProjectAndLibraryData(normalized, candidateLibrary)) return false;
 
+  const projectChanged = !projectIsOpen()
+    || projectState.id !== normalized.id
+    || !isSameProjectRootPath(projectState.rootPath, normalized.rootPath);
   projectState = normalized;
   projectLibraryState = candidateLibrary;
   const projectNodeKey = getProjectTreeNodeKey("project", projectState.rootPath);
@@ -4506,6 +3072,7 @@ function openProjectWorkspace(nextProject, options = {}) {
       savedSource: MINI_C_DEFAULT_TEMPLATE
     }], "project-file-c0");
 
+  if (projectChanged) resetProjectExecution();
   modeController.syncForFileName?.(loadedFile?.name || "", { activate: true });
 
   if (options.applyLayout === true && projectState.layout && typeof windowManager.applySavedLayoutState === "function") {
@@ -4525,9 +3092,11 @@ function openProjectWorkspace(nextProject, options = {}) {
 
 async function closeProjectWorkspace() {
   if (!projectIsOpen()) return false;
+  const { id, rootPath } = projectState;
   const dirtyFiles = editor.getDirtyFiles();
   const ok = await confirmCloseDirtyFiles(dirtyFiles, translateText("Close project?"));
-  if (!ok) return false;
+  if (!ok || !projectIsOpen() || projectState.id !== id
+      || !isSameProjectRootPath(projectState.rootPath, rootPath)) return false;
 
   const nextProjectState = normalizeProjectData({
     ...projectState,
@@ -4551,26 +3120,12 @@ async function closeProjectWorkspace() {
     source: "",
     savedSource: ""
   }], "project-closed-scratch");
+  resetProjectExecution();
   modeController.setMode("project");
   renderProjectTree(true);
   scheduleWorkspacePersist();
   scheduleProjectPersist({ syncFromEditor: false });
   return true;
-}
-
-function resolveProjectFileEntry(project, filePath) {
-  const normalizedPath = normalizeProjectPath(filePath, "untitled.s");
-  const files = Array.isArray(project?.files) ? project.files : [];
-  for (let index = 0; index < files.length; index += 1) {
-    const entry = files[index];
-    const entryPath = normalizeProjectPath(entry?.path || entry?.name, `src/file_${index + 1}.s`);
-    if (entryPath !== normalizedPath) continue;
-    return {
-      path: entryPath,
-      file: entry
-    };
-  }
-  return null;
 }
 
 function classifyProjectFileContent(pathValue, sourceText) {
@@ -4603,6 +3158,8 @@ async function showUnsupportedProjectFileDialog(pathValue, reason) {
   } else if (reason === "corrupted") {
     title = "Corrupted text detected";
     message = "The selected file appears to be corrupted or encoded in an unsupported format.";
+  } else if (reason === "too-large") {
+    message = "The selected file exceeds the local project storage limit.";
   } else if (reason === "unsupported") {
     title = "Unsupported file type";
     message = `Only ${Array.from(SUPPORTED_PROJECT_FILE_EXTENSIONS).sort().join(", ")} files can be opened.`;
@@ -4636,13 +3193,19 @@ function buildReadOnlyTreeFileOriginKey(sourceKind, projectRootPath, filePath) {
   if (normalizedKind === "libs") {
     return `libs:${normalizeMiniCLibraryIdentifier(normalizedPath)}`;
   }
-  return `project:${normalizeProjectRootKey(projectRootPath)}:${normalizedPath.toLowerCase()}`;
+  return `project:${normalizeProjectRootKey(projectRootPath)}:${normalizedPath}`;
 }
 
 function findEditorFileByOriginKey(originKey) {
   const normalizedKey = String(originKey || "").trim();
   if (!normalizedKey) return null;
-  return editor.getFiles().find((file) => String(file.originKey || "").trim() === normalizedKey) || null;
+  return editor.getFiles().find((file) => {
+    if (file.readOnly && file.sourceKind === "project" && file.sourceProjectPath) {
+      // Restored previews can carry older, case-folded origin keys.
+      return buildReadOnlyTreeFileOriginKey(file.sourceKind, file.sourceProjectRootPath, file.sourceProjectPath) === normalizedKey;
+    }
+    return String(file.originKey || "").trim() === normalizedKey;
+  }) || null;
 }
 
 function openReadOnlyTreeFile(options = {}) {
@@ -4704,7 +3267,7 @@ async function openProjectFileFromTree(projectRootPath, filePath) {
     postMarsMessage("[warn] Project '{name}' not found.", { name: rootPath });
     return;
   }
-  const entry = resolveProjectFileEntry(project, normalizedPath);
+  const entry = projectFiles.findFile(project, normalizedPath);
   if (!entry || !entry.file) {
     postMarsMessage("[warn] File '{name}' not found in project.", { name: normalizedPath });
     return;
@@ -4750,10 +3313,12 @@ async function openProjectFileFromTree(projectRootPath, filePath) {
     postMarsMessage("Project loaded: {name}.", { name: project.rootPath });
   }
 
-  let activated = editor.activateFileByName?.(normalizedPath);
-  if (!activated) {
-    activated = editor.openFile(normalizedPath, sourceText, true);
-  }
+  const openFile = editor.getFiles().find(file => file.projectOwned !== false && file.id === entry.file.id);
+  const activated = openFile
+    ? editor.activateFile(openFile.id)
+    : editor.openFile(normalizedPath, sourceText, true, {
+      id: entry.file.id, savedSource: entry.file.savedSource, sourceProjectPath: normalizedPath
+    });
   modeController.syncForFileName?.(activated?.name || normalizedPath, { activate: true });
   modeController.setMode("editor");
   windowManager.focus("window-main");
@@ -4779,32 +3344,40 @@ function applyProjectMutation(projectRootPath, mutate, options = {}) {
   const rootPath = normalizeProjectRootPath(projectRootPath || "project.p");
   const sourceProject = findProjectInLibrary(rootPath);
   if (!sourceProject) return null;
-  const working = normalizeProjectData(sourceProject);
+  const isOpenProject = projectIsOpen() && isSameProjectRootPath(projectState.rootPath, rootPath);
+  const tabs = isOpenProject ? editor.getFiles() : [];
+  const working = normalizeProjectData(isOpenProject
+    ? { ...sourceProject, files: collectProjectFilesFromEditor({ editorFiles: tabs }) }
+    : sourceProject);
   if (!working) return null;
-  const changed = mutate(working);
-  if (!changed) return null;
+  const result = mutate(working);
+  if (!result.ok) return result;
   working.updatedAt = Date.now();
   const normalized = normalizeProjectData(working);
   if (!normalized) return null;
 
-  const isOpenProject = projectIsOpen() && isSameProjectRootPath(projectState.rootPath, rootPath);
   if (isOpenProject) {
     const previousProjectState = projectState;
-    const editorFiles = mapProjectFilesToEditorFiles(normalized.files, editor.getFiles());
+    const projectFilesById = new Map(mapProjectFilesToEditorFiles(normalized.files).map(file => [file.id, file]));
+    const editorFiles = tabs.flatMap(file => {
+      if (file.projectOwned === false) return [file];
+      const updated = projectFilesById.get(file.id);
+      return updated ? [{ ...updated, undoStack: file.undoStack, redoStack: file.redoStack }] : [];
+    });
     const preferredActivePath = String(options.preferredActivePath || editor.getActiveFile()?.name || "");
     const preferredByPath = editorFiles.find((file) => file.name === preferredActivePath);
     const preferredById = editorFiles.find((file) => String(file.id) === String(normalized.activeFileId || ""));
     const nextActiveId = String(preferredByPath?.id || preferredById?.id || editorFiles[0]?.id || "");
-    normalized.activeFileId = nextActiveId;
+    normalized.activeFileId = resolveProjectOwnedEditorActiveFile(normalized.files,
+      editorFiles.find(file => file.id === nextActiveId))?.id || "";
     projectState = normalized;
     if (!persistProjectNow({ syncFromEditor: false })) {
       projectState = previousProjectState;
       return null;
     }
     const active = editor.setFiles(editorFiles, nextActiveId);
-    projectState.activeFileId = String(active?.id || editorFiles[0]?.id || "");
     modeController.syncForFileName?.(active?.name || "", { activate: false });
-    return projectState;
+    return result;
   }
 
   const makeActive = isSameProjectRootPath(projectLibraryState?.activeRootPath || "", rootPath);
@@ -4820,145 +3393,52 @@ function applyProjectMutation(projectRootPath, mutate, options = {}) {
     updateProjectStoreState();
   }
   renderProjectTree(true);
-  return normalized;
-}
-
-function isPathInsideFolder(pathValue, folderPath) {
-  const normalizedPath = normalizeProjectPath(pathValue, "untitled.s");
-  const normalizedFolder = normalizeProjectFolderPath(folderPath, "folder");
-  return normalizedPath.startsWith(`${normalizedFolder}/`);
-}
-
-function resolveUniqueProjectFilePath(project, desiredPath, ignorePath = "") {
-  const normalizedDesired = normalizeProjectPath(desiredPath, "untitled.s");
-  const normalizedIgnore = ignorePath ? normalizeProjectPath(ignorePath, "untitled.s") : "";
-  const existing = new Set(
-    normalizeProjectFiles(project?.files)
-      .map((entry) => normalizeProjectPath(entry.path, "untitled.s"))
-      .filter((entry) => entry && entry !== normalizedIgnore)
-  );
-  if (!existing.has(normalizedDesired)) return normalizedDesired;
-
-  const dot = normalizedDesired.lastIndexOf(".");
-  const stem = dot > 0 ? normalizedDesired.slice(0, dot) : normalizedDesired;
-  const ext = dot > 0 ? normalizedDesired.slice(dot) : "";
-  let suffix = 1;
-  let candidate = normalizedDesired;
-  while (existing.has(candidate)) {
-    candidate = `${stem}_${suffix}${ext}`;
-    suffix += 1;
-  }
-  return candidate;
-}
-
-function normalizeProjectFileBasename(nameValue, fallbackFilePath = "untitled.s") {
-  const raw = String(nameValue || "").trim().replace(/\\/g, "/");
-  const rawBase = raw.split("/").filter(Boolean).pop() || "";
-  const fallbackPath = normalizeProjectPath(fallbackFilePath, "untitled.s");
-  const fallbackBase = projectPathBasename(fallbackPath) || "untitled.s";
-  const fallbackExt = getPathExtension(fallbackBase);
-  let candidate = rawBase || fallbackBase;
-  if (!getPathExtension(candidate) && fallbackExt) {
-    candidate = `${candidate}${fallbackExt}`;
-  }
-  return projectPathBasename(normalizeProjectPath(candidate, fallbackBase));
-}
-
-function buildProjectFileCopyId(existingFiles = []) {
-  const existingIds = new Set(
-    (Array.isArray(existingFiles) ? existingFiles : [])
-      .map((entry) => String(entry?.id || "").trim())
-      .filter(Boolean)
-  );
-  let id = "";
-  do {
-    id = `project-file-copy-${Date.now()}-${Math.floor(Math.random() * 1000000)}`;
-  } while (existingIds.has(id));
-  return id;
+  return result;
 }
 
 async function resolveCopyTargetPathWithPrompt(destinationProject, destinationFolderPath, sourceFilePath) {
-  const destinationFolder = String(destinationFolderPath || "").trim()
-    ? normalizeProjectFolderPath(destinationFolderPath, "folder")
-    : "";
-  const sourceBase = projectPathBasename(normalizeProjectPath(sourceFilePath, "untitled.s"));
-  const existing = new Set(
-    normalizeProjectFiles(destinationProject?.files)
-      .map((entry) => normalizeProjectPath(entry.path, "untitled.s"))
-  );
-  const makeTargetPath = (baseName) => (
-    destinationFolder
-      ? normalizeProjectPath(`${destinationFolder}/${baseName}`, sourceBase)
-      : normalizeProjectPath(baseName, sourceBase)
-  );
-
-  let targetPath = makeTargetPath(sourceBase);
-  if (!existing.has(targetPath)) return targetPath;
-
-  const dot = sourceBase.lastIndexOf(".");
-  const stem = dot > 0 ? sourceBase.slice(0, dot) : sourceBase;
-  const ext = dot > 0 ? sourceBase.slice(dot) : "";
-  let suggestedBase = `${stem}_copy${ext}`;
-
-  while (existing.has(targetPath)) {
+  const target = projectFiles.copyDestination(destinationProject, destinationFolderPath, sourceFilePath);
+  if (target.blocked) return null;
+  let { path, occupied, suggestion } = target;
+  while (occupied) {
     const candidate = await requestTextDialog(
       "Copy File",
       translateText("A file with this name already exists in destination folder. New file name"),
-      suggestedBase,
+      suggestion,
       {
         confirmLabel: "Copy",
         cancelLabel: "Cancel"
       }
     );
     if (candidate == null) return null;
-    const nextBase = normalizeProjectFileBasename(candidate, sourceBase);
-    targetPath = makeTargetPath(nextBase);
-    suggestedBase = nextBase;
-    if (existing.has(targetPath)) {
+    const next = target.candidate(candidate);
+    path = next.path;
+    occupied = next.occupied;
+    suggestion = next.basename;
+    if (occupied) {
       postMarsMessage("[warn] A file with that name already exists in destination folder.");
     }
   }
 
-  return targetPath;
+  return path;
 }
 
 function moveProjectFileToFolder(projectRootPath, filePath, destinationFolderPath = "") {
   const rootPath = normalizeProjectRootPath(projectRootPath || "project.p");
   const normalizedFilePath = normalizeProjectPath(filePath, "untitled.s");
-  const destinationFolder = String(destinationFolderPath || "").trim()
-    ? normalizeProjectFolderPath(destinationFolderPath, "folder")
-    : "";
-  const basename = projectPathBasename(normalizedFilePath);
-  const targetPathRaw = destinationFolder ? `${destinationFolder}/${basename}` : basename;
-
-  let resolvedTargetPath = "";
-  const updated = applyProjectMutation(rootPath, (project) => {
-    const files = normalizeProjectFiles(project.files);
-    const index = files.findIndex((entry) => normalizeProjectPath(entry.path, "untitled.s") === normalizedFilePath);
-    if (index < 0) return false;
-    const uniqueTarget = resolveUniqueProjectFilePath(project, targetPathRaw, normalizedFilePath);
-    if (uniqueTarget === normalizedFilePath) return false;
-    files[index] = {
-      ...files[index],
-      path: uniqueTarget,
-      updatedAt: Date.now()
-    };
-    project.files = files;
-    resolvedTargetPath = uniqueTarget;
-    return true;
-  }, {
-    preferredActivePath: normalizedFilePath
-  });
-
-  if (!updated || !resolvedTargetPath) return null;
+  const result = applyProjectMutation(rootPath,
+    project => projectFiles.moveFile(project, normalizedFilePath, destinationFolderPath),
+    { preferredActivePath: normalizedFilePath }
+  );
+  if (!result?.ok) return null;
   setProjectTreeSelection({
     type: "file",
     rootPath,
-    path: resolvedTargetPath,
+    path: result.path,
     readOnly: false
   });
   renderProjectTree(true);
-  return resolvedTargetPath;
+  return result.path;
 }
 
 async function copyProjectFileToProjectFolder(sourceProjectRootPath, sourceFilePath, destinationProjectRootPath, destinationFolderPath = "") {
@@ -4971,7 +3451,7 @@ async function copyProjectFileToProjectFolder(sourceProjectRootPath, sourceFileP
     postMarsMessage("[warn] Source project '{name}' not found.", { name: sourceRootPath });
     return null;
   }
-  const sourceEntry = resolveProjectFileEntry(sourceProject, normalizedSourcePath);
+  const sourceEntry = projectFiles.findFile(sourceProject, normalizedSourcePath);
   if (!sourceEntry || !sourceEntry.file) {
     postMarsMessage("[warn] File '{name}' not found in source project.", { name: normalizedSourcePath });
     return null;
@@ -4990,28 +3470,8 @@ async function copyProjectFileToProjectFolder(sourceProjectRootPath, sourceFileP
   );
   if (!targetPath) return null;
 
-  const copiedSource = String(sourceEntry.file.source ?? "");
-  const copiedSavedSource = typeof sourceEntry.file.savedSource === "string"
-    ? String(sourceEntry.file.savedSource)
-    : copiedSource;
-  const updated = applyProjectMutation(destinationRootPath, (project) => {
-    const files = normalizeProjectFiles(project.files);
-    if (files.some((entry) => normalizeProjectPath(entry.path, "untitled.s") === targetPath)) {
-      return false;
-    }
-    const id = buildProjectFileCopyId(files);
-    files.push({
-      id,
-      path: targetPath,
-      source: copiedSource,
-      savedSource: copiedSavedSource,
-      updatedAt: Date.now()
-    });
-    project.files = files;
-    return true;
-  });
-
-  if (!updated) {
+  const result = applyProjectMutation(destinationRootPath, project => projectFiles.copyFile(project, sourceEntry.file, targetPath));
+  if (!result?.ok) {
     postMarsMessage("[warn] Failed to copy file to destination project.");
     return null;
   }
@@ -5044,6 +3504,15 @@ function resolveNewProjectFileTemplate(path) {
   return "";
 }
 
+function createEditorProjectFile(path, source) {
+  const name = projectFiles.availableNewFilePath(projectState, path, editor.getFiles());
+  if (!name) {
+    postMarsMessage("[warn] A file with that name already exists.");
+    return null;
+  }
+  return editor.createFile({ name, source });
+}
+
 async function handleProjectTreeCreateFileAction() {
   if (!ensureProjectOpenForAction("creating files")) return;
   if (runActive) stopRunLoop();
@@ -5067,7 +3536,7 @@ async function handleProjectTreeCreateFileAction() {
     return;
   }
 
-  const created = editor.createFile({ name: path, source: resolveNewProjectFileTemplate(path) });
+  const created = createEditorProjectFile(path, resolveNewProjectFileTemplate(path));
   if (!created) return;
   modeController.syncForFileName?.(created.name || path, { activate: true });
   windowManager.focus("window-main");
@@ -5108,23 +3577,9 @@ async function handleProjectTreeCreateFolderAction() {
     "new_folder"
   );
 
-  let reason = "";
-  const updated = applyProjectMutation(rootPath, (project) => {
-    const allFolders = new Set(normalizeProjectFolderPaths(project.folderPaths, project.files));
-    if (allFolders.has(folderPath)) {
-      reason = "exists";
-      return false;
-    }
-    project.folderPaths = [
-      ...(Array.isArray(project.folderPaths) ? project.folderPaths : []),
-      folderPath
-    ];
-    return true;
-  });
-  if (!updated) {
-    if (reason === "exists") {
-      postMarsMessage("[warn] Folder already exists: {name}.", { name: folderPath });
-    }
+  const result = applyProjectMutation(rootPath, project => projectFiles.createFolder(project, folderPath));
+  if (!result?.ok) {
+    if (result?.reason === "exists") postMarsMessage("[warn] Folder already exists: {name}.", { name: folderPath });
     return;
   }
   setProjectTreeSelection({
@@ -5218,33 +3673,11 @@ async function handleProjectTreeRenameAction() {
     );
     if (nextPath === oldPath) return;
 
-    let reason = "";
-    const updated = applyProjectMutation(rootPath, (project) => {
-      const files = normalizeProjectFiles(project.files);
-      const index = files.findIndex((entry) => normalizeProjectPath(entry.path, "untitled.s") === oldPath);
-      if (index < 0) {
-        reason = "missing";
-        return false;
-      }
-      const exists = files.some((entry, cursor) => (
-        cursor !== index && normalizeProjectPath(entry.path, "untitled.s") === nextPath
-      ));
-      if (exists) {
-        reason = "exists";
-        return false;
-      }
-      files[index] = {
-        ...files[index],
-        path: nextPath,
-        updatedAt: Date.now()
-      };
-      project.files = files;
-      return true;
-    }, {
+    const result = applyProjectMutation(rootPath, project => projectFiles.renameFile(project, oldPath, nextPath), {
       preferredActivePath: oldPath
     });
-    if (!updated) {
-      if (reason === "exists") postMarsMessage("[warn] A file with that name already exists.");
+    if (!result?.ok) {
+      if (result?.reason === "exists") postMarsMessage("[warn] A file with that name already exists.");
       return;
     }
     setProjectTreeSelection({
@@ -5280,37 +3713,9 @@ async function handleProjectTreeRenameAction() {
     return;
   }
 
-  let reason = "";
-  const updated = applyProjectMutation(rootPath, (project) => {
-    const allFolders = normalizeProjectFolderPaths(project.folderPaths, project.files);
-    if (allFolders.includes(nextFolder)) {
-      reason = "exists";
-      return false;
-    }
-    const files = normalizeProjectFiles(project.files).map((entry) => {
-      const currentPath = normalizeProjectPath(entry.path, "untitled.s");
-      if (!isPathInsideFolder(currentPath, oldFolder)) return entry;
-      const suffix = currentPath.slice(oldFolder.length + 1);
-      return {
-        ...entry,
-        path: normalizeProjectPath(`${nextFolder}/${suffix}`, projectPathBasename(currentPath)),
-        updatedAt: Date.now()
-      };
-    });
-    const folderPaths = (Array.isArray(project.folderPaths) ? project.folderPaths : [])
-      .map((folderPath) => {
-        const normalizedFolder = normalizeProjectFolderPath(folderPath, "folder");
-        if (normalizedFolder === oldFolder) return nextFolder;
-        if (!normalizedFolder.startsWith(`${oldFolder}/`)) return normalizedFolder;
-        const suffix = normalizedFolder.slice(oldFolder.length + 1);
-        return normalizeProjectFolderPath(`${nextFolder}/${suffix}`, suffix || "folder");
-      });
-    project.files = files;
-    project.folderPaths = folderPaths;
-    return true;
-  });
-  if (!updated) {
-    if (reason === "exists") postMarsMessage("[warn] A folder with that name already exists.");
+  const result = applyProjectMutation(rootPath, project => projectFiles.renameFolder(project, oldFolder, nextFolder));
+  if (!result?.ok) {
+    if (result?.reason === "exists") postMarsMessage("[warn] A folder with that name already exists.");
     return;
   }
   setProjectTreeSelection({
@@ -5321,76 +3726,6 @@ async function handleProjectTreeRenameAction() {
   });
   renderProjectTree(true);
   postMarsMessage("Renamed folder: {from} -> {to}.", { from: oldFolder, to: nextFolder });
-}
-
-function buildProjectTreeBulkDeletePlan(selectedNodes = []) {
-  const deduped = new Map();
-  (Array.isArray(selectedNodes) ? selectedNodes : []).forEach((selection) => {
-    if (!selection || typeof selection !== "object") return;
-    if (selection.readOnly === true) return;
-    const type = String(selection.type || "").trim();
-    if (type !== "project" && type !== "folder" && type !== "file") return;
-    const rootPath = normalizeProjectRootPath(selection.rootPath || "project.p");
-    const path = type === "project"
-      ? ""
-      : (type === "folder"
-        ? normalizeProjectFolderPath(selection.path, "folder")
-        : normalizeProjectPath(selection.path, "untitled.s"));
-    const key = getProjectTreeNodeKey(type, rootPath, path);
-    deduped.set(key, {
-      key,
-      type,
-      rootPath,
-      path,
-      readOnly: false
-    });
-  });
-
-  const projects = [];
-  const selectedProjectKeys = new Set();
-  deduped.forEach((selection) => {
-    if (selection.type !== "project") return;
-    const rootKey = normalizeProjectRootKey(selection.rootPath);
-    if (selectedProjectKeys.has(rootKey)) return;
-    selectedProjectKeys.add(rootKey);
-    projects.push(selection.rootPath);
-  });
-
-  const grouped = new Map();
-  deduped.forEach((selection) => {
-    if (selection.type === "project") return;
-    const rootKey = normalizeProjectRootKey(selection.rootPath);
-    if (selectedProjectKeys.has(rootKey)) return;
-    if (!grouped.has(rootKey)) {
-      grouped.set(rootKey, {
-        rootPath: selection.rootPath,
-        folders: [],
-        files: []
-      });
-    }
-    if (selection.type === "folder") grouped.get(rootKey).folders.push(selection.path);
-    if (selection.type === "file") grouped.get(rootKey).files.push(selection.path);
-  });
-
-  grouped.forEach((group) => {
-    const folderPaths = Array.from(new Set(group.folders))
-      .sort((left, right) => left.length - right.length);
-      group.folders = folderPaths.filter((folderPath, index) => (
-        !folderPaths.slice(0, index).some((ancestorPath) => folderPath.startsWith(`${ancestorPath}/`))
-      ));
-    group.files = Array.from(new Set(group.files)).filter((filePath) => (
-      !group.folders.some((folderPath) => isPathInsideFolder(filePath, folderPath))
-    ));
-  });
-
-  const totalCount = projects.length + [...grouped.values()].reduce((total, group) => (
-    total + group.folders.length + group.files.length
-  ), 0);
-  return {
-    projects,
-    grouped,
-    totalCount
-  };
 }
 
 function resetProjectStateAfterDeletingOpenProject() {
@@ -5432,13 +3767,18 @@ function resetProjectStateAfterDeletingOpenProject() {
     source: "",
     savedSource: ""
   }], "project-closed-scratch");
+  resetProjectExecution();
   modeController.setMode("project");
   scheduleWorkspacePersist();
 }
 
 async function handleProjectTreeBulkDeleteAction(selectedNodes = []) {
-  const plan = buildProjectTreeBulkDeletePlan(selectedNodes);
+  const plan = projectFiles.buildDeletePlan(selectedNodes);
   if (plan.totalCount <= 0) return;
+  if (plan.projects.length && !await hydrateLocalProjectTrash()) {
+    postMarsMessage("[error] Failed to save to browser storage.");
+    return;
+  }
 
   const deletingOpenProject = plan.projects.some((rootPath) => (
     projectIsOpen() && isSameProjectRootPath(projectState?.rootPath || "", rootPath)
@@ -5464,44 +3804,11 @@ async function handleProjectTreeBulkDeleteAction(selectedNodes = []) {
   });
 
   plan.grouped.forEach((group) => {
-    let reason = "";
-    const updated = applyProjectMutation(group.rootPath, (project) => {
-      const files = normalizeProjectFiles(project.files);
-      const previousFolderCount = Array.isArray(project.folderPaths) ? project.folderPaths.length : 0;
-      const nextFiles = files.filter((entry) => {
-        const normalizedPath = normalizeProjectPath(entry.path, "untitled.s");
-        if (group.files.includes(normalizedPath)) return false;
-        if (group.folders.some((folderPath) => isPathInsideFolder(normalizedPath, folderPath))) return false;
-        return true;
-      });
-      const removedFileCount = files.length - nextFiles.length;
-      if (removedFileCount > 0 && nextFiles.length <= 0) {
-        reason = "last-file";
-        return false;
-      }
-      const nextFolders = (Array.isArray(project.folderPaths) ? project.folderPaths : [])
-        .filter((entry) => {
-          const normalizedFolder = normalizeProjectFolderPath(entry, "folder");
-          return !group.folders.some((folderPath) => (
-            normalizedFolder === folderPath || normalizedFolder.startsWith(`${folderPath}/`)
-          ));
-        });
-      const removedActive = files.some((entry) => (
-        String(entry.id || "") === String(project.activeFileId || "")
-        && (
-          group.files.includes(normalizeProjectPath(entry.path, "untitled.s"))
-          || group.folders.some((folderPath) => isPathInsideFolder(entry.path, folderPath))
-        )
-      ));
-      if (removedActive) project.activeFileId = String(nextFiles[0]?.id || "");
-      project.files = nextFiles;
-      project.folderPaths = nextFolders;
-      return removedFileCount > 0 || nextFolders.length !== previousFolderCount;
-    }, {
+    const result = applyProjectMutation(group.rootPath, project => projectFiles.deleteEntries(project, group), {
       preferredActivePath: editor.getActiveFile()?.name || ""
     });
-    if (!updated) {
-      if (reason === "last-file") hadLastFileWarning = true;
+    if (!result?.ok) {
+      if (result?.reason === "last-file") hadLastFileWarning = true;
       return;
     }
     deletedCount += group.files.length + group.folders.length;
@@ -5536,6 +3843,10 @@ async function handleProjectTreeDeleteAction() {
   }
   const rootPath = normalizeProjectRootPath(selected.rootPath || "project.p");
   if (selected.type === "project") {
+    if (!await hydrateLocalProjectTrash()) {
+      postMarsMessage("[error] Failed to save to browser storage.");
+      return;
+    }
     const project = findProjectInLibrary(rootPath);
     if (!project) {
       postMarsMessage("[warn] Project '{name}' not found.", { name: rootPath });
@@ -5554,48 +3865,7 @@ async function handleProjectTreeDeleteAction() {
     const removed = removeProjectFromLibrary(rootPath);
     if (!removed) return;
 
-    if (isOpenSelectedProject) {
-      const libraryProjects = Array.isArray(projectLibraryState?.projects) ? projectLibraryState.projects : [];
-      const fallbackProject = libraryProjects.find((entry) => (
-        normalizeProjectRootKey(entry?.rootPath) === normalizeProjectRootKey(projectLibraryState?.activeRootPath || "")
-      )) || libraryProjects[0] || null;
-      if (fallbackProject) {
-        projectState = normalizeProjectData({
-          ...fallbackProject,
-          isOpen: false,
-          settings: {
-            ...(store.getState().preferences || preferences)
-          },
-          updatedAt: Date.now()
-        }) || projectState;
-      } else {
-        projectState = normalizeProjectData({
-          version: PROJECT_SCHEMA_VERSION,
-          isOpen: false,
-          name: "project",
-          description: "",
-          rootPath: normalizeProjectRootPath("project", "project"),
-          folderPaths: [],
-          files: [],
-          activeFileId: "",
-          settings: {
-            ...(store.getState().preferences || preferences)
-          },
-          layout: null,
-          states: Array.from({ length: PROJECT_STATE_SLOT_COUNT }, () => null),
-          updatedAt: Date.now()
-        }) || projectState;
-      }
-      updateProjectStoreState();
-      editor.setFiles([{
-        id: "project-closed-scratch",
-        name: "untitled.s",
-        source: "",
-        savedSource: ""
-      }], "project-closed-scratch");
-      modeController.setMode("project");
-      scheduleWorkspacePersist();
-    }
+    if (isOpenSelectedProject) resetProjectStateAfterDeletingOpenProject();
 
     if (!persistProjectStorageFromLibrary(projectLibraryState?.activeRootPath || "")) {
       postMarsMessage("[error] Failed to save to browser storage.");
@@ -5615,30 +3885,11 @@ async function handleProjectTreeDeleteAction() {
     });
     if (!confirm) return;
 
-    let reason = "";
-    const updated = applyProjectMutation(rootPath, (project) => {
-      const files = normalizeProjectFiles(project.files);
-      const index = files.findIndex((entry) => normalizeProjectPath(entry.path, "untitled.s") === filePath);
-      if (index < 0) {
-        reason = "missing";
-        return false;
-      }
-      if (files.length <= 1) {
-        reason = "last-file";
-        return false;
-      }
-      const removed = files[index];
-      const nextFiles = files.filter((_, cursor) => cursor !== index);
-      if (String(project.activeFileId || "") === String(removed.id || "")) {
-        project.activeFileId = String(nextFiles[0]?.id || "");
-      }
-      project.files = nextFiles;
-      return true;
-    }, {
+    const result = applyProjectMutation(rootPath, project => projectFiles.deleteEntries(project, { files: [filePath] }), {
       preferredActivePath: editor.getActiveFile()?.name || ""
     });
-    if (!updated) {
-      if (reason === "last-file") postMarsMessage("[warn] Keep at least one file in the project.");
+    if (!result?.ok) {
+      if (result?.reason === "last-file") postMarsMessage("[warn] Keep at least one file in the project.");
       return;
     }
     setProjectTreeSelection(null);
@@ -5658,32 +3909,11 @@ async function handleProjectTreeDeleteAction() {
   );
   if (!confirm) return;
 
-  let reason = "";
-  const updated = applyProjectMutation(rootPath, (project) => {
-    const files = normalizeProjectFiles(project.files);
-    const filesToRemove = files.filter((entry) => isPathInsideFolder(entry.path, folderPath));
-    const remainingCount = files.length - filesToRemove.length;
-    if (filesToRemove.length > 0 && remainingCount <= 0) {
-      reason = "last-file";
-      return false;
-    }
-    const nextFiles = files.filter((entry) => !isPathInsideFolder(entry.path, folderPath));
-    const nextFolders = (Array.isArray(project.folderPaths) ? project.folderPaths : [])
-      .filter((entry) => {
-        const normalizedFolder = normalizeProjectFolderPath(entry, "folder");
-        return normalizedFolder !== folderPath && !normalizedFolder.startsWith(`${folderPath}/`);
-      });
-    const previousFolderCount = Array.isArray(project.folderPaths) ? project.folderPaths.length : 0;
-    const removedActive = filesToRemove.some((entry) => String(entry.id || "") === String(project.activeFileId || ""));
-    if (removedActive) project.activeFileId = String(nextFiles[0]?.id || "");
-    project.files = nextFiles;
-    project.folderPaths = nextFolders;
-    return filesToRemove.length > 0 || nextFolders.length !== previousFolderCount;
-  }, {
+  const result = applyProjectMutation(rootPath, project => projectFiles.deleteEntries(project, { folders: [folderPath] }), {
     preferredActivePath: editor.getActiveFile()?.name || ""
   });
-  if (!updated) {
-    if (reason === "last-file") postMarsMessage("[warn] Keep at least one file in the project.");
+  if (!result?.ok) {
+    if (result?.reason === "last-file") postMarsMessage("[warn] Keep at least one file in the project.");
     return;
   }
   setProjectTreeSelection(null);
@@ -5711,29 +3941,6 @@ projectFileManagerViews = [refs.project?.mainTree, refs.project?.toolTree]
   .map((host) => createProjectFileManagerView(host));
 
 renderProjectTree(true);
-
-function buildServerDraftPayload(payload) {
-  const files = Array.isArray(payload?.files) ? payload.files : [];
-  const windowState = payload?.windowState && typeof payload.windowState === "object" ? payload.windowState : null;
-  const windowEntries = Array.isArray(windowState?.windows) ? windowState.windows : [];
-  const openToolIds = windowEntries
-    .filter((entry) => entry && typeof entry === "object" && entry.hidden !== true && String(entry.toolId || "").trim().length)
-    .map((entry) => String(entry.toolId || "").trim());
-  return {
-    version: 1,
-    updatedAt: payload?.updatedAt || Date.now(),
-    activeFileId: payload?.activeFileId || "",
-    files: files.map((file) => ({
-      id: String(file.id || ""),
-      name: String(file.name || ""),
-      bytes: String(file.source || "").length
-    })),
-    windows: {
-      total: windowEntries.length,
-      openToolIds
-    }
-  };
-}
 
 function getCurrentProgramName() {
   const active = editor.getActiveFile?.();
@@ -5873,180 +4080,13 @@ function postExecutionError(actionLabel, message, faultGroup, faultDetail = "run
   messagesPane.selectMarsTab?.();
 }
 
-let audioContext = null;
-const MIDI_MAX_ACTIVE_VOICES = 32;
-const activeMidiVoices = [];
-
-// General MIDI groups instruments in sixteen families of eight patches. Web
-// Audio does not ship a SoundFont, so each family gets a small subtractive
-// synthesis voice instead of pretending every patch is the same sine wave.
-// The patch within a family also changes detune and filter colour slightly.
-const MIDI_FAMILY_PROFILES = Object.freeze([
-  { waves: ["triangle", "sine"], harmonic: 2, mix: [0.78, 0.22], attack: 0.004, decay: 0.18, sustain: 0.28, release: 0.16, cutoff: 5200 }, // Piano
-  { waves: ["sine", "triangle"], harmonic: 3, mix: [0.68, 0.32], attack: 0.002, decay: 0.12, sustain: 0.18, release: 0.22, cutoff: 7600 }, // Chromatic percussion
-  { waves: ["square", "sine"], harmonic: 2, mix: [0.30, 0.70], attack: 0.025, decay: 0.08, sustain: 0.78, release: 0.18, cutoff: 4200 }, // Organ
-  { waves: ["triangle", "sawtooth"], harmonic: 2, mix: [0.72, 0.28], attack: 0.003, decay: 0.15, sustain: 0.30, release: 0.12, cutoff: 3600 }, // Guitar
-  { waves: ["square", "triangle"], harmonic: 0.5, mix: [0.34, 0.66], attack: 0.008, decay: 0.12, sustain: 0.62, release: 0.12, cutoff: 1500 }, // Bass
-  { waves: ["sawtooth", "triangle"], harmonic: 1, mix: [0.46, 0.54], attack: 0.12, decay: 0.14, sustain: 0.72, release: 0.34, cutoff: 4300, spread: 7 }, // Strings
-  { waves: ["sawtooth", "sine"], harmonic: 1, mix: [0.42, 0.58], attack: 0.09, decay: 0.16, sustain: 0.70, release: 0.38, cutoff: 5000, spread: 5 }, // Ensemble
-  { waves: ["sawtooth", "square"], harmonic: 1, mix: [0.66, 0.34], attack: 0.035, decay: 0.10, sustain: 0.68, release: 0.20, cutoff: 2800 }, // Brass
-  { waves: ["square", "triangle"], harmonic: 2, mix: [0.64, 0.36], attack: 0.018, decay: 0.08, sustain: 0.64, release: 0.16, cutoff: 3300 }, // Reed
-  { waves: ["sine", "triangle"], harmonic: 2, mix: [0.76, 0.24], attack: 0.035, decay: 0.06, sustain: 0.76, release: 0.22, cutoff: 6800 }, // Pipe
-  { waves: ["sawtooth", "square"], harmonic: 2, mix: [0.62, 0.38], attack: 0.006, decay: 0.08, sustain: 0.66, release: 0.12, cutoff: 7200, spread: 4 }, // Synth lead
-  { waves: ["sawtooth", "triangle"], harmonic: 1, mix: [0.38, 0.62], attack: 0.22, decay: 0.20, sustain: 0.68, release: 0.55, cutoff: 3900, spread: 10 }, // Synth pad
-  { waves: ["sine", "sawtooth"], harmonic: 1.5, mix: [0.55, 0.45], attack: 0.05, decay: 0.18, sustain: 0.46, release: 0.45, cutoff: 6200, spread: 14 }, // Synth effects
-  { waves: ["triangle", "square"], harmonic: 2, mix: [0.74, 0.26], attack: 0.004, decay: 0.14, sustain: 0.32, release: 0.18, cutoff: 4700 }, // Ethnic
-  { waves: ["triangle", "sine"], harmonic: 4, mix: [0.58, 0.42], attack: 0.001, decay: 0.08, sustain: 0.12, release: 0.10, cutoff: 8000 }, // Percussive
-  { waves: ["square", "sawtooth"], harmonic: 1.25, mix: [0.50, 0.50], attack: 0.012, decay: 0.12, sustain: 0.48, release: 0.30, cutoff: 6000, spread: 18 } // Sound effects
-]);
-
-function ensureAudioContext() {
-  if (audioContext) return audioContext;
-  if (typeof window === "undefined") return null;
-  const AudioCtor = window.AudioContext || window.webkitAudioContext;
-  if (typeof AudioCtor !== "function") return null;
-  try {
-    audioContext = new AudioCtor();
-  } catch {
-    audioContext = null;
-  }
-  return audioContext;
-}
-
-function unlockMidiAudio() {
-  const context = ensureAudioContext();
-  if (context?.state === "suspended" && typeof context.resume === "function") {
-    context.resume().catch(() => {});
-  }
-  return context;
-}
-
-function stopOldestMidiVoice(context) {
-  while (activeMidiVoices.length && activeMidiVoices[0].stopAt <= context.currentTime) {
-    activeMidiVoices.shift();
-  }
-  if (activeMidiVoices.length < MIDI_MAX_ACTIVE_VOICES) return;
-  const oldest = activeMidiVoices.shift();
-  oldest?.oscillators?.forEach((oscillator) => {
-    try { oscillator.stop(context.currentTime + 0.005); } catch { /* already stopped */ }
-  });
-}
-
-function playMidiTone(payload) {
-  const context = unlockMidiAudio();
-  if (!context) return;
-
-  const pitch = payload.pitch | 0;
-  const instrument = Math.max(0, Math.min(127, payload.instrument | 0));
-  const durationMs = Math.max(16, payload.duration | 0);
-  const volume = Math.max(0, Math.min(127, payload.volume | 0)) / 127;
-  const frequency = 440 * Math.pow(2, (pitch - 69) / 12);
-
-  if (!Number.isFinite(frequency) || frequency <= 0) return;
-
-  stopOldestMidiVoice(context);
-  const profile = MIDI_FAMILY_PROFILES[Math.floor(instrument / 8)] || MIDI_FAMILY_PROFILES[0];
-  const patchVariant = instrument & 7;
-  const duration = durationMs / 1000;
-  const startAt = context.currentTime + 0.003;
-  const stopAt = startAt + duration;
-  const attackEnd = Math.min(stopAt, startAt + Math.min(profile.attack, duration * 0.35));
-  const decayEnd = Math.min(stopAt, attackEnd + Math.min(profile.decay, duration * 0.35));
-  const releaseStart = Math.max(decayEnd, stopAt - Math.min(profile.release, duration * 0.40));
-  const peak = volume * 0.22;
-  const sustain = peak * profile.sustain;
-
-  const output = context.createGain();
-  output.gain.setValueAtTime(0, startAt);
-  output.gain.linearRampToValueAtTime(peak, attackEnd);
-  output.gain.linearRampToValueAtTime(sustain, decayEnd);
-  output.gain.setValueAtTime(sustain, releaseStart);
-  output.gain.linearRampToValueAtTime(0, stopAt);
-
-  let destination = context.destination;
-  let filter = null;
-  if (typeof context.createBiquadFilter === "function") {
-    filter = context.createBiquadFilter();
-    filter.type = "lowpass";
-    filter.frequency.setValueAtTime(
-      Math.max(240, Math.min(18000, profile.cutoff * (0.86 + patchVariant * 0.04))),
-      startAt
-    );
-    filter.Q.setValueAtTime(0.7 + patchVariant * 0.12, startAt);
-    filter.connect(destination);
-    destination = filter;
-  }
-  output.connect(destination);
-
-  const oscillators = profile.waves.map((wave, index) => {
-    const oscillator = context.createOscillator();
-    const voiceGain = context.createGain();
-    const ratio = index === 0 ? 1 : profile.harmonic;
-    oscillator.type = wave;
-    oscillator.frequency.setValueAtTime(frequency * ratio, startAt);
-    if (oscillator.detune) {
-      const spread = Number(profile.spread) || 0;
-      oscillator.detune.setValueAtTime(index === 0 ? -spread : spread + (patchVariant - 3.5), startAt);
-    }
-    voiceGain.gain.setValueAtTime(profile.mix[index] ?? 0.5, startAt);
-    oscillator.connect(voiceGain);
-    voiceGain.connect(output);
-    oscillator.start(startAt);
-    oscillator.stop(stopAt + 0.01);
-    return oscillator;
-  });
-
-  const voice = { oscillators, output, filter, stopAt: stopAt + 0.01 };
-  activeMidiVoices.push(voice);
-  let ended = 0;
-  oscillators.forEach((oscillator) => {
-    oscillator.addEventListener("ended", () => {
-      ended += 1;
-      if (ended < oscillators.length) return;
-      const index = activeMidiVoices.indexOf(voice);
-      if (index >= 0) activeMidiVoices.splice(index, 1);
-      try { output.disconnect(); } catch { /* already disconnected */ }
-      try { filter?.disconnect(); } catch { /* already disconnected */ }
-    }, { once: true });
-  });
-}
-
-function parseConfirmChoice(value, fallback = 2) {
-  const normalized = String(value ?? "").trim().toLowerCase();
-  if (["y", "yes", "1", "true", "ok", "sim", "s"].includes(normalized)) return 0;
-  if (["n", "no", "0", "false", "nao", "não"].includes(normalized)) return 1;
-  if (["", "cancel", "c", "2", "esc", "escape"].includes(normalized)) return 2;
-  return fallback;
-}
-
-const popupDialogState = {
-  input: null,
-  confirm: null,
-  message: null
-};
-function flushRunOutputMessages(entries) {
-  if (!Array.isArray(entries) || !entries.length) return;
-  entries.forEach((entry) => {
-    if (entry && typeof entry === "object") {
-      messagesPane.postRun(entry.text || "", { translate: entry.translate !== false });
-      return;
-    }
-    messagesPane.postRun(entry || "");
-  });
-}
-
 function clearInputPauseState() {
   runPausedForInput = false;
   resumeRunAfterInput = false;
 }
 
 function markPausedForInput(autoResume = false) {
-  clearRunTimer();
-  runActive = false;
-  runStopRequested = false;
-  runLastTickAt = 0;
-  runStepCarry = 0;
-  runLastUiSyncAt = 0;
+  resetRunScheduling();
   runPausedForInput = true;
   resumeRunAfterInput = autoResume === true;
   syncSnapshot(engine.getSnapshot(), { force: true });
@@ -6080,227 +4120,26 @@ function tryResumeRunAfterInput() {
   runLoopTick();
 }
 
-function echoPopupInput(value) {
-  if (value == null) return;
-  postRunRaw("**** user input : {value}\n", { value: String(value) });
-}
-
-function getPopupRunIoContext() {
-  const recent = messagesPane.getRecentRunLines?.(3) || "";
-  return recent.trim().length ? recent : "";
-}
-
-function getRuntimeInputKeyboard(kind = "") {
-  const normalizedKind = String(kind || "").trim().toLowerCase();
-  if (normalizedKind === "read-int" || normalizedKind === "input-int") {
-    return { inputMode: "numeric", enterKeyHint: "send" };
-  }
-  if (
-    normalizedKind === "read-float"
-    || normalizedKind === "read-double"
-    || normalizedKind === "input-float"
-    || normalizedKind === "input-double"
-  ) {
-    return { inputMode: "decimal", enterKeyHint: "send" };
-  }
-  return { inputMode: "text", enterKeyHint: "send" };
-}
-
-function consumePopupPrompt(request, label, fallback) {
-  const key = `input:${request.service || ""}:${label}:${fallback}`;
-  if (!popupDialogState.input || popupDialogState.input.key !== key) {
-    const ticket = {
-      key,
-      ready: false,
-      value: null
-    };
-    popupDialogState.input = ticket;
-    void runDialogPrompt({
-      title: translateText("Input syscall {service}", { service: request.service || "" }).trim(),
-      message: label || translateText("Input"),
-      contextText: getPopupRunIoContext(),
-      contextLabel: "",
-      defaultValue: fallback,
-      ...getRuntimeInputKeyboard(request.kind),
-      confirmLabel: translateText("Send"),
-      cancelLabel: translateText("Cancel")
-    }, {
-      windowIdPrefix: "window-popup-input"
-    }).then((result) => {
-      if (popupDialogState.input !== ticket) return;
-      ticket.ready = true;
-      ticket.value = result?.ok ? String(result.value ?? "") : null;
-      ticket.cancelled = !result?.ok;
-      tryResumeRunAfterInput();
-    });
-    return { wait: true, message: translateText("[input] Waiting for popup input: {label}", { label: label || translateText("input") }) };
-  }
-
-  if (!popupDialogState.input.ready) {
-    return { wait: true, message: translateText("[input] Waiting for popup input: {label}", { label: label || translateText("input") }) };
-  }
-
-  const value = popupDialogState.input.value;
-  const cancelled = popupDialogState.input.cancelled === true;
-  popupDialogState.input = null;
-  echoPopupInput(value);
-  if (cancelled) return { cancelled: true };
-  return { value };
-}
-
-function consumePopupConfirm(request, message) {
-  const key = `confirm:${request.service || ""}:${message}`;
-  if (!popupDialogState.confirm || popupDialogState.confirm.key !== key) {
-    const ticket = {
-      key,
-      ready: false,
-      value: 2
-    };
-    popupDialogState.confirm = ticket;
-    void runDialogPrompt({
-      title: translateText("Confirm syscall {service}", { service: request.service || "" }).trim(),
-      message: translateText("{message}\n\nType: yes, no, or cancel", { message }),
-      defaultValue: "yes",
-      confirmLabel: translateText("Send"),
-      cancelLabel: translateText("Cancel")
-    }, {
-      windowIdPrefix: "window-popup-confirm"
-    }).then((result) => {
-      if (popupDialogState.confirm !== ticket) return;
-      ticket.ready = true;
-      ticket.value = result?.ok ? parseConfirmChoice(result.value, 2) : 2;
-      tryResumeRunAfterInput();
-    });
-    return { wait: true, message: translateText("[input] Waiting for popup confirmation: {message}", { message }) };
-  }
-
-  if (!popupDialogState.confirm.ready) {
-    return { wait: true, message: translateText("[input] Waiting for popup confirmation: {message}", { message }) };
-  }
-
-  const value = popupDialogState.confirm.value;
-  popupDialogState.confirm = null;
-  return { value };
-}
-
-function consumePopupMessage(request) {
-  const message = String(request?.message || "");
-  const messageType = Number.isFinite(request?.messageType) ? (request.messageType | 0) : -1;
-  const key = `message:${request?.service || ""}:${messageType}:${message}`;
-
-  if (!popupDialogState.message || popupDialogState.message.key !== key) {
-    const ticket = {
-      key,
-      ready: false,
-      value: true
-    };
-    popupDialogState.message = ticket;
-
-    const typeLabel = messageType === 1 ? "Error"
-      : messageType === 2 ? "Information"
-        : messageType === 3 ? "Warning"
-          : messageType === 4 ? "Question"
-            : "Message";
-
-    void runDialogConfirm({
-      title: translateText("{typeLabel} syscall {service}", {
-        typeLabel: translateText(typeLabel),
-        service: request?.service || ""
-      }).trim(),
-      message,
-      confirmLabel: translateText("OK"),
-      cancelLabel: translateText("Close")
-    }, {
-      windowIdPrefix: "window-popup-message"
-    }).then(() => {
-      if (popupDialogState.message !== ticket) return;
-      ticket.ready = true;
-      ticket.value = true;
-      tryResumeRunAfterInput();
-    });
-
-    return { wait: true, message: translateText("[dialog] Waiting for message dialog close: {typeLabel}", {
-      typeLabel: translateText(typeLabel)
-    }) };
-  }
-
-  if (!popupDialogState.message.ready) {
-    return { wait: true, message: translateText("[dialog] Waiting for message dialog close.") };
-  }
-
-  const value = popupDialogState.message.value;
-  popupDialogState.message = null;
-  return { value };
-}
-
-engine.setRuntimeHooks({
-  readInput(request) {
-    const fallback = typeof request.fallback === "string" ? request.fallback : "";
-    const label = translateText(
-      String(request.label || "Input syscall {service}"),
-      { service: request.service || "" }
-    ).trim();
-
-    if (request.popup) {
-      return consumePopupPrompt(request, label, fallback);
-    }
-
-    const queued = messagesPane.consumeInput();
-    if (queued == null) {
-      messagesPane.requestInput(
-        label || translateText("input"),
-        getRuntimeInputKeyboard(request.kind)
-      );
-      return { wait: true, message: translateText("[input] Waiting for Run I/O input: {label}", {
-        label: label || translateText("input")
-      }) };
-    }
-
-    messagesPane.clearInputRequest();
-    return { value: queued };
-  },
-
-  confirmInput(request) {
-    const message = request.message == null ? translateText("Confirm?") : String(request.message);
-
-    if (request.popup) {
-      return consumePopupConfirm(request, message);
-    }
-
-    const queued = messagesPane.consumeInput();
-    if (queued == null) {
-      messagesPane.requestInput(
-        translateText("{message} [yes/no/cancel]", { message }),
-        { inputMode: "text", enterKeyHint: "send" }
-      );
-      return { wait: true, message: translateText("[input] Waiting for confirmation in Run I/O: {message}", { message }) };
-    }
-
-    messagesPane.clearInputRequest();
-    return { value: parseConfirmChoice(queued, 2) };
-  },
-
-  messageDialog(request) {
-    if (request?.popup !== false) {
-      return consumePopupMessage(request || {});
-    }
-    messagesPane.postRun(String(request?.message || ""), { translate: false });
-    return { value: true };
-  },
-
-  sleep(request) {
-    const milliseconds = Math.max(0, Number(request?.milliseconds ?? 0) | 0);
-    return { milliseconds };
-  },
-
-  midi(payload) {
-    playMidiTone(payload || {});
-    return { ok: true };
-  }
+const { unlockMidiAudio, playMidiTone } = moduleRegistry.midiAudio.createMidiAudio({
+  getAudioContextConstructor: () => window.AudioContext || window.webkitAudioContext
 });
+const {
+  hooks: runtimeIoHooks, flushRunOutputMessages, hasPopupRequest: hasRunPopupRequest,
+  discardPendingRequests: discardRunRequests
+} = moduleRegistry.runtimeIo.createRuntimeIo({
+  messagesPane, translateText, runDialogPrompt, runDialogConfirm, postRunRaw,
+  onInputReady: tryResumeRunAfterInput, playMidiTone
+});
+engine.setRuntimeHooks(runtimeIoHooks);
+
+function discardRunInput() {
+  clearInputPauseState();
+  discardRunRequests();
+  messagesPane.clearInputRequest({ discardQueued: true });
+}
 
 messagesPane.setInputSubmittedHandler(() => {
-  tryResumeRunAfterInput();
+  if (!hasRunPopupRequest()) tryResumeRunAfterInput();
 });
 
 function applyUiPreferences(nextPreferences) {
@@ -6397,7 +4236,6 @@ function updateNoInteractionUiMode() {
 }
 
 let lastControlSyncDebug = null;
-let lastControlSyncError = null;
 let backstepButtonRecoveryPending = false;
 let runtimeControlRecoveryTimer = null;
 
@@ -6475,32 +4313,13 @@ function updateRunSpeedLabel() {
   updateNoInteractionUiMode();
 }
 
-function clearRunTimer() {
-  runScheduleGeneration += 1;
-  runImmediateTaskPending = false;
-  if (runTimer !== null) {
-    window.clearTimeout(runTimer);
-    runTimer = null;
-  }
-}
-
-function scheduleRunLoop(delayMs, preferImmediateTask = false) {
-  if (preferImmediateTask && runLoopTaskChannel) {
-    if (runImmediateTaskPending) return;
-    runImmediateTaskPending = true;
-    runLoopTaskChannel.port2.postMessage(runScheduleGeneration);
-    return;
-  }
-  runTimer = window.setTimeout(() => {
-    runTimer = null;
-    runLoopTick();
-  }, Math.max(0, Number(delayMs) || 0));
-}
-
-function shouldPostRunLoopMessage(result) {
-  if (!result || !result.message) return false;
-  if (result.done || result.stoppedOnBreakpoint || result.waitingForInput) return true;
-  return result.messageCode !== "executed-line";
+function resetRunScheduling() {
+  clearRunTimer();
+  runActive = false;
+  runStopRequested = false;
+  runLastTickAt = 0;
+  runStepCarry = 0;
+  runLastUiSyncAt = 0;
 }
 
 function setAssemblyTag(kind, text) {
@@ -6508,13 +4327,6 @@ function setAssemblyTag(kind, text) {
   tag.classList.remove("ok", "warn", "error");
   tag.classList.add(kind);
   tag.textContent = translateText(text);
-}
-
-function snapshotHasProgramRows(snapshot) {
-  if (!snapshot || snapshot.assembled !== true) return false;
-  const declaredCount = Number(snapshot.textRowCount);
-  if (Number.isFinite(declaredCount)) return declaredCount > 0;
-  return Array.isArray(snapshot.textRows) && snapshot.textRows.length > 0;
 }
 
 function syncButtons(snapshot) {
@@ -6545,8 +4357,6 @@ function syncButtons(snapshot) {
   if (refs.buttons.undo) refs.buttons.undo.disabled = runBusy;
   if (refs.buttons.redo) refs.buttons.redo.disabled = runBusy;
 }
-
-let previousSnapshot = null;
 
 function getBackstepHistoryLimit() {
   const parsed = Number(runtimeSettings?.maxBacksteps);
@@ -6609,164 +4419,7 @@ function updateBackstepButtonImmediate(enabled) {
   refs.buttons.backstep.disabled = runBusy || enabled !== true;
 }
 
-function chooseFresherSnapshot(preferredSnapshot = null, liveSnapshot = null) {
-  const preferred = preferredSnapshot && typeof preferredSnapshot === "object" ? preferredSnapshot : null;
-  const live = liveSnapshot && typeof liveSnapshot === "object" ? liveSnapshot : null;
-  if (!preferred) return live;
-  if (!live) return preferred;
-
-  const preferredSteps = Number(preferred.steps) || 0;
-  const liveSteps = Number(live.steps) || 0;
-  if (liveSteps !== preferredSteps) {
-    return liveSteps > preferredSteps ? live : preferred;
-  }
-
-  const preferredBackstepDepth = Number(preferred.backstepDepth) || 0;
-  const liveBackstepDepth = Number(live.backstepDepth) || 0;
-  if (liveBackstepDepth !== preferredBackstepDepth) {
-    return liveBackstepDepth > preferredBackstepDepth ? live : preferred;
-  }
-
-  const preferredRows = Array.isArray(preferred.textRows) ? preferred.textRows.length : 0;
-  const liveRows = Array.isArray(live.textRows) ? live.textRows.length : 0;
-  if (liveRows !== preferredRows) {
-    return liveRows > preferredRows ? live : preferred;
-  }
-
-  return preferred;
-}
-
-function resolveStableRuntimeSnapshot(preferredSnapshot = null, options = {}) {
-  let resolved = chooseFresherSnapshot(preferredSnapshot, engine.getSnapshot());
-  const expectBackstep = options.expectBackstep === true;
-  if (!expectBackstep || hasAvailableBackstep(resolved)) {
-    return resolved;
-  }
-
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    resolved = chooseFresherSnapshot(resolved, engine.getSnapshot());
-    if (hasAvailableBackstep(resolved)) return resolved;
-  }
-
-  return resolved;
-}
-
-function computeSnapshotDiff(snapshot, options = {}) {
-  const changedRegisters = new Set();
-  const changedDataAddresses = new Set();
-  const fastMode = options.fastMode === true;
-  const skipDiff = options.skipDiff === true;
-
-  if (skipDiff) {
-    return { changedRegisters, changedDataAddresses };
-  }
-
-  if (!previousSnapshot) {
-    return { changedRegisters, changedDataAddresses };
-  }
-
-  const previousRegisters = new Map(previousSnapshot.registers.map((register) => [String(register.index), register.value]));
-  snapshot.registers.forEach((register) => {
-    const key = String(register.index);
-    const before = previousRegisters.get(key);
-    if (before !== register.value) {
-      changedRegisters.add(key);
-      changedRegisters.add(register.name);
-    }
-  });
-
-  if (fastMode) {
-    if (Number.isFinite(snapshot.lastMemoryWriteAddress)) {
-      changedDataAddresses.add(snapshot.lastMemoryWriteAddress >>> 0);
-    }
-    return { changedRegisters, changedDataAddresses };
-  }
-
-  const previousSteps = Number(previousSnapshot.steps) || 0;
-  const currentSteps = Number(snapshot?.steps) || 0;
-  const previousData = previousSnapshot.memoryWords ?? new Map();
-  const currentData = snapshot.memoryWords ?? new Map();
-  const lastWriteAddress = Number.isFinite(snapshot?.lastMemoryWriteAddress)
-    ? (snapshot.lastMemoryWriteAddress >>> 0)
-    : null;
-
-  if (lastWriteAddress != null) {
-    const before = previousData.get(lastWriteAddress) ?? 0;
-    const after = currentData.get(lastWriteAddress) ?? 0;
-    if (before !== after) changedDataAddresses.add(lastWriteAddress);
-    return { changedRegisters, changedDataAddresses };
-  }
-
-  if (currentSteps > previousSteps) {
-    return { changedRegisters, changedDataAddresses };
-  }
-
-  const candidateAddresses = new Set([...previousData.keys(), ...currentData.keys()]);
-  candidateAddresses.forEach((address) => {
-    const before = previousData.get(address) ?? 0;
-    const after = currentData.get(address) ?? 0;
-    if (before !== after) changedDataAddresses.add(address >>> 0);
-  });
-
-  return { changedRegisters, changedDataAddresses };
-}
-
-function createSnapshotDiffBaseline(snapshot, options = {}) {
-  const fastMode = options.fastMode === true;
-  const previousMemoryWords = previousSnapshot?.memoryWords instanceof Map
-    ? previousSnapshot.memoryWords
-    : new Map();
-
-  return {
-    steps: Number(snapshot?.steps) || 0,
-    registers: Array.isArray(snapshot.registers)
-      ? snapshot.registers.map((register) => ({ ...register }))
-      : [],
-    memoryWords: fastMode
-      ? previousMemoryWords
-      : (snapshot.memoryWords instanceof Map ? new Map(snapshot.memoryWords) : new Map())
-  };
-}
-
-// A snapshot that claims to carry the program but arrives without rows would blank
-// the Text Segment even though the engine still holds the assembled program, so the
-// engine itself is asked again before anything is rendered.
-function withProgramRows(snapshot) {
-  if (!snapshot || snapshot.assembled !== true) return snapshot;
-  if (snapshot.textRowsIncluded === false) return snapshot;
-  if (Array.isArray(snapshot.textRows) && snapshot.textRows.length > 0) return snapshot;
-  try {
-    const authoritative = engine.getSnapshot();
-    if (Array.isArray(authoritative?.textRows) && authoritative.textRows.length > 0) {
-      return chooseFresherSnapshot(snapshot, authoritative);
-    }
-  } catch {
-    // Falling back to the delivered snapshot is always safe.
-  }
-  return snapshot;
-}
-
-function syncSnapshot(snapshot, options = {}) {
-  snapshot = withProgramRows(snapshot);
-  const skipHeavyRender = options.skipHeavyRender === true;
-  const noInteraction = options.noInteraction === true;
-  const suppressPulse = options.suppressPulse === true;
-  const skipToolSync = options.skipToolSync === true;
-  const preservePreviousSnapshot = options.preservePreviousSnapshot === true;
-  let syncError = null;
-  const captureSyncError = (error) => {
-    const message = error instanceof Error ? (error.stack || error.message) : String(error);
-    if (!syncError) syncError = message;
-    if (typeof console !== "undefined" && typeof console.error === "function") {
-      console.error(error);
-    }
-  };
-  const diff = computeSnapshotDiff(snapshot, {
-    ...options,
-    skipDiff: skipHeavyRender
-  });
-  const currentPreferences = store.getState().preferences || preferences;
-
+function syncSnapshotControls(snapshot) {
   syncBackstepEstimateFromSnapshot(snapshot);
   syncButtons(snapshot);
   lastControlSyncDebug = {
@@ -6776,67 +4429,26 @@ function syncSnapshot(snapshot, options = {}) {
     canBackstep: hasAvailableBackstep(snapshot)
   };
   updateNoInteractionUiMode();
+}
 
-  if (!skipHeavyRender) {
-    try {
-      executePane.render(snapshot, {
-        changedDataAddresses: diff.changedDataAddresses,
-        focusDataAddress: snapshot.lastMemoryWriteAddress,
-        disableHighlights: noInteraction,
-        disableAutoScroll: noInteraction,
-        displayAddressesHex: currentPreferences.displayAddressesHex === true
-      });
-    } catch (error) {
-      captureSyncError(error);
+function renderSnapshotStatus(snapshot, diff, { displayAddressesHex, suppressPulse }) {
+  refs.status.runtimePc.textContent = translateText("PC: {pc}", {
+    pc: formatRuntimeAddress(snapshot.pc, snapshot.pcHex, displayAddressesHex)
+  });
+  refs.status.runtimeSteps.textContent = translateText("steps: {steps}", { steps: snapshot.steps });
+
+  if (!snapshot.assembled) setAssemblyTag("warn", "not assembled");
+  else if (snapshot.errors.length) setAssemblyTag("error", "assembly errors");
+  else if (snapshot.warnings.length) setAssemblyTag("warn", "assembled with warnings");
+  else if (snapshot.halted) setAssemblyTag("warn", "program halted");
+  else setAssemblyTag("ok", "assembled");
+
+  if (!suppressPulse) {
+    if (snapshot.textRows.some((row) => row.isCurrent) || diff.changedDataAddresses.size) {
+      windowManager.pulse("window-main");
     }
-    try {
-      registersPane.render(snapshot, diff.changedRegisters, {
-        disableHighlights: noInteraction,
-        disableAutoScroll: noInteraction,
-        displayValuesHex: currentPreferences.displayValuesHex === true,
-        incrementalRuntime: options.incrementalRuntime === true
-      });
-    } catch (error) {
-      captureSyncError(error);
-    }
+    if (diff.changedRegisters.size) windowManager.pulse("window-registers");
   }
-
-  try {
-    refs.status.runtimePc.textContent = translateText("PC: {pc}", {
-      pc: formatRuntimeAddress(snapshot.pc, snapshot.pcHex, currentPreferences.displayAddressesHex === true)
-    });
-    refs.status.runtimeSteps.textContent = translateText("steps: {steps}", { steps: snapshot.steps });
-
-    if (!snapshot.assembled) setAssemblyTag("warn", "not assembled");
-    else if (snapshot.errors.length) setAssemblyTag("error", "assembly errors");
-    else if (snapshot.warnings.length) setAssemblyTag("warn", "assembled with warnings");
-    else if (snapshot.halted) setAssemblyTag("warn", "program halted");
-    else setAssemblyTag("ok", "assembled");
-
-    if (!suppressPulse && !skipHeavyRender) {
-      if (snapshot.textRows.some((row) => row.isCurrent) || diff.changedDataAddresses.size) {
-        windowManager.pulse("window-main");
-      }
-      if (diff.changedRegisters.size) windowManager.pulse("window-registers");
-    }
-  } catch (error) {
-    captureSyncError(error);
-  }
-
-  try {
-    if (!skipToolSync) toolManager.onSnapshot(snapshot);
-    else toolManager.onSnapshot(snapshot, { snapshotOnly: true });
-    store.setState({ assembled: snapshot.assembled, halted: snapshot.halted, running: runActive });
-  } catch (error) {
-    captureSyncError(error);
-  }
-  try {
-    if (!preservePreviousSnapshot) previousSnapshot = createSnapshotDiffBaseline(snapshot, options);
-  } catch (error) {
-    captureSyncError(error);
-  }
-  lastControlSyncError = syncError;
-  scheduleBackstepButtonRecovery(snapshot);
 }
 
 function reportDiagnostics(result, assemblyContext = null) {
@@ -6938,7 +4550,7 @@ function applyPreferences(nextPreferences) {
     editor.refreshStatus?.();
     updateRunSpeedLabel();
   }
-  if (memoryChanged) previousSnapshot = null;
+  if (memoryChanged) resetSnapshotBaseline();
   if (projectState && typeof projectState === "object") {
     projectState.settings = { ...nextPreferences };
     scheduleProjectPersist({ syncFromEditor: false });
@@ -6946,28 +4558,30 @@ function applyPreferences(nextPreferences) {
   syncSnapshot(engine.getSnapshot());
 }
 function stopRunLoop() {
-  clearRunTimer();
-  runActive = false;
-  runStopRequested = false;
-  runLastTickAt = 0;
-  runStepCarry = 0;
-  runLastUiSyncAt = 0;
-  clearInputPauseState();
-  messagesPane.clearInputRequest();
+  resetRunScheduling();
+  discardRunInput();
   syncSnapshot(engine.getSnapshot());
   finishRunBenchmark("interrupted");
 }
 
+function resetProjectExecution() {
+  miniCCompileRequestId += 1;
+  miniCCompileInProgress = false;
+  resetRunScheduling();
+  discardRunInput();
+  finishRunBenchmark("interrupted");
+  engine.reset();
+  backstepDepthEstimate = 0;
+  lastSuccessfulAssemblyContext = null;
+  lastSuccessfulAssemblySelection = { fileId: "", sourceName: "" };
+  resetSnapshotBaseline();
+  syncSnapshot(engine.getSnapshot(), { force: true });
+}
+
 function terminateRunByUser() {
   const wasExecuting = runActive || runPausedForInput;
-  clearRunTimer();
-  runActive = false;
-  runStopRequested = false;
-  runLastTickAt = 0;
-  runStepCarry = 0;
-  runLastUiSyncAt = 0;
-  clearInputPauseState();
-  messagesPane.clearInputRequest();
+  resetRunScheduling();
+  discardRunInput();
 
   const result = engine.stop();
   if (result?.ok && wasExecuting) window.WebMarsUsage?.track("run_stopped");
@@ -7170,19 +4784,14 @@ function runLoopTick() {
   if (waitingForInput) {
     window.WebMarsUsage?.track("feature_use", "input_wait");
     markPausedForInput(true);
-    messagesPane.focusRunInput();
+    if (!hasRunPopupRequest()) messagesPane.focusRunInput();
     addRunBenchmarkCpu(performance.now() - benchmarkTickStartedAt, benchmarkExecutedInstructions);
     finishRunBenchmark("input");
     return;
   }
 
   if (runStopRequested) {
-    clearRunTimer();
-    runActive = false;
-    runStopRequested = false;
-    runLastTickAt = 0;
-    runStepCarry = 0;
-    runLastUiSyncAt = 0;
+    resetRunScheduling();
     clearInputPauseState();
     syncSnapshot(engine.getSnapshot(), { force: true });
     if (stopReason === "user") {
@@ -7252,36 +4861,6 @@ function updatePreferencesPatch(patch, successMessage = "") {
   const next = { ...current, ...patch };
   applyPreferences(next);
   if (successMessage) postMarsMessage(successMessage);
-}
-
-async function openLanguagePreferencesDialog() {
-  const current = store.getState().preferences;
-  const languages = getAvailableLanguages();
-  const menu = languages
-    .map((language, index) => `${index + 1}: ${describeLanguageOption(language)}`)
-    .join("\n");
-  const raw = await requestTextDialog(
-    "Language",
-    translateText("Language\n{menu}\n\nChoose language number or code", { menu }),
-    current.language || "en"
-  );
-  if (raw == null) return;
-
-  const trimmed = raw.trim();
-  let selected = languages.find((language) => language.toLowerCase() === trimmed.toLowerCase()) || "";
-  if (!selected) {
-    const numeric = Number.parseInt(trimmed, 10);
-    if (Number.isFinite(numeric) && numeric >= 1 && numeric <= languages.length) {
-      selected = languages[numeric - 1];
-    }
-  }
-
-  if (!selected) {
-    postMarsMessage("[warn] Unknown language.");
-    return;
-  }
-
-  updatePreferencesPatch({ language: selected }, translateText("Language updated: {language}.", { language: selected }));
 }
 
 async function requestTextDialog(title, message, defaultValue = "", options = {}) {
@@ -7649,23 +5228,6 @@ async function openRuntimeMemoryPreferencesPanel() {
   }, "Runtime and memory preferences updated.");
 }
 
-function normalizeMiniCSubsetPreferenceToken(value) {
-  const raw = String(value || "C1-NATIVE").trim().toUpperCase();
-  if (!raw) return "C1-NATIVE";
-  if (raw === "C0-S1-") return "C0-S1";
-  if (raw === "C0-S2-") return "C0-S2";
-  if (raw === "C0-S3-") return "C0-S3";
-  if (raw === "C0-S4-") return "C0-S4";
-  if (raw === "C1" || raw === "C1-" || raw === "C1-NATIVE-" || raw === "C1/NATIVE" || raw === "C1_NATIVE") {
-    return "C1-NATIVE";
-  }
-  return raw;
-}
-
-function isMiniCNativeSubset(value) {
-  return normalizeMiniCSubsetPreferenceToken(value) === "C1-NATIVE";
-}
-
 async function openMiniCCompilerPreferencesPanel() {
   const current = store.getState().preferences || preferences;
   const currentSubsetToken = normalizeMiniCSubsetPreferenceToken(current.miniCSubset || "C1-NATIVE");
@@ -7739,328 +5301,18 @@ async function openMiniCCompilerPreferencesPanel() {
   }, "Mini-C compiler preferences updated.");
 }
 
-function normalizeLanguageCode(language) {
-  return String(language || "")
-    .trim()
-    .toLowerCase()
-    .replace(/_/g, "-");
-}
-
-function expandLanguageVariants(language) {
-  const normalized = normalizeLanguageCode(language);
-  if (!normalized) return [];
-  const base = normalized.split("-")[0];
-  return normalized === base ? [normalized] : [normalized, base];
-}
-
-function uniqueStrings(values) {
-  const seen = new Set();
-  const out = [];
-  values.forEach((value) => {
-    const normalized = String(value || "").trim();
-    if (!normalized || seen.has(normalized)) return;
-    seen.add(normalized);
-    out.push(normalized);
-  });
-  return out;
-}
-
-function normalizeExampleLanguageList(value) {
-  if (!Array.isArray(value)) return [];
-  return uniqueStrings(value.flatMap((entry) => expandLanguageVariants(entry)));
-}
-
-function normalizeExampleRelativePath(path) {
-  const normalized = String(path || "").trim().replace(/\\/g, "/");
-  if (!normalized) return "";
-  if (normalized.startsWith("./examples/")) return normalized.slice("./examples/".length);
-  if (normalized.startsWith("examples/")) return normalized.slice("examples/".length);
-  if (normalized.startsWith("/examples/")) return normalized.slice("/examples/".length);
-  return normalized.replace(/^\.?\//, "");
-}
-
-function toExampleResourcePath(path) {
-  const normalized = normalizeExampleRelativePath(path);
-  return normalized ? `./examples/${normalized}` : "./examples/";
-}
-
-function getExampleFileName(path) {
-  const normalized = normalizeExampleRelativePath(path);
-  return normalized.split("/").pop() || normalized || "example.asm";
-}
-
-function normalizeExampleFileEntry(entry, fallbackPath) {
-  if (typeof entry === "string") {
-    const relativePath = normalizeExampleRelativePath(entry);
-    if (!relativePath) return null;
-    return {
-      path: relativePath,
-      name: relativePath,
-      main: false,
-      shared: false
-    };
-  }
-  if (!entry || typeof entry !== "object") return null;
-  const rawPath = String(entry.path || entry.file || entry.name || fallbackPath || "").trim();
-  const relativePath = normalizeExampleRelativePath(rawPath);
-  if (!relativePath) return null;
-  const displayName = String(entry.name || relativePath).trim() || relativePath;
-  return {
-    path: relativePath,
-    name: displayName,
-    main: entry.main === true,
-    // Language-neutral include: never looked for under a language folder.
-    shared: entry.shared === true
-  };
-}
-
-function normalizeExampleFiles(entry, fallbackPath) {
-  const entries = Array.isArray(entry?.files) && entry.files.length
-    ? entry.files
-    : [fallbackPath];
-  const files = entries
-    .map((fileEntry) => normalizeExampleFileEntry(fileEntry, fallbackPath))
-    .filter(Boolean);
-  if (!files.length) return [];
-  if (!files.some((file) => file.main)) {
-    files[0] = { ...files[0], main: true };
-  }
-  return files;
-}
-
-function getCurrentExampleLanguage() {
-  const i18n = getI18nApi();
-  return normalizeLanguageCode(i18n?.getLanguage?.() || preferences.language || DEFAULT_EXAMPLE_LANGUAGE) || DEFAULT_EXAMPLE_LANGUAGE;
-}
-
-function buildExampleLanguageOrder(example) {
-  const i18n = getI18nApi();
-  const current = getCurrentExampleLanguage();
-  const fallback = normalizeLanguageCode(i18n?.getFallbackLanguage?.() || exampleManifestState.defaultLanguage || DEFAULT_EXAMPLE_LANGUAGE);
-  const manifestLanguages = normalizeExampleLanguageList(exampleManifestState.languages);
-  const exampleLanguages = normalizeExampleLanguageList(example?.languages);
-  const appLanguages = getAvailableLanguages().flatMap((language) => expandLanguageVariants(language));
-  return uniqueStrings([
-    ...expandLanguageVariants(current),
-    ...expandLanguageVariants(fallback),
-    ...expandLanguageVariants(exampleManifestState.defaultLanguage),
-    DEFAULT_EXAMPLE_LANGUAGE,
-    ...exampleLanguages,
-    ...manifestLanguages,
-    ...appLanguages
-  ]);
-}
-
-function buildExampleVariantCacheKey(example) {
-  return `${example?.id || example?.path || example?.label || "example"}::${getCurrentExampleLanguage()}`;
-}
+const exampleCatalog = moduleRegistry.createExampleCatalog({
+  loadStartupTextResource, loadTextResource, getAvailableLanguages, stripComment, translateText,
+  getLanguage: () => getI18nApi()?.getLanguage?.() || preferences.language,
+  getFallbackLanguage: () => getI18nApi()?.getFallbackLanguage?.(),
+  publicLibrary: publicLibraryModule
+});
 
 function getExampleDisplayLabel(example) {
   const title = translateText(example.label || example.id);
   return example.minSubset ? `${title} · ${example.minSubset}` : title;
 }
 
-const sharedExampleCommentCatalogs = new Map();
-
-async function loadSharedExampleComments(language) {
-  if (!language || language === DEFAULT_EXAMPLE_LANGUAGE) return null;
-  if (sharedExampleCommentCatalogs.has(language)) return sharedExampleCommentCatalogs.get(language);
-  try {
-    const catalog = JSON.parse(await loadTextResource(`./examples/${language}/shared-comments.json`));
-    sharedExampleCommentCatalogs.set(language, catalog);
-    return catalog;
-  } catch {
-    return null;
-  }
-}
-
-function localizeSharedAssembly(source, catalog) {
-  return source.replace(/[^\r\n]+/g, (line) => {
-    // Follow the assembler's quote rules so a "#" inside a string stays data.
-    const code = stripComment(line);
-    if (code.length === line.length) return line;
-    const comment = line.slice(code.length + 1);
-    const original = comment.trim();
-    if (!Object.hasOwn(catalog, original)) return line;
-    const translation = catalog[original];
-    if (typeof translation !== "string" || /[\r\n]/.test(translation)) return line;
-    return `${code}#${comment.match(/^\s*/)[0]}${translation}`;
-  });
-}
-
-async function loadExampleVariant(example, language) {
-  const files = Array.isArray(example?.files) ? example.files : [];
-  const sharedComments = files.some((file) => file.shared === true)
-    ? await loadSharedExampleComments(language) : null;
-  const loadedFiles = [];
-  for (const file of files) {
-    const logicalPath = normalizeExampleRelativePath(file.path);
-    const sharedPath = toExampleResourcePath(file.path);
-    // A file the manifest marks as shared has no localized copy anywhere, so
-    // asking for one is a guaranteed 404.
-    let candidatePath = language && file.shared !== true
-      ? `./examples/${language}/${logicalPath}`
-      : sharedPath;
-    let source;
-    try {
-      source = await loadTextResource(candidatePath);
-    } catch (error) {
-      // A shared include with no localized copy must not discard the whole
-      // localized variant: MARS-OS keeps its translated shell and takes the
-      // language-neutral kernel from the root.
-      if (!language || candidatePath === sharedPath) throw error;
-      candidatePath = sharedPath;
-      source = await loadTextResource(candidatePath);
-    }
-    if (sharedComments && file.shared === true && /\.(?:asm|s)$/i.test(logicalPath)) {
-      source = localizeSharedAssembly(source, sharedComments);
-    }
-    loadedFiles.push({
-      path: candidatePath,
-      source,
-      logicalPath: normalizeExampleRelativePath(file.path),
-      name: String(file.name || normalizeExampleRelativePath(file.path)).trim() || normalizeExampleRelativePath(file.path) || getExampleFileName(file.path),
-      main: file.main === true
-    });
-  }
-  return {
-    language: language || null,
-    files: loadedFiles
-  };
-}
-
-async function loadLocalizedExample(example) {
-  const cacheKey = buildExampleVariantCacheKey(example);
-  const cached = exampleVariantCache.get(cacheKey);
-  if (cached) {
-    try {
-      return await loadExampleVariant(example, cached.language);
-    } catch {
-      exampleVariantCache.delete(cacheKey);
-    }
-  }
-
-  const attempted = [];
-  // Only entries that declare a localized copy are probed per language. Without
-  // this, every shared example fired one 404 per language before falling back
-  // to the root file it was always going to use.
-  const languages = normalizeExampleLanguageList(example?.languages).length
-    ? buildExampleLanguageOrder(example)
-    : [];
-  for (const language of languages) {
-    try {
-      const variant = await loadExampleVariant(example, language);
-      exampleVariantCache.set(cacheKey, { language });
-      return variant;
-    } catch (error) {
-      attempted.push(error);
-    }
-  }
-
-  try {
-    const legacyVariant = await loadExampleVariant(example, null);
-    exampleVariantCache.set(cacheKey, { language: null });
-    return legacyVariant;
-  } catch (error) {
-    attempted.push(error);
-  }
-
-  throw attempted[attempted.length - 1] || new Error(translateText("Failed to load file."));
-}
-
-function normalizeExampleEntry(entry) {
-  if (!entry) return null;
-  if (typeof entry === "string") {
-    const fileName = entry.trim();
-    if (!fileName) return null;
-    const relativePath = normalizeExampleRelativePath(fileName);
-    return {
-      label: fileName,
-      path: toExampleResourcePath(relativePath),
-      relativePath,
-      category: DEFAULT_EXAMPLE_CATEGORY,
-      minSubset: "",
-      languages: [],
-      files: normalizeExampleFiles({}, relativePath),
-      id: relativePath || fileName
-    };
-  }
-  if (typeof entry !== "object") return null;
-  const rawPath = String(entry.path || entry.file || entry.name || "").trim();
-  if (!rawPath) return null;
-  const relativePath = normalizeExampleRelativePath(rawPath);
-  const path = toExampleResourcePath(relativePath);
-  const label = String(entry.label || entry.name || rawPath).trim() || (path.split("/").pop() || path);
-  const category = String(entry.category || DEFAULT_EXAMPLE_CATEGORY).trim() || DEFAULT_EXAMPLE_CATEGORY;
-  const minSubset = String(entry.minSubset || "").trim().toUpperCase();
-  const languages = normalizeExampleLanguageList(entry.languages);
-  const files = normalizeExampleFiles(entry, relativePath);
-  return {
-    label,
-    path,
-    relativePath,
-    category,
-    minSubset,
-    languages,
-    files,
-    id: String(entry.id || relativePath || label).trim() || relativePath || label
-  };
-}
-
-const runtimeExampleFiles = EXAMPLE_FILES
-  .map((entry) => normalizeExampleEntry(entry))
-  .filter(Boolean);
-let stableExampleRegistryEntries = [];
-
-function mergeExampleEntries(entries) {
-  entries.forEach((entry) => {
-    const normalized = normalizeExampleEntry(entry);
-    if (!normalized) return;
-    const existingIndex = runtimeExampleFiles.findIndex((example) => example.path === normalized.path);
-    if (existingIndex >= 0) {
-      runtimeExampleFiles[existingIndex] = {
-        ...runtimeExampleFiles[existingIndex],
-        ...normalized
-      };
-      return;
-    }
-    runtimeExampleFiles.push(normalized);
-  });
-}
-
-async function discoverExampleFiles() {
-  try {
-    const text = await loadStartupTextResource("./examples/examples.json");
-    const manifest = JSON.parse(text);
-    if (manifest && typeof manifest === "object" && !Array.isArray(manifest)) {
-      const defaultLanguage = normalizeLanguageCode(manifest.defaultLanguage);
-      if (defaultLanguage) exampleManifestState.defaultLanguage = defaultLanguage;
-      const languages = normalizeExampleLanguageList(manifest.languages);
-      exampleManifestState.languages = uniqueStrings([
-        exampleManifestState.defaultLanguage || DEFAULT_EXAMPLE_LANGUAGE,
-        ...languages
-      ]);
-    }
-    const entries = Array.isArray(manifest)
-      ? manifest
-      : (Array.isArray(manifest?.examples) ? manifest.examples : []);
-    if (entries.length) {
-      mergeExampleEntries(entries);
-    }
-  } catch {
-    // Optional manifest file.
-  }
-  try {
-    const registryText = await loadStartupTextResource("./examples/stable-ids.json");
-    stableExampleRegistryEntries = publicLibraryModule.normalizeExampleRegistry(JSON.parse(registryText));
-  } catch {
-    // The registry was introduced after the examples manifest. Existing
-    // deployments without it can still open active examples from that manifest.
-    stableExampleRegistryEntries = [];
-  }
-}
-
-const exampleManifestReady = discoverExampleFiles();
 const fileInput = document.createElement("input");
 fileInput.type = "file";
 fileInput.accept = "";
@@ -8091,7 +5343,7 @@ async function loadProjectDescriptorFromFile(file) {
   }
 }
 
-function prepareDiskImportedProject(project) {
+function prepareImportedProject(project) {
   const existing = Array.isArray(projectLibraryState?.projects) ? projectLibraryState.projects : [];
   const renamed = Boolean(findProjectInLibrary(project.rootPath));
   const name = renamed ? resolveUniqueProjectName(String(project.rootPath).replace(/\.p$/i, "")) : project.name;
@@ -8103,7 +5355,7 @@ function prepareDiskImportedProject(project) {
   };
 }
 
-async function readSourceFileFromDisk(file) {
+async function readSourceFileFromDisk(file, maxBytes = ONLINE_SOURCE_MAX_BYTES) {
   const sourceName = normalizeDiskImportPath(file?.name, "untitled");
   if (!isSupportedProjectFilePath(sourceName)) {
     return {
@@ -8111,6 +5363,9 @@ async function readSourceFileFromDisk(file) {
       reason: "unsupported",
       path: sourceName
     };
+  }
+  if (Number.isFinite(file?.size) && file.size > maxBytes) {
+    return { ok: false, reason: "too-large", path: sourceName };
   }
   let content = "";
   try {
@@ -8121,6 +5376,10 @@ async function readSourceFileFromDisk(file) {
       reason: "corrupted",
       path: sourceName
     };
+  }
+  const bytes = measureStoredSourceBytes(content);
+  if (bytes > maxBytes) {
+    return { ok: false, reason: "too-large", path: sourceName };
   }
   const classification = classifyProjectFileContent(sourceName, content);
   if (!classification.ok) {
@@ -8133,7 +5392,8 @@ async function readSourceFileFromDisk(file) {
   return {
     ok: true,
     path: normalizeFilename(sourceName),
-    source: content
+    source: content,
+    bytes
   };
 }
 
@@ -8158,18 +5418,24 @@ function buildAssemblyContext(options = {}) {
     active = files.find((file) => normalizeAssemblyKey(file?.name || "") === preferredKey) || active;
   }
   if (!active || !isAssemblySourceFile(active.name)) return null;
+  const sources = new Map(files.map(file => [file.name, file]));
+  if (projectIsOpen() && active.projectOwned !== false) {
+    for (const file of collectProjectFilesFromEditor({ editorFiles: files })) {
+      const open = sources.get(file.path);
+      if (!open || open.projectOwned === false) {
+        sources.set(file.path, { ...file, name: file.path, projectOwned: true });
+      }
+    }
+  }
   const activeDirectory = getDirectoryName(active.name);
   const assemblyFiles = runtimeSettings.assembleAll
-    ? files.filter((file) => (
+    ? [...sources.values()].filter((file) => (
         isAssemblySourceFile(file?.name || "")
         && getDirectoryName(file.name) === activeDirectory
       ))
     : [active];
   if (!assemblyFiles.length) return null;
-  const includeMap = new Map();
-  files.forEach((file) => {
-    includeMap.set(file.name, file.source);
-  });
+  const includeMap = new Map(Array.from(sources, ([name, file]) => [name, file.source]));
   engine.setSourceFiles(includeMap);
 
   if (runtimeSettings.assembleAll) {
@@ -8216,6 +5482,7 @@ function trackOperationErrors(details) {
 }
 
 function runBenchmarkedAssembly(assemblyContext, trigger = "assemble") {
+  discardRunRequests();
   const result = benchmarkCollector.measure("assemble", () => measureUsageOperation("assemble", () => engine.assemble(assemblyContext.source, {
     sourceName: assemblyContext.sourceName,
     includeMap: assemblyContext.includeMap,
@@ -8316,464 +5583,16 @@ function buildLastSuccessfulAssemblyContext() {
   };
 }
 
-function deriveMiniCGeneratedAsmName(fileName = "untitled.c") {
-  return String(miniCCompilerModule.deriveGeneratedAsmName(fileName) || "program.generated.s");
-}
-
-function normalizeMiniCIncludePath(pathValue = "") {
-  const raw = String(pathValue || "").trim().replace(/\\/g, "/");
-  if (!raw.length) return "";
-  const parts = [];
-  raw.split("/").forEach((segment) => {
-    const part = String(segment || "").trim();
-    if (!part || part === ".") return;
-    if (part === "..") {
-      if (parts.length) parts.pop();
-      return;
-    }
-    parts.push(part);
-  });
-  return parts.join("/");
-}
-
-function miniCIncludeDirname(pathValue = "") {
-  const normalized = normalizeMiniCIncludePath(pathValue);
-  const splitIndex = normalized.lastIndexOf("/");
-  return splitIndex >= 0 ? normalized.slice(0, splitIndex) : "";
-}
-
-function miniCIncludeJoin(baseDir = "", relativePath = "") {
-  const base = normalizeMiniCIncludePath(baseDir);
-  const rel = normalizeMiniCIncludePath(relativePath);
-  if (!base) return rel;
-  if (!rel) return base;
-  return normalizeMiniCIncludePath(`${base}/${rel}`);
-}
-
-function normalizeMiniCLibraryIdentifier(value = "") {
-  return normalizeMiniCIncludePath(value).toLowerCase();
-}
-
-function registerMiniCGlobalLibrarySource(identifier = "", sourceText = "") {
-  const normalized = normalizeMiniCLibraryIdentifier(identifier);
-  if (!normalized) return;
-  const source = String(sourceText ?? "");
-  const withoutExtension = normalized.replace(MINI_C_LIBRARY_EXTENSION_PATTERN, "");
-  const leafWithExtension = normalized.split("/").pop() || "";
-  const leaf = withoutExtension.split("/").pop() || "";
-  if (normalized) miniCGlobalLibrarySources.set(normalized, source);
-  if (withoutExtension) miniCGlobalLibrarySources.set(withoutExtension, source);
-  if (leafWithExtension) miniCGlobalLibrarySources.set(leafWithExtension, source);
-  if (leaf) miniCGlobalLibrarySources.set(leaf, source);
-}
-
-function resolveMiniCGlobalLibrarySource(aliasCandidates = []) {
-  const seen = new Set();
-  for (let index = 0; index < aliasCandidates.length; index += 1) {
-    const raw = String(aliasCandidates[index] || "").trim();
-    if (!raw) continue;
-    const normalized = normalizeMiniCLibraryIdentifier(raw);
-    if (!normalized) continue;
-    const withoutExtension = normalized.replace(MINI_C_LIBRARY_EXTENSION_PATTERN, "");
-    const leafWithExtension = normalized.split("/").pop() || "";
-    const leaf = withoutExtension.split("/").pop() || "";
-    const lookupKeys = [normalized, withoutExtension, leafWithExtension, leaf];
-    for (let cursor = 0; cursor < lookupKeys.length; cursor += 1) {
-      const key = String(lookupKeys[cursor] || "").trim();
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      if (!miniCGlobalLibrarySources.has(key)) continue;
-      return String(miniCGlobalLibrarySources.get(key) || "");
-    }
-  }
-  return null;
-}
-
-function normalizeMiniCGlobalLibraryManifestEntries(manifestPayload) {
-  const entries = Array.isArray(manifestPayload)
-    ? manifestPayload
-    : (Array.isArray(manifestPayload?.libraries) ? manifestPayload.libraries : []);
-  const normalizedEntries = [];
-  const seen = new Set();
-
-  entries.forEach((entry) => {
-    const rawPath = typeof entry === "string"
-      ? entry
-      : String(entry?.path || entry?.file || entry?.name || "");
-    let path = normalizeMiniCIncludePath(rawPath);
-    if (!path) return;
-    path = path.replace(/^(?:\.\/)+/, "");
-    path = path.replace(/^libs?\//i, "");
-    if (!MINI_C_LIBRARY_EXTENSION_PATTERN.test(path)) {
-      path = `${path}.c0`;
-    }
-    const normalizedPath = normalizeMiniCLibraryIdentifier(path);
-    if (!normalizedPath) return;
-
-    const rawName = typeof entry === "object" && entry
-      ? String(entry.name || "")
-      : "";
-    const fallbackName = normalizedPath.replace(MINI_C_LIBRARY_EXTENSION_PATTERN, "").split("/").pop() || "";
-    const normalizedName = normalizeMiniCLibraryIdentifier(rawName || fallbackName).replace(MINI_C_LIBRARY_EXTENSION_PATTERN, "");
-    const key = `${normalizedName}|${normalizedPath}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    normalizedEntries.push({
-      name: normalizedName || fallbackName,
-      path: normalizedPath
-    });
-  });
-
-  return normalizedEntries;
-}
-
-function invalidateMiniCGlobalLibrariesCache() {
-  miniCGlobalLibrarySources.clear();
-  miniCGlobalLibraryEntries = MINI_C_GLOBAL_LIBRARY_FALLBACK_ENTRIES.map((entry) => ({ ...entry }));
-  miniCGlobalLibrariesReady = false;
-  miniCGlobalLibrariesPromise = null;
-}
-
-async function ensureMiniCGlobalLibrariesLoaded(forceReload = false) {
-  if (forceReload) invalidateMiniCGlobalLibrariesCache();
-  if (miniCGlobalLibrariesReady) return miniCGlobalLibrarySources;
-  if (miniCGlobalLibrariesPromise) return miniCGlobalLibrariesPromise;
-
-  miniCGlobalLibrariesPromise = (async () => {
-    let entries = [];
-    try {
-      const manifestText = await loadStartupTextResource(MINI_C_GLOBAL_LIBRARIES_MANIFEST_PATH);
-      const manifestPayload = JSON.parse(manifestText);
-      entries = normalizeMiniCGlobalLibraryManifestEntries(manifestPayload);
-    } catch {
-      entries = [];
-    }
-    if (!entries.length) entries = MINI_C_GLOBAL_LIBRARY_FALLBACK_ENTRIES.map((entry) => ({ ...entry }));
-    miniCGlobalLibraryEntries = entries.map((entry) => ({
-      name: normalizeMiniCLibraryIdentifier(entry.name || "").replace(MINI_C_LIBRARY_EXTENSION_PATTERN, ""),
-      path: normalizeMiniCLibraryIdentifier(entry.path || "")
-    }));
-
-    for (let index = 0; index < entries.length; index += 1) {
-      const entry = entries[index];
-      const relativePath = normalizeMiniCIncludePath(entry.path || "");
-      if (!relativePath) continue;
-      const resourcePath = `${MINI_C_GLOBAL_LIBRARIES_ROOT}/${relativePath}`;
-      try {
-        const source = await loadStartupTextResource(resourcePath);
-        registerMiniCGlobalLibrarySource(relativePath, source);
-        registerMiniCGlobalLibrarySource(entry.name, source);
-      } catch {
-        // Keep fallback libraries available when server-side resources are missing.
-      }
-    }
-
-    miniCGlobalLibrariesReady = true;
-    return miniCGlobalLibrarySources;
-  })().finally(() => {
-    miniCGlobalLibrariesPromise = null;
-  });
-
-  return miniCGlobalLibrariesPromise;
-}
-
-function collectMiniCIncludeSourceMap() {
-  const normalizedMap = new Map();
-  const projectFiles = Array.isArray(projectState?.files) ? projectState.files : [];
-  projectFiles.forEach((file, index) => {
-    const key = normalizeMiniCIncludePath(
-      normalizeProjectPath(file?.path || file?.name, `src/file_${index + 1}.s`)
-    );
-    if (!key) return;
-    normalizedMap.set(key, String(file?.source ?? ""));
-  });
-  editor.getFiles().forEach((file) => {
-    const key = normalizeMiniCIncludePath(file?.name || "");
-    if (!key) return;
-    normalizedMap.set(key, String(file?.source || ""));
-  });
-  return normalizedMap;
-}
-
-function buildMiniCUseLibrarySources(includeSourceMap = null, subset = "C1-NATIVE") {
-  const sourceMap = includeSourceMap instanceof Map
-    ? includeSourceMap
-    : collectMiniCIncludeSourceMap();
-  const librarySources = {};
-  const setLibraryAlias = (alias, sourceText) => {
-    const normalizedAlias = normalizeMiniCLibraryIdentifier(alias).replace(MINI_C_LIBRARY_EXTENSION_PATTERN, "");
-    if (!normalizedAlias) return;
-    const source = String(sourceText ?? "");
-    librarySources[normalizedAlias] = source;
-    const leaf = normalizedAlias.split("/").pop() || "";
-    if (leaf) librarySources[leaf] = source;
-  };
-
-  sourceMap.forEach((sourceText, pathValue) => {
-    const normalizedPath = normalizeMiniCIncludePath(pathValue || "");
-    if (!/\.(h0|h|c0|c)$/i.test(normalizedPath)) return;
-    const basePath = normalizedPath.replace(/\.(h0|h|c0|c)$/i, "");
-    const fileName = basePath.split("/").pop() || "";
-    const source = String(sourceText ?? "");
-    if (basePath) setLibraryAlias(basePath, source);
-    if (fileName) setLibraryAlias(fileName, source);
-  });
-
-  // Built-in fallback libraries keep priority over project/user sources when names collide.
-  Object.keys(MINI_C_NATIVE_LIBRARY_SOURCES || {}).forEach((name) => {
-    const key = String(name || "").trim().toLowerCase();
-    if (!key) return;
-    setLibraryAlias(key, MINI_C_NATIVE_LIBRARY_SOURCES[key]);
-  });
-
-  // Global libraries from ./libs override fallback implementations.
-  miniCGlobalLibrarySources.forEach((sourceText, key) => {
-    setLibraryAlias(key, sourceText);
-  });
-
-  if (isMiniCNativeSubset(subset) && miniCGlobalLibrarySources.has("string_native")) {
-    const nativeStringSource = String(miniCGlobalLibrarySources.get("string_native") || "");
-    setLibraryAlias("string", nativeStringSource);
-    setLibraryAlias("string.h", nativeStringSource);
-  }
-
-  return librarySources;
-}
-
-function createMiniCIncludeResolver(sourceName = "", includeSourceMap = null) {
-  const normalizedMap = includeSourceMap instanceof Map
-    ? includeSourceMap
-    : collectMiniCIncludeSourceMap();
-
-  const readFromCandidates = (candidates = []) => {
-    for (let i = 0; i < candidates.length; i += 1) {
-      const candidate = normalizeMiniCIncludePath(candidates[i]);
-      if (!candidate) continue;
-      if (!normalizedMap.has(candidate)) continue;
-      return { sourceName: candidate, source: normalizedMap.get(candidate) };
-    }
-    return null;
-  };
-
-  const pathsByLeaf = new Map();
-  normalizedMap.forEach((_source, key) => {
-    const leaf = key.split("/").pop() || "";
-    if (!leaf) return;
-    const list = pathsByLeaf.get(leaf) || [];
-    list.push(key);
-    pathsByLeaf.set(leaf, list);
-  });
-
-  const readUniqueLeafCandidate = (leafCandidates = []) => {
-    for (let i = 0; i < leafCandidates.length; i += 1) {
-      const leaf = String(leafCandidates[i] || "").trim();
-      if (!leaf) continue;
-      const matches = pathsByLeaf.get(leaf) || [];
-      if (matches.length !== 1) continue;
-      const match = matches[0];
-      if (!normalizedMap.has(match)) continue;
-      return { sourceName: match, source: normalizedMap.get(match) };
-    }
-    return null;
-  };
-
-  const builtInLibraries = new Set(
-    Object.keys(MINI_C_NATIVE_LIBRARY_SOURCES || {}).map((entry) => String(entry || "").trim().toLowerCase())
-  );
-
-  return ({ kind, target, fromSourceName }) => {
-    const resolvedKind = String(kind || "").trim().toLowerCase();
-    const normalizedTarget = normalizeMiniCIncludePath(target || "");
-    if (!normalizedTarget) return null;
-    const normalizedFrom = normalizeMiniCIncludePath(fromSourceName || sourceName || "");
-
-    if (resolvedKind === "lib") {
-      const libraryBase = normalizedTarget.replace(/\.(h0|h|c0|c)$/i, "").toLowerCase();
-      const libSuffixes = [".h0", ".c0", ".h", ".c"];
-      const libPrefixes = ["", "lib/", "libs/", "include/", "src/", "src/lib/", "src/libs/"];
-      const libCandidates = [
-        ...libSuffixes.map((suffix) => `${libraryBase}${suffix}`),
-        ...libPrefixes.flatMap((prefix) => libSuffixes.map((suffix) => `${prefix}${libraryBase}${suffix}`))
-      ];
-      const resolved = readFromCandidates(libCandidates);
-      if (resolved) return resolved;
-      const leafResolved = readUniqueLeafCandidate(libSuffixes.map((suffix) => `${libraryBase}${suffix}`));
-      if (leafResolved) return leafResolved;
-      const globalSource = resolveMiniCGlobalLibrarySource([
-        libraryBase,
-        ...libCandidates
-      ]);
-      if (typeof globalSource === "string") {
-        return {
-          sourceName: `<${libraryBase}>`,
-          source: globalSource
-        };
-      }
-      if (builtInLibraries.has(libraryBase)) {
-        return {
-          sourceName: `<${libraryBase}>`,
-          source: String(MINI_C_NATIVE_LIBRARY_SOURCES[libraryBase] || "")
-        };
-      }
-      return null;
-    }
-
-    const fromDir = miniCIncludeDirname(normalizedFrom);
-    const directCandidates = [normalizedTarget];
-    if (fromDir) directCandidates.push(miniCIncludeJoin(fromDir, normalizedTarget));
-    if (!/\.[a-z0-9]+$/i.test(normalizedTarget)) {
-      const extensionCandidates = [".c0", ".c", ".h0", ".h"];
-      extensionCandidates.forEach((suffix) => {
-        directCandidates.push(`${normalizedTarget}${suffix}`);
-        if (fromDir) directCandidates.push(miniCIncludeJoin(fromDir, `${normalizedTarget}${suffix}`));
-      });
-    }
-    return readFromCandidates(directCandidates);
-  };
-}
-
-function formatMiniCDiagnosticEntry(diagnostic, index = 0) {
-  const isObjectDiagnostic = diagnostic && typeof diagnostic === "object";
-  const line = Number.isFinite(diagnostic?.line) ? diagnostic.line : 0;
-  const column = Number.isFinite(diagnostic?.column) ? diagnostic.column : 0;
-  const phase = String(isObjectDiagnostic && diagnostic.phase ? diagnostic.phase : "mini-c");
-  const message = translateDiagnosticMessage(typeof diagnostic === "string"
-    ? diagnostic
-    : String((isObjectDiagnostic && diagnostic.message) || "Unknown Mini-C compiler error."));
-  const marker = `E${index + 1}`;
-  const output = [];
-  if (line > 0 && column > 0) output.push(`[${marker}] [${phase}] ${line}:${column} ${message}`);
-  else if (line > 0) output.push(`[${marker}] [${phase}] ${line}:1 ${message}`);
-  else output.push(`[${marker}] [${phase}] ${message}`);
-
-  const suggestionValue = isObjectDiagnostic ? diagnostic.suggestion : null;
-  if (suggestionValue && typeof suggestionValue === "object") {
-    const suggestionCode = String(suggestionValue.code || "").trim();
-    const suggestionMessage = translateDiagnosticMessage(suggestionValue.message);
-    const suggestionAction = translateDiagnosticMessage(suggestionValue.action);
-    if (suggestionCode || suggestionMessage) {
-      const suggestionWord = translateText("suggestion");
-      const suggestionLabel = suggestionCode ? `${suggestionWord}[${suggestionCode}]` : suggestionWord;
-      output.push(`    ${suggestionLabel}: ${suggestionMessage || suggestionAction}`);
-    }
-    if (suggestionAction && suggestionAction !== suggestionMessage) {
-      output.push(`    ${translateText("action")}: ${suggestionAction}`);
-    }
-  } else if (typeof suggestionValue === "string" && suggestionValue.trim().length) {
-    output.push(`    ${translateText("suggestion")}: ${translateDiagnosticMessage(suggestionValue)}`);
-  }
-
-  const snippet = isObjectDiagnostic && typeof diagnostic.snippet === "string"
-    ? diagnostic.snippet
-    : "";
-  if (snippet.trim().length) {
-    output.push(`    ${translateText("snippet")}:`);
-    snippet.split("\n").forEach((lineText) => output.push(`      ${lineText}`));
-  }
-
-  return output.join("\n");
-}
-
-async function buildMiniCOutput(activeFile, sourceText, compilerPreferences, options = {}) {
-  const sourceName = String(activeFile?.name || "untitled.c");
-  const source = String(sourceText || "");
-  const targetAbi = String(compilerPreferences?.miniCTargetAbi || "o32").toLowerCase() === "o32" ? "o32" : "o32";
-  const subset = normalizeMiniCSubsetPreferenceToken(compilerPreferences?.miniCSubset || "C1-NATIVE");
-  const emitComments = compilerPreferences?.miniCEmitScaffoldingComments !== false;
-  const generatedAsmName = deriveMiniCGeneratedAsmName(sourceName);
-
-  let compileResult = null;
-  try {
-    const compiler = await miniCCompilerModule.load();
-    await ensureMiniCGlobalLibrariesLoaded();
-    if (typeof options.isCurrent === "function" && !options.isCurrent()) return null;
-    const includeSourceMap = collectMiniCIncludeSourceMap();
-    const includeResolver = createMiniCIncludeResolver(sourceName, includeSourceMap);
-    const useLibrarySources = buildMiniCUseLibrarySources(includeSourceMap, subset);
-    compileResult = benchmarkCollector.measure("compile", () => measureUsageOperation("compile", () => compiler.compile(source, {
-      sourceName,
-      subset,
-      targetAbi,
-      emitComments,
-      includeResolver,
-      useLibrarySources
-    })), {
-      sourceName,
-      sourceCharacters: source.length,
-      subset,
-      targetAbi
-    });
-  } catch (error) {
-    const message = (error && typeof error === "object" && typeof error.message === "string")
-      ? error.message
-      : String(error || "Unknown Mini-C compiler error.");
-    const diagnostic = { message, line: 0, column: 0, phase: "mini-c" };
-    compileResult = {
-      ok: false,
-      sourceName,
-      generatedAsmName,
-      asm: "",
-      subset,
-      targetAbi,
-      logs: [],
-      warnings: [],
-      failureStage: "internal",
-      errors: [diagnostic]
-    };
-  }
-
-  const normalized = compileResult && typeof compileResult === "object" ? compileResult : {};
-  const ok = normalized.ok === true;
+function reportMiniCCompileOutcome(ok, errors, failureStage) {
   window.WebMarsUsage?.track(ok ? "compile_success" : "compile_error");
-  const warnings = Array.isArray(normalized.warnings) ? normalized.warnings : [];
-  const errors = Array.isArray(normalized.errors) ? normalized.errors : [];
   if (!ok) {
-    const stage = normalized.failureStage || "internal";
+    const stage = failureStage || "internal";
     const semanticErrors = { MC_MISSING_ENTRY_POINT: "compile_entry_point", MC_SUBSET_MISMATCH: "compile_subset" };
     trackOperationErrors(stage === "semantic" && errors.length
       ? errors.map(error => semanticErrors[error.code] || "compile_semantic")
       : [`compile_${stage}`]);
   }
   window.WebMarsFeedback?.outcome("compile", ok ? null : errors.map(error => [error.line, error.message]));
-  const logLines = [];
-  const logs = Array.isArray(normalized.logs) ? normalized.logs : [];
-
-  logs.forEach((entry) => {
-    const line = String(entry || "").trim();
-    if (line) logLines.push(line);
-  });
-
-  if (warnings.length) {
-    if (logLines.length) logLines.push("");
-    logLines.push(`Warnings (${warnings.length}):`);
-    warnings.forEach((warning, index) => {
-      logLines.push(formatMiniCDiagnosticEntry(warning, index));
-    });
-  }
-
-  if (errors.length) {
-    if (logLines.length) logLines.push("");
-    logLines.push(`Errors (${errors.length}):`);
-    errors.forEach((error, index) => {
-      logLines.push(formatMiniCDiagnosticEntry(error, index));
-    });
-  }
-
-  if (!logLines.length) {
-    logLines.push(ok ? "Mini-C compile succeeded." : "Mini-C compile failed.");
-  }
-
-  return {
-    ok,
-    sourceName: String(normalized.sourceName || sourceName),
-    generatedAsmName: String(normalized.generatedAsmName || generatedAsmName),
-    targetAbi: String(normalized.targetAbi || targetAbi),
-    subset: String(normalized.subset || subset),
-    asm: ok ? String(normalized.asm || "") : "",
-    log: `${logLines.join("\n")}\n`,
-    warnings,
-    errors
-  };
 }
 
 function writeMiniCCompilerOutput(logText = "", asmText = "") {
@@ -8837,97 +5656,22 @@ async function copyPublicUrl(url, successMessage = "Link copied to the clipboard
   }
 }
 
-function validateIncomingPublicPath(pathValue) {
-  const raw = String(pathValue || "").trim();
-  if (!raw || raw.startsWith("/") || raw.startsWith("\\") || /^[a-z]:/i.test(raw)) return "";
-  if (raw.includes("\u0000") || /[\u0000-\u001f]/.test(raw)) return "";
-  const normalized = raw.replace(/\\/g, "/");
-  const segments = normalized.split("/");
-  if (segments.length > 8 || segments.some((segment) => !segment || segment === "." || segment === "..")) return "";
-  if (normalized.length > 256) return "";
-  return normalized;
-}
+const publicProjects = moduleRegistry.createPublicProjects({
+  publicLibrary: publicLibraryModule, workspace: projectWorkspace,
+  classifyProjectFileContent, resolveUniqueProjectName, translateText, textEncoder,
+  maxProjectBytes: ONLINE_SOURCE_MAX_BYTES,
+  getLanguage: () => exampleCatalog.currentLanguage(),
+  getVersion: () => String(window.WebMarsAppVersion?.version || "")
+});
 
 function materializePublicProject(publication) {
-  const payload = publication?.project;
-  if (!payload || typeof payload !== "object"
-    || String(payload.kind || "") !== "webmars-public-project"
-    || Number(payload.version) !== 1) {
-    throw new Error(translateText("This publication does not contain a supported public project."));
-  }
-  const rawFiles = Array.isArray(payload.files) ? payload.files : [];
-  if (!rawFiles.length || rawFiles.length > 128) {
-    throw new Error(translateText("This publication contains an invalid number of files."));
-  }
-  const usedPaths = new Set();
-  let totalBytes = 0;
-  const files = rawFiles.map((entry, index) => {
-    if (!entry || typeof entry !== "object") throw new Error(translateText("This publication contains an invalid file."));
-    const path = validateIncomingPublicPath(entry.path);
-    const source = String(entry.source ?? "");
-    const classification = classifyProjectFileContent(path, source);
-    const pathKey = path.toLowerCase();
-    if (!path || !classification.ok || usedPaths.has(pathKey)) {
-      throw new Error(translateText("This publication contains an unsafe or unsupported file."));
-    }
-    usedPaths.add(pathKey);
-    const bytes = textEncoder ? textEncoder.encode(source).byteLength : source.length;
-    if (bytes > 512 * 1024) throw new Error(translateText("A published file is too large to open safely."));
-    totalBytes += bytes;
-    if (totalBytes > ONLINE_SOURCE_MAX_BYTES) {
-      throw new Error(translateText("This publication is larger than the local project limit."));
-    }
-    return {
-      id: `public-copy-${Date.now()}-${index + 1}`,
-      path,
-      source,
-      savedSource: source,
-      updatedAt: Date.now()
-    };
-  });
-  const requestedActivePath = validateIncomingPublicPath(payload.activeFilePath);
-  const activeIndex = Math.max(0, files.findIndex((file) => file.path.toLowerCase() === requestedActivePath.toLowerCase()));
-  const seedName = normalizeProjectName(publication?.slug || payload.name || "public-project").replace(/\.p$/i, "");
-  const uniqueName = resolveUniqueProjectName(seedName);
-  const project = createDefaultProjectData({
-    name: uniqueName,
-    description: String(payload.description || publication?.description || "").slice(0, 2000),
-    rootPath: `${uniqueName}.p`,
-    files,
-    activeFileId: files[activeIndex]?.id || files[0].id,
-    settings: {},
-    layout: null
-  });
+  const project = publicProjects.createLocalCopy(publication);
   flushPendingLocalPersistence();
   if (!openProjectWorkspace(project, { applySettings: false, applyLayout: false })) {
     throw new Error(translateText("The public project could not be saved as a local copy."));
   }
   postMarsMessage("Opened public project '{name}' as an independent local copy.", { name: project.rootPath });
   return project;
-}
-
-function serializeProjectForPublication(project) {
-  const normalized = normalizeProjectData(project);
-  if (!normalized) throw new Error(translateText("Active project is not valid."));
-  const files = normalizeProjectFiles(normalized.files).map((file) => {
-    const path = validateIncomingPublicPath(file.path);
-    const source = String(file.source ?? "");
-    const classification = classifyProjectFileContent(path, source);
-    if (!path || !classification.ok) {
-      throw new Error(translateText("The active project contains an unsafe or unsupported file."));
-    }
-    return { path, source };
-  });
-  if (!files.length) throw new Error(translateText("The active project has no files to publish."));
-  const activeFile = normalized.files.find((file) => String(file.id) === String(normalized.activeFileId));
-  return {
-    kind: "webmars-public-project",
-    version: 1,
-    name: normalized.name,
-    description: normalized.description,
-    files,
-    activeFilePath: validateIncomingPublicPath(activeFile?.path) || files[0].path
-  };
 }
 
 async function previewPublicPublication(publication) {
@@ -8968,10 +5712,7 @@ async function previewPublicPublication(publication) {
 }
 
 async function loadAndPreviewPublication(slug, revision = null) {
-  const path = publicLibraryModule.publicationApiPath(slug, revision);
-  if (!path) throw new Error(translateText("Invalid public project link."));
-  const payload = await publicLibraryModule.requestJson(path, { authenticated: false });
-  return previewPublicPublication(payload?.publication);
+  return previewPublicPublication(await publicProjects.load(slug, revision));
 }
 
 function browsePublicLibrary() {
@@ -8990,26 +5731,12 @@ async function openPublicLinkDialog() {
     autocomplete: "url"
   }, { windowIdPrefix: "window-public-open-link" });
   if (!result?.ok) return false;
-  const raw = String(result.value || "").trim();
-  let route = null;
-  try {
-    if (/^https?:\/\//i.test(raw)) {
-      const supplied = new URL(raw);
-      const configured = new URL(publicLibraryModule.config.publicBaseUrl);
-      if (supplied.origin !== configured.origin) {
-        postMarsMessage("[warn] This public link belongs to another webMARS installation.");
-        return false;
-      }
-      route = publicLibraryModule.parseLaunchRoute(supplied);
-    } else {
-      const token = raw.replace(/^#?\/?p\//i, "");
-      const parsed = publicLibraryModule.parsePublicationToken(token);
-      route = parsed ? { kind: "publication", ...parsed } : null;
-    }
-  } catch {
-    route = null;
+  const route = publicProjects.parseLink(result.value);
+  if (route?.kind === "foreign") {
+    postMarsMessage("[warn] This public link belongs to another webMARS installation.");
+    return false;
   }
-  if (!route || route.kind !== "publication" || !route.slug) {
+  if (!route) {
     postMarsMessage("[warn] Invalid public project link.");
     return false;
   }
@@ -9024,8 +5751,8 @@ async function openPublicLinkDialog() {
 }
 
 async function copyBuiltInExampleLink() {
-  await exampleManifestReady;
-  if (!runtimeExampleFiles.length) return false;
+  await exampleCatalog.ready;
+  if (!exampleCatalog.entries.length) return false;
   const result = await runDialogForm({
     title: translateText("Built-in Example Link"),
     message: translateText("Choose an example and copy its stable link."),
@@ -9039,8 +5766,8 @@ async function copyBuiltInExampleLink() {
         name: "exampleId",
         label: translateText("Example"),
         type: "select",
-        value: runtimeExampleFiles[0].id,
-        options: runtimeExampleFiles.map((example) => ({ value: example.id, label: getExampleDisplayLabel(example) }))
+        value: exampleCatalog.entries[0].id,
+        options: exampleCatalog.entries.map((example) => ({ value: example.id, label: getExampleDisplayLabel(example) }))
       }]
     }]
   }, { windowIdPrefix: "window-example-link", left: "195px", top: "110px", width: "610px", height: "320px" });
@@ -9048,15 +5775,69 @@ async function copyBuiltInExampleLink() {
   return copyPublicUrl(publicLibraryModule.buildExampleUrl(result.value?.exampleId));
 }
 
+function publicationClassificationFields(publication = {}) {
+  return [
+    {
+      name: "kind", label: translateText("Kind"), type: "select", value: publication.kind || "example",
+      options: [
+        { value: "example", label: translateText("Example") },
+        { value: "exercise", label: translateText("Exercise") },
+        { value: "solution", label: translateText("Solution") },
+        { value: "lab", label: translateText("Lab") },
+        { value: "library", label: translateText("Library") }
+      ]
+    },
+    {
+      name: "difficulty", label: translateText("Difficulty"), type: "select", value: publication.difficulty || "beginner",
+      options: [
+        { value: "beginner", label: translateText("Beginner") },
+        { value: "intermediate", label: translateText("Intermediate") },
+        { value: "advanced", label: translateText("Advanced") },
+        { value: "mixed", label: translateText("Mixed") }
+      ]
+    }
+  ];
+}
+
+const publicationCloudMismatchMessage = "Select this installation's Cloud server to publish or manage publications.";
+
+function isPublicationCloudSelected() {
+  return cloudApiBase === publicLibraryModule.config.backMarsApiBase;
+}
+
+function requirePublicationCloud() {
+  if (isPublicationCloudSelected()) return true;
+  postMarsMessage("[warn] {message}", { message: translateText(publicationCloudMismatchMessage) });
+  return false;
+}
+
+async function revalidatePublicationSession(isCurrentSession, requiresVerifiedEmail = true) {
+  if (!isCurrentSession() || !isPublicationCloudSelected()) return false;
+  const state = await refreshCloudSession({ silent: true });
+  return state?.authenticated === true && isPublicationCloudSelected() && isCurrentSession()
+    && isCloudAuthUser(cloudUser)
+    && (!requiresVerifiedEmail || cloudUser?.emailVerified === true);
+}
+
+function capturePublicationProject() {
+  const { id, rootPath } = projectState || {};
+  return () => projectIsOpen() && projectState.id === id && isSameProjectRootPath(projectState.rootPath, rootPath);
+}
+
 async function publishActiveProject() {
   if (!ensureProjectOpenForAction("publishing the active project")) return false;
+  if (!requirePublicationCloud()) return false;
+  const isOriginalProject = capturePublicationProject();
   if (!await ensureCloudAuthenticated("publishing a public project")) return false;
-  if (cloudUser?.emailVerified !== true && !await openCloudEmailVerificationDialog()) return false;
+  if (!requirePublicationCloud() || !isCloudAuthUser(cloudUser) || !isOriginalProject()) return false;
+  const isCurrentSession = captureCloudAuthScope();
+  if (cloudUser?.emailVerified !== true && !await openCloudEmailVerificationDialog(isCurrentSession)) return false;
+  if (!isCurrentSession() || !isOriginalProject()) return false;
   syncProjectFromEditor(true);
   flushPendingLocalPersistence();
   let publicProject;
   try {
-    publicProject = serializeProjectForPublication(projectState);
+    publicProject = publicProjects.serialize(projectState);
   } catch (error) {
     postMarsMessage("[error] Project cannot be published: {message}", {
       message: describePublicLibraryError(error)
@@ -9082,25 +5863,7 @@ async function publishActiveProject() {
         { name: "title", label: translateText("Title"), type: "text", value: projectState?.name || baseName },
         { name: "description", label: translateText("Description"), type: "textarea", value: projectState?.description || "" },
         { name: "tags", label: translateText("Tags (comma separated)"), type: "text", value: "mips" },
-        {
-          name: "kind", label: translateText("Kind"), type: "select", value: "example",
-          options: [
-            { value: "example", label: translateText("Example") },
-            { value: "exercise", label: translateText("Exercise") },
-            { value: "solution", label: translateText("Solution") },
-            { value: "lab", label: translateText("Lab") },
-            { value: "library", label: translateText("Library") }
-          ]
-        },
-        {
-          name: "difficulty", label: translateText("Difficulty"), type: "select", value: "beginner",
-          options: [
-            { value: "beginner", label: translateText("Beginner") },
-            { value: "intermediate", label: translateText("Intermediate") },
-            { value: "advanced", label: translateText("Advanced") },
-            { value: "mixed", label: translateText("Mixed") }
-          ]
-        },
+        ...publicationClassificationFields(),
         { name: "license", label: translateText("License"), type: "text", value: "CC BY 4.0" },
         { name: "unlisted", label: translateText("Unlisted (available only through its link)"), type: "checkbox", value: false }
       ]
@@ -9108,23 +5871,9 @@ async function publishActiveProject() {
   }, { windowIdPrefix: "window-public-publish", left: "185px", top: "65px", width: "620px", height: "560px" });
   if (!result?.ok) return false;
   const values = result.value || {};
-  const body = {
-    slug: String(values.slug || "").trim().toLowerCase(),
-    title: String(values.title || "").trim(),
-    description: String(values.description || "").trim(),
-    instructions: "",
-    tags: String(values.tags || "").split(",").map((tag) => tag.trim()).filter(Boolean),
-    language: getCurrentExampleLanguage(),
-    difficulty: String(values.difficulty || "beginner"),
-    kind: String(values.kind || "example"),
-    license: String(values.license || "unspecified").trim() || "unspecified",
-    status: values.unlisted === true ? "unlisted" : "published",
-    webmarsVersion: String(window.WebMarsAppVersion?.version || ""),
-    project: publicProject
-  };
   try {
-    const payload = await publicLibraryModule.requestJson("/publications", { method: "POST", body });
-    const publication = payload?.publication;
+    if (!await revalidatePublicationSession(isCurrentSession) || !isCurrentSession()) return false;
+    const publication = await publicProjects.publish(values, publicProject);
     const latestUrl = publicLibraryModule.buildPublicationUrl(publication?.slug);
     const pinnedUrl = publicLibraryModule.buildPublicationUrl(publication?.slug, publication?.revision || 1);
     await copyPublicUrl(latestUrl, "Public project link copied to the clipboard.");
@@ -9144,9 +5893,10 @@ async function publishActiveProject() {
   }
 }
 
-async function editOwnPublication(publication) {
+async function editOwnPublication(publication, isCurrentSession) {
   if (!publication || !publication.slug) return false;
-  if (cloudUser?.emailVerified !== true && !await openCloudEmailVerificationDialog()) return false;
+  if (cloudUser?.emailVerified !== true && !await openCloudEmailVerificationDialog(isCurrentSession)) return false;
+  if (!isCurrentSession()) return false;
   const result = await runDialogForm({
     title: translateText("Edit Publication"),
     message: translateText("Public names and past revisions stay unchanged. Publishing or unlisting restores archived items."),
@@ -9162,25 +5912,7 @@ async function editOwnPublication(publication) {
         { name: "description", label: translateText("Description"), type: "textarea", value: publication.description || "" },
         { name: "instructions", label: translateText("Instructions"), type: "textarea", value: publication.instructions || "" },
         { name: "tags", label: translateText("Tags (comma separated)"), type: "text", value: Array.isArray(publication.tags) ? publication.tags.join(", ") : "" },
-        {
-          name: "kind", label: translateText("Kind"), type: "select", value: publication.kind || "example",
-          options: [
-            { value: "example", label: translateText("Example") },
-            { value: "exercise", label: translateText("Exercise") },
-            { value: "solution", label: translateText("Solution") },
-            { value: "lab", label: translateText("Lab") },
-            { value: "library", label: translateText("Library") }
-          ]
-        },
-        {
-          name: "difficulty", label: translateText("Difficulty"), type: "select", value: publication.difficulty || "beginner",
-          options: [
-            { value: "beginner", label: translateText("Beginner") },
-            { value: "intermediate", label: translateText("Intermediate") },
-            { value: "advanced", label: translateText("Advanced") },
-            { value: "mixed", label: translateText("Mixed") }
-          ]
-        },
+        ...publicationClassificationFields(publication),
         { name: "license", label: translateText("License"), type: "text", value: publication.license || "unspecified" },
         {
           name: "status", label: translateText("Visibility"), type: "select",
@@ -9195,32 +5927,24 @@ async function editOwnPublication(publication) {
   }, { windowIdPrefix: "window-public-edit", left: "170px", top: "50px", width: "650px", height: "450px" });
   if (!result?.ok) return false;
   const values = result.value || {};
-  await publicLibraryModule.requestJson(`/publications/${encodeURIComponent(publication.slug)}`, {
-    method: "PUT",
-    body: {
-      slug: publication.slug,
-      title: String(values.title || "").trim(),
-      description: String(values.description || "").trim(),
-      instructions: String(values.instructions || "").trim(),
-      tags: String(values.tags || "").split(",").map((tag) => tag.trim()).filter(Boolean),
-      language: String(publication.language || getCurrentExampleLanguage()),
-      difficulty: String(values.difficulty || "beginner"),
-      kind: String(values.kind || "example"),
-      license: String(values.license || "unspecified").trim() || "unspecified",
-      status: String(values.status || "published")
-    }
-  });
+  if (!await revalidatePublicationSession(isCurrentSession) || !isCurrentSession()) return false;
+  await publicProjects.update(publication, values);
   postMarsMessage("Publication '{slug}' updated.", { slug: publication.slug });
   return true;
 }
 
 async function manageOwnPublications() {
+  if (!requirePublicationCloud()) return false;
   if (!await ensureCloudAuthenticated("managing public projects")) return false;
+  if (!requirePublicationCloud()) return false;
   window.WebMarsProjectManager?.open?.("mine");
   return true;
 }
 
-async function performOwnPublicationAction({publication,action}) {
+async function performOwnPublicationAction({ publication, action, cloudScope }) {
+  if (!requirePublicationCloud() || cloudScope !== projectManagerCloudScope
+      || cloudAuthState !== "authenticated" || !isCloudAuthUser(cloudUser)) return false;
+  const isCurrentSession = captureCloudAuthScope();
   try {
     if (action === "copy-latest") {
       if (publication.status === "archived") {
@@ -9234,7 +5958,7 @@ async function performOwnPublicationAction({publication,action}) {
       publication.slug,
       publication.status === "archived" ? publication.latestRevision : null
     );
-    if (action === "edit") return editOwnPublication(publication);
+    if (action === "edit") return await editOwnPublication(publication, isCurrentSession);
     if (action === "archive") {
       if (publication.status === "archived") {
         postMarsMessage("[info] This publication is already archived. Use Edit details and visibility to restore it.");
@@ -9244,7 +5968,8 @@ async function performOwnPublicationAction({publication,action}) {
         confirmLabel: "Archive", cancelLabel: "Cancel"
       });
       if (!confirmed) return false;
-      await publicLibraryModule.requestJson(`/publications/${encodeURIComponent(publication.slug)}`, { method: "DELETE" });
+      if (!await revalidatePublicationSession(isCurrentSession, false) || !isCurrentSession()) return false;
+      await publicProjects.archive(publication.slug);
       postMarsMessage("Publication archived. Its public name remains reserved permanently.");
       return true;
     }
@@ -9253,15 +5978,13 @@ async function performOwnPublicationAction({publication,action}) {
         postMarsMessage("[warn] Restore this publication before adding a revision.");
         return false;
       }
-      if (cloudUser?.emailVerified !== true && !await openCloudEmailVerificationDialog()) return false;
       if (!ensureProjectOpenForAction("publishing a new revision")) return false;
+      const isOriginalProject = capturePublicationProject();
+      if (cloudUser?.emailVerified !== true && !await openCloudEmailVerificationDialog(isCurrentSession)) return false;
+      if (!await revalidatePublicationSession(isCurrentSession) || !isCurrentSession() || !isOriginalProject()) return false;
       syncProjectFromEditor(true);
-      const project = serializeProjectForPublication(projectState);
-      const created = await publicLibraryModule.requestJson(`/publications/${encodeURIComponent(publication.slug)}/revisions`, {
-        method: "POST",
-        body: { project, webmarsVersion: String(window.WebMarsAppVersion?.version || "") }
-      });
-      const revision = created?.publication?.revision;
+      const project = publicProjects.serialize(projectState);
+      const revision = await publicProjects.addRevision(publication.slug, project);
       const url = publicLibraryModule.buildPublicationUrl(publication.slug, revision);
       await copyPublicUrl(url, "Pinned revision link copied to the clipboard.");
       postMarsMessage("Published immutable revision {revision} of '{slug}'.", { revision, slug: publication.slug });
@@ -9286,10 +6009,10 @@ async function previewAndOpenStableExample(example) {
   }, { windowIdPrefix: "window-example-preview", width: "580px", height: "280px" });
   if (!accepted) return false;
   try {
-    const variant = await loadLocalizedExample(example);
+    const variant = await exampleCatalog.load(example);
     const files = variant.files.map((file, index) => ({
       id: `example-copy-${Date.now()}-${index + 1}`,
-      path: validateIncomingPublicPath(file.logicalPath || file.name) || `example_${index + 1}.s`,
+      path: publicProjects.validatePath(file.logicalPath || file.name) || `example_${index + 1}.s`,
       source: String(file.source || ""),
       savedSource: String(file.source || ""),
       updatedAt: Date.now()
@@ -9325,17 +6048,8 @@ async function handleLaunchRoute(route = publicLibraryModule.parseLaunchRoute(wi
       return true;
     }
     if (route.kind === "example") {
-      await exampleManifestReady;
-      let resolvedId = route.id;
-      if (stableExampleRegistryEntries.length) {
-        const registryResolution = publicLibraryModule.resolveExampleRegistryId(route.id, stableExampleRegistryEntries);
-        if (registryResolution.status !== "active") {
-          postMarsMessage("[warn] Built-in example link not found: {id}.", { id: route.id });
-          return true;
-        }
-        resolvedId = registryResolution.id;
-      }
-      const example = runtimeExampleFiles.find((entry) => String(entry.id || "").toLowerCase() === resolvedId);
+      await exampleCatalog.ready;
+      const example = exampleCatalog.findById(route.id);
       if (!example) {
         postMarsMessage("[warn] Built-in example link not found: {id}.", { id: route.id });
         return true;
@@ -9360,7 +6074,7 @@ async function handleLaunchRoute(route = publicLibraryModule.parseLaunchRoute(wi
 }
 
 function openTeacherKitDocument() {
-  const language = getCurrentExampleLanguage();
+  const language = exampleCatalog.currentLanguage();
   const localized = ["pt", "es", "en"].includes(language) ? language : "en";
   helpSystem.openDocument(`./help/${localized}/TeacherKit.html`, translateText("Teacher Kit"));
 }
@@ -9399,9 +6113,9 @@ async function openWelcomeDialog() {
   if (!result?.ok) return false;
   const action = String(result.value?.action || "continue");
   if (action === "first-example") {
-    await exampleManifestReady;
+    await exampleCatalog.ready;
     return previewAndOpenStableExample(
-      runtimeExampleFiles.find((example) => example.id === "lesson01-registers") || runtimeExampleFiles[0]
+      exampleCatalog.entries.find((example) => example.id === "lesson01-registers") || exampleCatalog.entries[0]
     );
   }
   if (action === "open-file") {
@@ -9431,6 +6145,22 @@ function openUsageStatistics() {
   }
   usageStatisticsWindow.open();
   return true;
+}
+
+function isCurrentEditingWorkspace(workspace) {
+  return projectState.id === workspace.id && projectState.isOpen === workspace.isOpen
+    && isSameProjectRootPath(projectState.rootPath, workspace.rootPath);
+}
+
+function unchangedTabSinceReview(current, reviewed) {
+  return current?.id === reviewed.id && current.name === reviewed.name
+    && current.source === reviewed.source && current.savedSource === reviewed.savedSource;
+}
+
+function persistTabClose(files) {
+  const owned = files.filter(file => file.projectOwned !== false);
+  if (!projectIsOpen() || !owned.length) return true;
+  return persistProjectNow({ discardFileIds: new Set(owned.map(file => file.id)) });
 }
 
 const commands = {
@@ -9504,10 +6234,7 @@ const commands = {
   newSFile() {
     if (!ensureProjectOpenForAction("creating files")) return;
     if (runActive) stopRunLoop();
-    const created = editor.createFile({
-      name: "src/untitled.s",
-      source: "# new MIPS file\n.text\nmain:\n"
-    });
+    const created = createEditorProjectFile("src/untitled.s", "# new MIPS file\n.text\nmain:\n");
     if (!created) return;
     modeController.setMode("edit");
     windowManager.focus("window-editor");
@@ -9520,10 +6247,7 @@ const commands = {
   newC0File() {
     if (!ensureProjectOpenForAction("creating files")) return;
     if (runActive) stopRunLoop();
-    const created = editor.createFile({
-      name: "src/untitled.c",
-      source: MINI_C_DEFAULT_TEMPLATE
-    });
+    const created = createEditorProjectFile("src/untitled.c", MINI_C_DEFAULT_TEMPLATE);
     if (!created) return;
     modeController.setMode("edit");
     windowManager.focus("window-editor");
@@ -9599,25 +6323,32 @@ const commands = {
 
   async cloudLinkProvider() {
     if (!await ensureCloudAuthenticated("using cloud features")) return false;
+    const isCurrentSession = captureCloudAuthScope();
+    const account = cloudUser;
     let configured;
     try { configured = await cloudRequestJson("/auth/providers"); }
     catch (error) {
+      if (!isCurrentSession()) return false;
       await runDialogForm({ title: translateText("Linked sign-in methods"), message: cloudAuthError(error),
         sections: [], hideConfirm: true, cancelLabel: translateText("Close"), width: "460px", height: "220px" });
       return false;
     }
+    if (!isCurrentSession()) return false;
     const sections = await cloudSocialSections("link", configured);
+    if (!isCurrentSession()) return false;
     const linked = (configured.connected || []).includes("google");
     return runDialogForm({ title: translateText("Linked sign-in methods"),
       message: translateText(linked ? "Google is linked. Use Google or your existing sign-in method to access this account."
         : sections.length ? "Link Google to sign in to this account with either method. If Google already has an account, you can merge it here."
           : "Social sign-in is unavailable."),
-      sections: [{ title: getCloudUserDisplayName(cloudUser), description: String(cloudUser?.email || ""),
+      sections: [{ title: getCloudUserDisplayName(account), description: String(account?.email || ""),
         className: "dialog-form-section-compact", fields: [
-          ...(/^user-[a-f0-9]{12}$/i.test(String(cloudUser?.username || "")) ? [{
+          ...(/^user-[a-f0-9]{12}$/i.test(String(account?.username || "")) ? [{
             type: "button", name: "choose-username", label: translateText("Choose a username"),
             onClick: async () => {
-              const user = await chooseCloudUsername(cloudUser);
+              if (!isCurrentSession()) return cancelCloudAuthForm();
+              const user = await chooseCloudUsername(account, isCurrentSession);
+              if (!isCurrentSession()) return cancelCloudAuthForm();
               if (!user) return { close: false };
               setCloudSessionState("authenticated", user, "");
               return { close: true, result: { ok: true, value: true } };
@@ -9625,7 +6356,8 @@ const commands = {
           }] : []), {
           type: "button", name: "reset-password", label: translateText("Reset Password"),
           onClick: async () => {
-            const ok = await openCloudPasswordResetDialog(cloudUser?.email || "");
+              if (!isCurrentSession()) return cancelCloudAuthForm();
+              const ok = await openCloudPasswordResetDialog(account?.email || "");
             return ok ? { close: true, result: { ok: true, value: true } } : { close: false };
           }
         }] }, ...sections],
@@ -9641,12 +6373,15 @@ const commands = {
       postMarsMessage("[info] Cloud session is not signed in.");
       return true;
     }
+    const epoch = cloudSessionEpoch;
     try {
       await cloudRequestJson("/logout", { method: "POST", body: {} });
+      if (epoch !== cloudSessionEpoch) return false;
       setCloudSessionState("anonymous", null, "");
       postMarsMessage("Cloud logout complete.");
       return true;
     } catch (error) {
+      if (epoch !== cloudSessionEpoch) return false;
       const message = describeCloudError(error, "Cloud logout failed.");
       setCloudSessionState("error", null, message);
       postMarsMessage("[error] Cloud logout failed: {message}", { message });
@@ -9693,15 +6428,19 @@ const commands = {
   },
 
   async closeFile() {
-    if (runActive) stopRunLoop();
+    const workspace = projectState;
     const active = editor.getActiveFile();
     if (!active) return;
-    if (active && editor.isActiveDirty()) {
+    if (active.source !== active.savedSource) {
       const ok = await confirmCloseDirtyFiles([active], translateText("Close '{name}'?", { name: active.name }));
       if (!ok) return;
     }
 
-    const result = editor.closeActive();
+    if (!isCurrentEditingWorkspace(workspace)) return;
+    const target = editor.getFiles().find(file => file.id === active.id);
+    if (!unchangedTabSinceReview(target, active) || !persistTabClose([target])) return;
+    if (runActive) stopRunLoop();
+    const result = editor.closeFile(target.id);
     if (!result) return;
     modeController.setMode("edit");
     windowManager.focus("window-editor");
@@ -9713,11 +6452,17 @@ const commands = {
 
   async closeAllFiles() {
     if (!ensureProjectOpenForAction("closing files")) return;
-    if (runActive) stopRunLoop();
-    const dirtyFiles = editor.getDirtyFiles();
+    const workspace = projectState;
+    const files = editor.getFiles();
+    const dirtyFiles = files.filter(file => file.source !== file.savedSource);
     const ok = await confirmCloseDirtyFiles(dirtyFiles, translateText("Close all files?"));
     if (!ok) return;
 
+    if (!isCurrentEditingWorkspace(workspace)) return;
+    const current = editor.getFiles();
+    if (current.length !== files.length || !current.every((file, index) => unchangedTabSinceReview(file, files[index]))
+      || !persistTabClose(current)) return;
+    if (runActive) stopRunLoop();
     const result = editor.closeAll();
     modeController.setMode("edit");
     windowManager.focus("window-editor");
@@ -9731,7 +6476,6 @@ const commands = {
     window.WebMarsProjectManager?.open?.();
   },
   async closeProject() {
-    if (runActive) stopRunLoop();
     const closed = await closeProjectWorkspace();
     if (!closed) return;
     postMarsMessage("Project closed.");
@@ -9741,11 +6485,12 @@ const commands = {
     const active = editor.getActiveFile();
     if (!active) return;
     downloadText(normalizeFilename(active.name), active.source);
-    editor.markActiveSaved();
+    editor.markFileSaved(active.id);
     postMarsMessage("Saved '{name}'.", { name: normalizeFilename(active.name) });
   },
 
   async saveFileToDiskAs() {
+    const workspace = projectState;
     const active = editor.getActiveFile();
     if (!active) return;
 
@@ -9753,14 +6498,15 @@ const commands = {
       confirmLabel: "Save",
       cancelLabel: "Cancel"
     });
-    if (candidate == null) return;
+    if (candidate == null || !isCurrentEditingWorkspace(workspace)) return;
 
     const fileName = normalizeFilename(candidate);
-    const renamed = editor.renameActive(fileName);
-    const target = renamed ?? editor.getActiveFile();
+    const original = editor.getFiles().find(file => file.id === active.id && file.name === active.name);
+    if (!original) return;
+    const target = original.readOnly ? { ...original, name: fileName } : editor.renameFile(original.id, fileName);
     if (!target) return;
     downloadText(target.name, target.source);
-    editor.markActiveSaved();
+    if (!target.readOnly) editor.markFileSaved(target.id);
     postMarsMessage("Saved as '{name}'.", { name: target.name });
   },
 
@@ -9785,14 +6531,14 @@ const commands = {
       return;
     }
 
-    editor.markActiveSaved();
-    const localProjectSave = persistOpenProjectLocally();
+    const localProjectSave = persistOpenProjectLocally({ savedFileId: active.id });
     if (!localProjectSave.ok) {
       postMarsMessage("[warn] Active file '{name}' was saved to browser storage, but the project could not be persisted.", {
         name: browserResult.file.name
       });
       return;
     }
+    editor.markFileSaved(active.id);
 
     postMarsMessage("Saved active file '{name}' to browser storage ({used}/{limit}).", {
       name: browserResult.file.name,
@@ -9859,12 +6605,7 @@ const commands = {
     }
 
     modeController.setMode("execute");
-    clearRunTimer();
-    runActive = false;
-    runStopRequested = false;
-    runLastTickAt = 0;
-    runStepCarry = 0;
-    runLastUiSyncAt = 0;
+    resetRunScheduling();
     backstepDepthEstimate = 0;
     clearInputPauseState();
     windowManager.focusForExecution("window-text"); windowManager.focusForExecution("window-data");
@@ -9912,11 +6653,10 @@ const commands = {
 
       const currentPreferences = store.getState().preferences || preferences;
       window.WebMarsUsage?.track("feature_use", "compile");
-      const output = await buildMiniCOutput(active, source, currentPreferences, {
-        isCurrent: () => compileRequestId === miniCCompileRequestId
-      });
-      if (compileRequestId !== miniCCompileRequestId) return;
-      if (!output) return;
+      const isCurrent = () => compileRequestId === miniCCompileRequestId
+        && editor.getFiles().some(file => file.id === active.id && file.name === active.name && file.source === source);
+      const output = await buildMiniCOutput(active, source, currentPreferences, { isCurrent });
+      if (!output || !isCurrent()) return;
       miniCCompilerState.lastSourceName = output.sourceName;
       miniCCompilerState.lastGeneratedAsmName = output.generatedAsmName;
       miniCCompilerState.lastGeneratedAsm = output.asm;
@@ -9962,6 +6702,7 @@ const commands = {
     }
   },
   step() {
+    if (runActive || runPausedForInput) return;
     // Creating/resuming the context inside the click gesture avoids a second
     // browser permission gesture when the stepped instruction later emits MIDI.
     unlockMidiAudio();
@@ -10013,7 +6754,7 @@ const commands = {
     updateBackstepButtonImmediate(getBackstepHistoryLimit() > 0 && clampBackstepEstimate(backstepDepthEstimate) > 0);
 
     if (result.waitingForInput) {
-      messagesPane.focusRunInput();
+      if (!hasRunPopupRequest()) messagesPane.focusRunInput();
       return;
     }
     if (result.stoppedOnBreakpoint) window.WebMarsUsage?.track("feature_use", "breakpoint");
@@ -10024,13 +6765,14 @@ const commands = {
         postExecutionSuccess(translateText("Step"), result.haltReason);
       }
     }
-  },  go() {
+  },
+  go() {
+    if (runActive || runPausedForInput) return;
     // Browsers only allow audio to start from a user gesture. Prime the native
     // context on Run so syscall 31/33 can sound later with no extra dialog.
     unlockMidiAudio();
     modeController.setMode("execute");
     windowManager.focusForExecution("window-text"); windowManager.focusForExecution("window-data");
-    if (runActive) return;
     const snapshot = engine.getSnapshot();
     if (!snapshot.assembled) {
       postMarsMessage("The program must be assembled before it can be run.");
@@ -10066,12 +6808,7 @@ const commands = {
       return;
     }
     window.WebMarsUsage?.track("feature_use", "pause");
-    clearRunTimer();
-    runActive = false;
-    runStopRequested = false;
-    runLastTickAt = 0;
-    runStepCarry = 0;
-    runLastUiSyncAt = 0;
+    resetRunScheduling();
     clearInputPauseState();
     syncSnapshot(engine.getSnapshot(), { force: true });
     postMarsSystemLine("{action}: execution paused by user: {name}", {
@@ -10093,13 +6830,9 @@ const commands = {
     terminateRunByUser();
   },
   backstep() {
+    if (runActive || runPausedForInput) return;
     modeController.setMode("execute");
-    clearRunTimer();
-    runActive = false;
-    runStopRequested = false;
-    runLastTickAt = 0;
-    runStepCarry = 0;
-    runLastUiSyncAt = 0;
+    resetRunScheduling();
     clearInputPauseState();
     windowManager.focusForExecution("window-text"); windowManager.focusForExecution("window-data");
     const snapshot = engine.getSnapshot();
@@ -10117,6 +6850,7 @@ const commands = {
       postMarsMessage("[warn] {message}", { message: result.message });
       return;
     }
+    discardRunInput();
     window.WebMarsUsage?.track("feature_use", "backstep");
     decrementBackstepEstimate(1);
     scheduleRuntimeControlRecovery();
@@ -10129,20 +6863,14 @@ const commands = {
     updateBackstepButtonImmediate(hasAvailableBackstep(nextSnapshot));
   },
   reset() {
+    if (runActive || runPausedForInput) return;
     modeController.setMode("execute");
-    clearRunTimer();
-    runActive = false;
-    runStopRequested = false;
-    runLastTickAt = 0;
-    runStepCarry = 0;
-    runLastUiSyncAt = 0;
+    resetRunScheduling();
     backstepDepthEstimate = 0;
-    clearInputPauseState();
+    discardRunInput();
     benchmarkCollector.measure("reset", () => engine.reset(), {
       programName: getCurrentProgramName()
     });
-    messagesPane.clearInputRequest();
-
     let assemblyContext = buildLastSuccessfulAssemblyContext();
     let assembleResult = null;
     if (assemblyContext) {
@@ -10326,12 +7054,19 @@ const commands = {
     );
     if (!confirmed) return;
 
+    // Keep a small authoritative marker instead of making the catalogue look
+    // accidentally lost. The next startup generates a clean default project.
+    try {
+      window.localStorage.setItem(PROJECT_LIBRARY_STORAGE_KEY, JSON.stringify({ projects: [], resetToDefault: true }));
+    } catch {
+      postMarsMessage("[error] Failed to save to browser storage.");
+      return;
+    }
+
     clearRunTimer();
     runActive = false;
     runStopRequested = false;
-    runPausedForInput = false;
-    resumeRunAfterInput = false;
-    messagesPane.clearInputRequest();
+    discardRunInput();
 
     enterResetReloadMode();
     const removedCount = clearRecoverableLocalStorageData();
@@ -10584,16 +7319,17 @@ const commands = {
   },
 
   getExampleMenuItems() {
+    const preferredCategories = ["Tools", "Math", "Learn", "Lessons", "Tests"];
     const categoryOrder = [
-      ...EXAMPLE_CATEGORY_ORDER,
-      ...runtimeExampleFiles
+      ...preferredCategories,
+      ...exampleCatalog.entries
         .map((example) => example.category)
-        .filter((category, index, values) => category && !EXAMPLE_CATEGORY_ORDER.includes(category) && values.indexOf(category) === index)
+        .filter((category, index, values) => category && !preferredCategories.includes(category) && values.indexOf(category) === index)
     ];
 
     return categoryOrder
       .map((category) => {
-        const items = runtimeExampleFiles
+        const items = exampleCatalog.entries
           .filter((example) => example.category === category)
           .map((example) => ({
             label: getExampleDisplayLabel(example),
@@ -10612,7 +7348,7 @@ const commands = {
     if (runActive) stopRunLoop();
     try {
       ensureProjectForIncomingFiles("project");
-      const variant = await loadLocalizedExample(example);
+      const variant = await exampleCatalog.load(example);
       const files = Array.isArray(variant?.files) ? variant.files : [];
       const mainFile = files.find((file) => file.main) || files[0];
       if (!mainFile) throw new Error(translateText("Failed to load file."));
@@ -10655,6 +7391,15 @@ const commands = {
 // Project manager actions are deliberately routed through the existing runtime
 // so opening a row updates the active editor, project tree and persistence in
 // one transaction instead of creating a second project state.
+async function requestProjectManagerCloudJson(path, scope, options = {}) {
+  if (scope !== projectManagerCloudScope) throw new DOMException("Cloud session changed", "AbortError");
+  try {
+    return await cloudRequestJson(path, options);
+  } finally {
+    if (scope !== projectManagerCloudScope) throw new DOMException("Cloud session changed", "AbortError");
+  }
+}
+
 window.addEventListener("webmars:project-open", async (event) => {
   const item = event.detail?.item;
   if (!item) return;
@@ -10669,13 +7414,26 @@ window.addEventListener("webmars:project-open", async (event) => {
       return;
     }
     if (item.location === "cloud") {
-      const record = await loadCloudProject(item.source?.id ?? item.source?.numericId);
-      const imported = importCloudProjectRecord(record, { open: true });
-      if (!imported) throw new Error(translateText("[error] Failed to open project '{name}'.", { name: item.name }));
-      postMarsMessage("Project loaded: {name}.", { name: imported.name });
+      const id = encodeURIComponent(item.source?.id ?? item.source?.numericId);
+      const payload = await requestProjectManagerCloudJson(`/projects/${id}`, item.cloudScope);
+      if (item.cloudScope !== projectManagerCloudScope) return;
+      const record = payload?.project;
+      const remote = deserializeProjectFromCloudDocument(record?.project, record?.name);
+      const fail = () => new Error(translateText("[error] Failed to open project '{name}'.", { name: item.name }));
+      if (!remote || (projectIsOpen() && !persistProjectNow({ syncFromEditor: true }))) throw fail();
+
+      // Opening from Cloud is not an explicit pull. Preserve the existing
+      // local project and never use a remote ID as a local storage key.
+      const { project, renamed } = prepareImportedProject({ ...remote, id: "" });
+      if (!openProjectWorkspace(project, { applySettings: false, applyLayout: false })) throw fail();
+      if (renamed) {
+        postMarsMessage("[warn] Project name already exists. Created '{name}' instead.", { name: project.rootPath });
+      }
+      postMarsMessage("Project loaded: {name}.", { name: project.name });
       return;
     }
   } catch (error) {
+    if (error?.name === "AbortError") return;
     postMarsMessage("[error] Failed to load example: {message}", { message: String(error?.message || error) });
   }
 });
@@ -10699,6 +7457,17 @@ window.addEventListener("webmars:project-manager-show", () => {
   renderProjectTree(true);
 });
 window.WebMarsProjectManagerBridge = {
+  getCloudScope: () => projectManagerCloudScope,
+  getPublicationScope() {
+    if (!isPublicationCloudSelected()) {
+      const error = new Error(translateText(publicationCloudMismatchMessage));
+      error.code = "publication-cloud-mismatch";
+      throw error;
+    }
+    return projectManagerCloudScope;
+  },
+  requestCloudJson: requestProjectManagerCloudJson,
+  hydrateLocalTrash: hydrateLocalProjectTrash,
   importLocal(project) {
     // Manager imports share the runtime quota checks and live catalogue.
     if (findProjectInLibrary(project.rootPath)) return false;
@@ -10706,16 +7475,15 @@ window.WebMarsProjectManagerBridge = {
   },
   restoreLocal(project, trashId) {
     if (findProjectInLibrary(project.rootPath)) return false;
-    const trashKey = "webmars-project-trash-v1";
     let previous;
     try {
-      previous = window.localStorage.getItem(trashKey);
-      const trash = previous ? JSON.parse(previous) : [];
-      if (!Array.isArray(trash) || !trash.some((entry) => entry.id === trashId)) return false;
-      window.localStorage.setItem(trashKey, JSON.stringify(trash.filter((entry) => entry.id !== trashId)));
+      previous = window.localStorage.getItem(PROJECT_TRASH_STORAGE_KEY);
+      const trash = parseLocalProjectTrash(previous);
+      if (!trash || !trash.some((entry) => entry?.id === trashId)) return false;
+      window.localStorage.setItem(PROJECT_TRASH_STORAGE_KEY, JSON.stringify(trash.filter((entry) => entry?.id !== trashId)));
     } catch { return false; }
     if (!upsertProjectInLibrary(project)) {
-      restoreProjectStorageValue(trashKey, previous);
+      restoreProjectStorageValue(PROJECT_TRASH_STORAGE_KEY, previous);
       return false;
     }
     renderProjectTree(true);
@@ -10725,20 +7493,25 @@ window.WebMarsProjectManagerBridge = {
     return syncSelectedProjectWithCloud(rootPath, direction);
   },
   async action(action, item) {
-    if (item.location === "mine") return performOwnPublicationAction({ publication: item.source, action });
+    if (item.location === "mine") return performOwnPublicationAction({ publication: item.source, action, cloudScope: item.cloudScope });
     if (item.location !== "cloud") return false;
+    if (item.cloudScope !== projectManagerCloudScope) return false;
     const id = Number(item.source?.id);
     if (!Number.isSafeInteger(id) || id <= 0) return false;
     if (action === "rename") {
       const name = await requestTextDialog("Rename", "Name", item.name, { confirmLabel: "Rename", cancelLabel: "Cancel" });
       if (!name || name === item.name) return false;
-      await cloudRequestJson(`/projects/${id}`, { method: "PUT", headers: { "If-Match": item.source.etag }, body: { name } });
+      await requestProjectManagerCloudJson(`/projects/${id}`, item.cloudScope, {
+        method: "PUT", headers: { "If-Match": item.source.etag }, body: { name }
+      });
       return true;
     }
     if (action === "delete") {
       const confirmed = await requestConfirmDialog("Delete Project", translateText("Delete project '{name}'?", { name: item.name }), { confirmLabel: "Delete", cancelLabel: "Cancel" });
       if (!confirmed) return false;
-      await cloudRequestJson(`/v2/projects/${id}/trash`, { method: "POST", headers: { "If-Match": item.source.etag } });
+      await requestProjectManagerCloudJson(`/v2/projects/${id}/trash`, item.cloudScope, {
+        method: "POST", headers: { "If-Match": item.source.etag }
+      });
       return true;
     }
     return false;
@@ -10990,109 +7763,18 @@ getI18nApi()?.subscribe?.(() => {
   transientDialogSystems.forEach((dialog) => dialog.refreshTranslations?.());
   helpSystem.refreshTranslations?.();
   browserStorageManager.refreshTranslations?.();
-  publicLibraryBrowser?.refreshTranslations();
-  ownPublicationsBrowser?.refreshTranslations();
   usageStatisticsWindow?.refreshTranslations();
   updateRunSpeedLabel();
   renderBenchmarkStatus();
   menuSystem.hide();
-  previousSnapshot = null;
+  resetSnapshotBaseline();
   syncSnapshot(engine.getSnapshot(), { suppressPulse: true });
 });
 
-function buildWorkspaceSessionPersistenceCandidates(basePayload) {
-  const withoutWindowState = {
-    ...basePayload,
-    windowState: null
-  };
-  const withoutRedundantSavedSources = {
-    ...withoutWindowState,
-    files: withoutWindowState.files.map((file) => {
-      if (file.savedSource !== file.source) return { ...file };
-      const { savedSource: _savedSource, ...recoveryFile } = file;
-      return recoveryFile;
-    })
-  };
-  const minimalRecoveryPayload = {
-    ...withoutWindowState,
-    files: withoutWindowState.files.map((file) => {
-      const { savedSource: _savedSource, ...recoveryFile } = file;
-      return recoveryFile;
-    })
-  };
-
-  return [basePayload, withoutWindowState, withoutRedundantSavedSources, minimalRecoveryPayload];
-}
-
-function captureWorkspaceSession() {
-  const files = editor.getFiles();
-  if (!Array.isArray(files) || !files.length) return null;
-  const active = editor.getActiveFile() || files[0];
-  return {
-    version: SESSION_SCHEMA_VERSION,
-    updatedAt: Date.now(),
-    projectRootPath: projectIsOpen() ? projectState.rootPath : "",
-    activeFileId: active.id,
-    files: files.map((file) => ({
-      id: file.id,
-      name: file.name,
-      source: file.source,
-      savedSource: typeof file.savedSource === "string" ? file.savedSource : file.source,
-      readOnly: file?.readOnly === true,
-      projectOwned: file?.projectOwned !== false,
-      sourceKind: String(file?.sourceKind || ""),
-      sourceProjectRootPath: String(file?.sourceProjectRootPath || ""),
-      sourceProjectPath: String(file?.sourceProjectPath || file?.name || ""),
-      originKey: String(file?.originKey || "")
-    })),
-    windowState: typeof windowManager.exportSessionWindowState === "function"
-      ? windowManager.exportSessionWindowState()
-      : null
-  };
-}
-
-function persistWorkspaceSession(snapshot) {
-  if (suppressPersistenceForResetReload) return false;
-  try {
-    const basePayload = snapshot || captureWorkspaceSession();
-    if (!basePayload) return false;
-    const candidates = buildWorkspaceSessionPersistenceCandidates(basePayload);
-    const attemptedPayloads = new Set();
-
-    for (let i = 0; i < candidates.length; i += 1) {
-      const payload = candidates[i];
-      const serialized = JSON.stringify(payload);
-      if (attemptedPayloads.has(serialized)) continue;
-      attemptedPayloads.add(serialized);
-      if (serialized.length > SESSION_STORAGE_TARGET_MAX_CHARS) continue;
-      try {
-        window.localStorage.setItem(SESSION_STORAGE_KEY, serialized);
-        window.localStorage.setItem(SESSION_SERVER_DRAFT_KEY, JSON.stringify(buildServerDraftPayload(payload)));
-        const mirror = window.WebMarsProjectRepository?.saveSession?.(payload);
-        if (mirror && typeof mirror.catch === "function") mirror.catch(() => {});
-        return true;
-      } catch {
-        // Try the next smaller candidate.
-      }
-    }
-  } catch {
-    // Ignore storage issues.
-  }
-  return false;
-}
-
 if (typeof window !== "undefined") {
   window.WebMarsSessionServerBridge = {
-    exportDraft() {
-      persistWorkspaceSession();
-      try {
-        const raw = window.localStorage.getItem(SESSION_SERVER_DRAFT_KEY);
-        return raw ? JSON.parse(raw) : null;
-      } catch {
-        return null;
-      }
-    },
-    async testUpload(url = `${resolveCloudApiBase()}/webmars/session`) {
+    exportDraft: workspaceSession.exportServerDraft,
+    async testUpload(url = `${resolveCloudApiBase(preferences)}/webmars/session`) {
       const draft = this.exportDraft();
       if (!draft) {
         return { ok: false, status: 0, message: "No session draft available." };
@@ -11101,7 +7783,9 @@ if (typeof window !== "undefined") {
         const response = await fetch(String(url), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(draft)
+          body: JSON.stringify(draft),
+          redirect: "error",
+          signal: AbortSignal.timeout(8000)
         });
         return {
           ok: response.ok,
@@ -11131,15 +7815,6 @@ if (typeof window !== "undefined") {
       return syncAllProjectsWithCloud();
     }
   };
-}
-
-function scheduleWorkspacePersist() {
-  if (suppressPersistenceForResetReload) return;
-  if (persistTimer !== null) window.clearTimeout(persistTimer);
-  persistTimer = window.setTimeout(() => {
-    persistTimer = null;
-    persistWorkspaceSession();
-  }, SESSION_PERSIST_DEBOUNCE_MS);
 }
 
 store.subscribe((state) => {
@@ -11229,7 +7904,7 @@ fileInput.addEventListener("change", async (event) => {
       target.value = "";
       return;
     }
-    const prepared = prepareDiskImportedProject(importedProject);
+    const prepared = prepareImportedProject(importedProject);
     const opened = openProjectWorkspace(prepared.project, {
       applySettings: true,
       applyLayout: true
@@ -11255,14 +7930,15 @@ fileInput.addEventListener("change", async (event) => {
 
   const sourceCandidates = files.filter((file) => !/\.p$/i.test(String(file?.name || "").trim()));
   const acceptedSources = [];
-  for (let index = 0; index < sourceCandidates.length; index += 1) {
-    const file = sourceCandidates[index];
-    const result = await readSourceFileFromDisk(file);
+  let remainingBytes = ONLINE_SOURCE_MAX_BYTES;
+  for (const file of sourceCandidates) {
+    const result = await readSourceFileFromDisk(file, remainingBytes);
     if (!result.ok) {
       await showUnsupportedProjectFileDialog(result.path || file.name, result.reason);
       postMarsMessage("[warn] Skipped unsupported file '{name}'.", { name: result.path || file.name });
       continue;
     }
+    remainingBytes -= result.bytes;
     acceptedSources.push(result);
   }
   if (!acceptedSources.length) {
@@ -11341,20 +8017,26 @@ registersPane.onToggleCop1Flag((flagIndex, flagValue) => {
 });
 
 window.addEventListener("keydown", async (event) => {
+  if (event.defaultPrevented || event.isComposing) return;
   if (event.ctrlKey || event.metaKey) {
     const key = event.key.toLowerCase();
+    const target = event.target;
+    const nativeTextField = target instanceof HTMLElement && target !== refs.editor
+      && (target.matches("input, textarea") || target.isContentEditable);
     if (key === "n") { event.preventDefault(); void commands.newFile(); }
     if (key === "o") { event.preventDefault(); void commands.openFile(); }
     if (key === "w") { event.preventDefault(); void commands.closeFile(); }
     if (key === "s" && event.shiftKey) { event.preventDefault(); void commands.saveFileAs(); }
     if (key === "s" && !event.shiftKey) { event.preventDefault(); void commands.saveFile(); }
     if (key === "f") { event.preventDefault(); void commands.find(); }
-    if (key === "a") { event.preventDefault(); void commands.selectAll(); }
+    if (key === "a" && !nativeTextField) { event.preventDefault(); void commands.selectAll(); }
     if (key === "d") { event.preventDefault(); void commands.dumpMemory(); }
     if (key === "k") { event.preventDefault(); void commands.clearBreakpoints(); }
     if (key === "t") { event.preventDefault(); void commands.toggleAllBreakpoints(); }
-    if (key === "z" && !event.shiftKey) { event.preventDefault(); void commands.undo(); }
-    if (key === "y" || (key === "z" && event.shiftKey)) { event.preventDefault(); void commands.redo(); }
+    if (!nativeTextField) {
+      if (key === "z" && !event.shiftKey) { event.preventDefault(); void commands.undo(); }
+      if (key === "y" || (key === "z" && event.shiftKey)) { event.preventDefault(); void commands.redo(); }
+    }
     if (key === "r") {
       event.preventDefault();
       const dirtyFiles = editor.getDirtyFiles();
@@ -11386,10 +8068,7 @@ window.addEventListener("keydown", async (event) => {
 
 function flushPendingLocalPersistence(snapshot) {
   if (suppressPersistenceForResetReload) return false;
-  if (persistTimer !== null) {
-    window.clearTimeout(persistTimer);
-    persistTimer = null;
-  }
+  workspaceSession.cancelScheduledSave();
   if (projectPersistTimer !== null) {
     window.clearTimeout(projectPersistTimer);
     projectPersistTimer = null;
@@ -11400,64 +8079,22 @@ function flushPendingLocalPersistence(snapshot) {
   return workspaceSaved && projectSaved;
 }
 
-function clearBuildUpdateSession() {
-  try {
-    window.sessionStorage.removeItem(BUILD_UPDATE_SESSION_KEY);
-  } catch {
-    // The snapshot is only read for a navigation initiated by the updater.
-  }
-}
+window.WebMarsBuildUpdateRuntime = Object.freeze({
+  reload: navigate => workspaceSession.reloadForBuildUpdate(navigate, {
+    canReload: () => !allowPageUnload && !suppressPersistenceForResetReload && !runActive && !runPausedForInput
+      && !transientDialogSystems.size && !cloudSyncInFlight && !pendingLaunchRoutes && !miniCCompileInProgress,
+    flush: flushPendingLocalPersistence,
+    allowUnload: value => { allowPageUnload = value; }
+  })
+});
 
-function reloadForBuildUpdate(navigate) {
-  if (allowPageUnload || suppressPersistenceForResetReload || runActive || runPausedForInput
-      || transientDialogSystems.size || cloudSyncInFlight || pendingLaunchRoutes || miniCCompileInProgress) return false;
-  try {
-    const snapshot = captureWorkspaceSession();
-    if (!snapshot || !flushPendingLocalPersistence(snapshot)) return false;
-    // A different tab can change the shared autosave before this tab restarts.
-    window.sessionStorage.setItem(BUILD_UPDATE_SESSION_KEY, JSON.stringify(snapshot));
-    allowPageUnload = true;
-    navigate();
-    return true;
-  } catch {
-    allowPageUnload = false;
-    clearBuildUpdateSession();
-    return false;
-  }
-}
-
-window.WebMarsBuildUpdateRuntime = Object.freeze({ reload: reloadForBuildUpdate });
-
-function handleBeforeUnload(event) {
-  if (suppressPersistenceForResetReload || allowPageUnload) return;
-  flushPendingLocalPersistence();
-  if (!editor.hasDirtyFiles()) return;
-  event.preventDefault();
-  event.returnValue = "";
-}
-
-function handlePageHidePersist() {
-  if (suppressPersistenceForResetReload || allowPageUnload) return;
-  flushPendingLocalPersistence();
-}
-
-function handleVisibilityPersist() {
-  if (document.visibilityState !== "hidden") return;
-  if (suppressPersistenceForResetReload || allowPageUnload) return;
-  flushPendingLocalPersistence();
-}
-
-function handlePeriodicPersist() {
-  if (suppressPersistenceForResetReload || allowPageUnload) return;
-  flushPendingLocalPersistence();
-}
-
-window.addEventListener("beforeunload", handleBeforeUnload);
-window.addEventListener("pagehide", handlePageHidePersist);
-document.addEventListener("visibilitychange", handleVisibilityPersist);
-window.setInterval(() => {
-  handlePeriodicPersist();
-}, SESSION_PERSIST_INTERVAL_MS);
+installWorkspacePersistenceEvents({
+  browser: window,
+  document,
+  flush: flushPendingLocalPersistence,
+  shouldSkip: () => suppressPersistenceForResetReload || allowPageUnload,
+  hasDirtyFiles: () => editor.hasDirtyFiles()
+});
 
 const startupPreferences = (
   projectIsOpen()
@@ -11581,8 +8218,12 @@ if (restoredSession && store.getState().preferences.assembleOnOpen) {
 }
 persistWorkspaceSession();
 persistProjectNow({ syncFromEditor: projectIsOpen() });
+if (!projectCatalogueWritable) {
+  console.warn("Project catalogue recovery is unverified; project and workspace writes are paused until reload.");
+  postMarsMessage("[error] Failed to save to browser storage.");
+}
 if (window.WebMarsBuildUpdate?.isReload) {
-  clearBuildUpdateSession();
+  if (projectCatalogueWritable) clearBuildUpdateSession();
 } else {
   void handleLaunchRoute().then((handled) => {
     if (!handled) showWelcomeOnFirstVisit();
@@ -11749,7 +8390,7 @@ if (typeof window !== "undefined") {
       };
     },
     getLastControlSyncError() {
-      return lastControlSyncError;
+      return getSnapshotSyncError();
     },
     setEditorFiles(files, activeFileId = "") {
       const normalizedFiles = (Array.isArray(files) ? files : []).map((file, index) => ({
@@ -11778,7 +8419,7 @@ if (typeof window !== "undefined") {
         : payload;
       const normalizedLibrary = normalizeProjectLibraryData(source);
       projectLibraryState = normalizedLibrary;
-      saveProjectLibraryData(projectLibraryState);
+      saveProjectLibraryData(projectLibraryState, { replace: true });
       projectTreeExpandedNodes.clear();
       projectTreeKnownNodes.clear();
       projectTreeCheckedNodes.clear();
@@ -11827,11 +8468,7 @@ if (typeof window !== "undefined") {
           const [selected, size, usage] = getProjectFileManagerStatusCells();
           return { selected, size, usage };
         })(),
-        syncDocuments: Array.from(cloudProjectSyncDocuments.entries()).map(([rootKey, project]) => ({
-          rootKey,
-          rootPath: String(project?.rootPath || ""),
-          fileCount: normalizeProjectFiles(project?.files).length
-        })),
+        syncDocuments: cloudProjects.describeDocuments(),
         openFiles: editor.getFiles().map((file) => ({
           id: String(file?.id || ""),
           name: String(file?.name || ""),

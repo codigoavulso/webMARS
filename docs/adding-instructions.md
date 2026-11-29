@@ -1,9 +1,10 @@
 # Adding an instruction or a pseudo-instruction
 
-Both live in `assets/js/app-modules/00-core.js`. A real instruction is decoded,
-encoded and executed; a pseudo-instruction is rewritten into real ones before
-any of that happens. Deciding which you are adding is the first step, and it is
-usually obvious: if it has no machine encoding of its own, it is a pseudo.
+The assembler reads source in `assets/js/app-modules/00-mips-assembly.js`.
+This module tokenizes operands, matches reference pseudo-instructions, encodes
+instruction words and decodes them for disassembly. `assets/js/app-modules/00-core.js`
+owns both assembly passes, manual pseudo-instruction expansion and execution.
+A pseudo-instruction expands into real instructions before encoding.
 
 ## Where the assembler touches an instruction
 
@@ -47,7 +48,8 @@ numeric forms keep working.
 
 ### 3. Encode it
 
-Add the case to `encodeInstructionWordFromPlanRow`. The returned word is what
+In `00-mips-assembly.js`, add the case to `encodeInstructionWordFromPlanRow`
+and the matching decoder case to `decodeInstructionWordToStatement`. The returned word is what
 the Text Segment window shows and what a state export carries, so an incorrect
 encoding is visible to the user even when execution is right.
 

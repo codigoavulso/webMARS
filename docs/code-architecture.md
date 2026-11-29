@@ -1,8 +1,9 @@
-# webMARS Code Architecture (v0.7.5)
+# webMARS Code Architecture (v0.8.1)
 
-webMARS is a static browser application built from ordered, non-ES-module
-scripts. The assembler and simulator use one JavaScript implementation; the
-experimental WASM/hybrid backend is no longer part of the application.
+webMARS is a static browser application. An ES module owns startup and
+composes the existing browser scripts in stages. The domain components
+receive their collaborators when the app constructs them. The MIPS engine
+and Mini-C compiler can also run under Node without the browser interface.
 
 ## Entry and bootstrap
 
@@ -12,19 +13,28 @@ experimental WASM/hybrid backend is no longer part of the application.
     splash and the interface never flash the light theme on a dark-theme load.
   - Starts `assets/js/app.bundle.js` with the current application version in the
     URL so browser caches follow the release version.
+  - Offers a reload button when startup is slow. If the current load finishes
+    successfully, the splash still dismisses automatically.
 
-- `assets/js/app.bundle.js`
-  - Loads the MIPS engine and generated tables first. Once they execute, it
-    loads one package with the editor, interface and active language. A failed
-    localized package falls back to the English package.
-  - Loads each script directly with a versioned URL. The source checkout uses
-    the same dependency order and loads the individual files.
-  - The HTML removes the splash once the runtime and interface are ready.
-    This starts the resources package with tool and example indexes, icons and
-    Mini-C libraries. The Mini-C compiler and tool scripts load on first use.
-  - The build generates Brotli and gzip representations for the startup packages.
-    The local HTTP server negotiates the encoding while keeping the URL,
-    JavaScript or JSON MIME type and build-specific cache policy.
+- `assets/js/startup.mjs` owns the ordered startup plan and browser adapters
+  for script loading, lazy Mini-C loading and startup resources. Development
+  loads it from the versioned `assets/js/app.bundle.js` entry. The packager
+  compiles the same module into that entry for release, keeping a single
+  loader request. Stage order and script names are shared by the loader,
+  packager and tests. [esbuild Transform API](https://esbuild.github.io/api/#transform)
+- The engine and reference tables load first. The active language catalog
+  and the preloaded interface package then download in parallel in a release.
+  The interface starts after the catalog arrives or after a five-second wait.
+  It uses English when the catalog is unavailable and applies the requested
+  translation if it arrives later. The source checkout uses the ordered files
+  from the same plan.
+- Once the interface is usable, the resource loader tries the optional
+  package of indexes, icons and Mini-C libraries. Individual URLs remain
+  available as fallbacks. The optional request is abandoned after five seconds,
+  so the individual assets can load even when the package stops responding.
+  The compiler and tool scripts load on first use.
+  The local HTTP server negotiates Brotli, gzip and identity representations
+  for the release's startup assets.
 
 The app should be served over HTTP. Manifests, examples, help documents, tools
 and libraries are loaded as local resources at runtime.
@@ -34,9 +44,11 @@ and libraries are loaded as local resources at runtime.
 ```mermaid
 flowchart TB
   subgraph UI["Interface"]
-    ui["10-ui.js<br/>layout, editor, panes, windows"]
+    ui["10-ui.js<br/>layout, panes, windows"]
+    editor["10-ui-editor.js<br/>editor, tabs, undo/redo"]
     menu["13-ui-menu-system.js<br/>menus, shortcuts"]
     help["15-help-system.js<br/>help, About, viewer"]
+    helpResources["15-help-resources.js<br/>catalog, references and paths"]
     filemgr["11-ui-file-manager.js<br/>project tree"]
   end
   subgraph COMP["Composition"]
@@ -44,19 +56,39 @@ flowchart TB
   end
   subgraph SVC["Services"]
     tools["12-ui-tool-manager.js<br/>tool hosting and delivery"]
-    storage["18-runtime-browser-storage.js<br/>projects, sessions"]
+    storage["19-project-storage.js<br/>local project transactions"]
+    workspace["19-project-workspace.js<br/>project and session model"]
+    projectFiles["19-project-files.js<br/>file and folder operations"]
+    session["19-workspace-session.js<br/>autosave and reload recovery"]
+    cloud["19-cloud-projects.js<br/>Cloud documents and cache"]
+    cloudClient["19-cloud-client.js<br/>BackMars requests and session check"]
+    httpResponse["19-http-response.js<br/>bounded HTTP response reads"]
+    cloudSync["19-cloud-project-sync.js<br/>private project reconciliation"]
+    audio["19-midi-audio.js<br/>browser MIDI synthesis"]
+    runtimeIO["19-runtime-io.js<br/>syscall prompts and output"]
+    scheduler["19-run-scheduler.js<br/>execution scheduling"]
+    snapshots["19-runtime-snapshots.js<br/>snapshot selection and delivery"]
     settings["19-runtime-settings.js<br/>preferences, limits"]
     bench["19-runtime-benchmarks.js<br/>measurements"]
-    library["19-public-library.js<br/>stable public examples"]
+    library["19-public-library.js<br/>public routes"]
+    publications["19-public-projects.js<br/>publication documents and requests"]
+    examples["19-example-catalog.js<br/>example manifests and localized sources"]
     statistics["19-usage-statistics.js<br/>public aggregate charts"]
     repository["20-project-repository.js<br/>IndexedDB project records"]
     projectmanager["21-project-manager.js<br/>unified project manager"]
-    compiler["17-mini-c-compiler.js<br/>Mini-C to MIPS"]
+    compiler["17-mini-c-compiler.js<br/>compilation coordinator"]
+    syntax["17-mini-c-syntax.js<br/>tokenizer and parser"]
+    codegen["17-mini-c-codegen.js<br/>MIPS emission"]
     compileriface["17-mini-c-interface.js<br/>metadata and lazy loader"]
+    miniCWorkspace["19-mini-c-workspace.js<br/>includes, libraries and compile results"]
     startup["20-project-bootstrap.js<br/>startup recovery policy"]
   end
   subgraph CORE["Core"]
-    engine["00-core.js<br/>assembler + runtime engine"]
+    engine["00-core.js<br/>assembly and execution"]
+    assembly["00-mips-assembly.js<br/>syntax, codecs, pseudo-instructions"]
+    history["00-mips-history.js<br/>reversible deltas and history budget"]
+    runtimeState["00-mips-runtime-state.js<br/>saved machine state"]
+    syscalls["00-mips-syscalls.js<br/>MIPS service implementations"]
     store["00-core-store.js"]
     i18n["00-i18n.js"]
   end
@@ -65,26 +97,58 @@ flowchart TB
   end
 
   runtime --> ui
+  ui --> editor
   runtime --> menu
   runtime --> help
+  help --> helpResources
   runtime --> filemgr
   runtime --> tools
   runtime --> storage
+  runtime --> workspace
+  runtime --> projectFiles
+  projectFiles --> workspace
+  runtime --> session
+  runtime --> cloud
+  runtime --> cloudClient
+  runtime --> cloudSync
+  cloudSync --> cloud
+  cloudSync --> cloudClient
+  cloudClient --> httpResponse
+  library --> httpResponse
+  help --> httpResponse
+  runtime --> audio
+  runtime --> runtimeIO
+  runtimeIO --> audio
+  runtime --> scheduler
+  runtime --> snapshots
+  storage --> workspace
+  cloud --> workspace
   runtime --> settings
   runtime --> bench
   runtime --> library
+  runtime --> publications
+  publications --> library
+  publications --> workspace
+  runtime --> examples
+  examples --> library
   runtime --> statistics
   runtime --> repository
   runtime --> projectmanager
-  projectmanager --> repository
   runtime --> compileriface
+  runtime --> miniCWorkspace
+  miniCWorkspace --> compileriface
   compileriface -. "on demand" .-> compiler
   runtime --> startup
   runtime --> engine
-  compiler --> engine
+  compiler --> syntax
+  compiler --> codegen
   tools --> engine
   tools -. "snapshots, events" .-> toolfiles
   ui --> i18n
+  engine --> assembly
+  engine --> history
+  engine --> runtimeState
+  engine --> syscalls
   engine --> i18n
   engine --> store
 ```
@@ -106,7 +170,18 @@ what currently does.
 - **Must not**: touch the DOM, read `localStorage`, or know that a browser
   exists. Anything needing the user goes through `runtimeHooks`, which the app
   runtime installs.
-- **Exposed as**: `createMarsEngine`.
+- `00-mips-assembly.js` owns source syntax, instruction encoding and decoding,
+  and reference pseudo-instruction matching. `00-core.js` supplies the
+  integer operations to its factory and retains the classic engine API
+  through `createMarsEngine`.
+- `00-mips-history.js` owns reverse deltas, retention and memory estimates.
+  The engine retains control of applying deltas to the machine and its devices.
+- `00-mips-runtime-state.js` validates and encodes saved machine state,
+  including sparse memory and optional program data. The engine applies
+  validated state and owns the device and simulator side effects.
+- `00-mips-syscalls.js` implements MIPS services through the engine's
+  register, memory, device and host APIs. The engine owns instruction
+  transactions, exception handling and the backstep journal.
 - **Invariants**: [runtime-invariants.md](runtime-invariants.md).
 
 ### Mini-C compiler (`17-mini-c-compiler.js`)
@@ -115,27 +190,75 @@ what currently does.
   Mini-C/C0 and C1-NATIVE.
 - **Must not**: depend on UI state or on the engine's *runtime* state. It emits
   assembly text; the engine assembles it like any other source.
-- `17-mini-c-interface.js` owns the shared template, filename helpers and
-  asynchronous loader. The engine reuses that metadata; templates are not
-  duplicated between eager and deferred modules.
-- `20-project-bootstrap.js` decides which persisted snapshot is authoritative.
-  A valid empty catalogue stays empty; old active-project and editor-session
-  snapshots cannot resurrect deleted projects. Independent editor files survive.
+- `17-mini-c-interface.js` owns the shared template and filename helpers.
+  It requests the compiler through the startup adapter. The lazy stage
+  constructs the tokenizer and parser from `17-mini-c-syntax.js` and the
+  emitter from `17-mini-c-codegen.js`. All three ship in one lazy release script.
+- `19-mini-c-workspace.js` loads the shared library catalogue once per
+  workspace and resolves includes from the current project and open editor
+  buffers. It supplies the sources and compiler preferences to the lazy
+  compiler, then formats the result. The application owns editor and output
+  window updates. A pending compile can publish only while its original
+  source remains unchanged in the current project.
+  Quoted includes look beside the source containing the directive, and
+  diagnostics report the original file, line and column through nested includes.
 
-### Interface (`10-ui.js`, `11-*`, `13-*`, `15-*`)
+### Interface (`10-ui.js`, `10-ui-editor.js`, `11-*`, `13-*`, `15-*`)
 
 - **Owns**: layout, windows, editor, panes, dialogs, menus and help rendering.
+  The editor receives its host functions through the layout adapter and
+  owns the open buffers, tab interactions and edit history.
+  Refreshing translations keeps the controls of an open dialog in place,
+  preserving edits and selected files.
+- The Help renderer handles navigation events and browser I/O. Its resource
+  service resolves pages and reference data using the loader and language
+  supplied by the renderer.
+- `19-runtime-io.js` adapts simulator hooks to Run I/O and popup dialogs.
+  It keeps pending dialog replies and lets the runtime resume execution.
+  The same input request keeps its original channel while preferences
+  change, and keyboard input initially goes to the active prompt.
+  Stopping or resetting a program closes its pending dialogs and discards
+  their replies. Closing, removing or switching projects clears the assembled
+  program and dismisses its pending input after the workspace change succeeds.
+  `19-midi-audio.js` owns the audio context and the General MIDI voices.
+- `19-runtime-snapshots.js` selects the current machine state, derives
+  register and memory changes and publishes them to panes and tools.
+  The runtime owns the commands and refreshes their controls.
 - **Must not**: implement ISA or assembler semantics. A rule about what an
   instruction means belongs in the core even when it is only ever displayed.
 - **Must**: resolve every colour through the theme tokens, and route every
   visible string through the translation catalog.
 
-### Storage (`18-runtime-browser-storage.js`)
+### Storage and project services
 
-- **Owns**: browser-backed projects, sessions, files and preferences.
-- **Must**: treat a storage failure as an error path. Nothing may report a
-  successful save until storage has accepted the write, and a failed
-  transactional write must roll back.
+- `19-project-workspace.js` owns project and session normalization and the
+  mapping between stored project files and editor buffers.
+- `19-project-files.js` owns file and folder changes in the project model.
+  The runtime handles confirmation, storage commits and the tree selection.
+- `19-project-storage.js` owns committed localStorage writes, rollback and
+  mirroring through `20-project-repository.js`. The storage and mirror
+  adapters are supplied by the composition root.
+- `19-workspace-session.js` autosaves open editor buffers and the window
+  layout, including fallback snapshots under quota pressure. Verified build
+  updates save a separate copy in this tab's sessionStorage.
+- `20-project-bootstrap.js` chooses the authoritative snapshot. A valid
+  empty catalogue takes precedence, and independent editor files survive.
+- `19-http-response.js` limits the size of HTTP responses as they are read.
+  Its text resource loader also enforces a timeout and supports both Fetch
+  and XMLHttpRequest for loading help pages and other browser resources.
+- `19-cloud-projects.js` owns private document conversion, ETag tracking
+  and sync comparison. `19-cloud-client.js` selects the API endpoint,
+  handles HTTP and coalesces concurrent session checks.
+  `19-cloud-project-sync.js` coordinates refresh, versioned writes, renames
+  and reconciliation. The composition layer owns account state, conflict
+  dialogs and commits to local project storage.
+- `19-public-projects.js` validates and converts shared project documents
+  and builds publication requests, including revision-specific reads.
+  The composition layer owns the preview dialog and opens the independent
+  workspace copy.
+- `19-example-catalog.js` owns example discovery, stable example resolution
+  and language fallback. It receives resource and route adapters. See the
+  [project storage guide](project-storage.md).
 
 ### Tools (`12-ui-tool-manager.js` and `tools/*.js`)
 
@@ -160,37 +283,13 @@ timing; it never executes the program and never touches machine state. This
 separation is the reason the functional runtime can be described honestly as
 not cycle-accurate. See [pipeline-lab.md](pipeline-lab.md).
 
-## Ordered script graph
+## Startup stages
 
-The current bootstrap order is:
-
-1. `assets/js/app-modules/00-i18n.js`
-2. `assets/js/reference/pseudo-ops.generated.js`
-3. `assets/js/reference/instructions.generated.js`
-4. `assets/js/reference/syscalls.generated.js`
-5. language packs listed by `assets/js/i18n/languages.json`
-6. `assets/js/app-modules/00-core-store.js`
-7. `assets/js/app-modules/00-core.js`
-8. `assets/js/app-modules/05-layout-config.js`
-9. `assets/js/app-modules/09-ui-translation.js`
-10. `assets/js/app-modules/10-ui.js`
-11. `assets/js/app-modules/11-ui-file-manager.js`
-12. `assets/js/app-modules/12-ui-tool-manager.js`
-13. `assets/js/app-modules/13-ui-menu-system.js`
-14. `assets/js/app-modules/15-help-system.js`
-15. `assets/js/app-modules/17-mini-c-interface.js`
-16. `assets/js/app-modules/20-project-bootstrap.js`
-17. `assets/js/app-modules/18-runtime-browser-storage.js`
-18. `assets/js/app-modules/19-runtime-settings.js`
-19. `assets/js/app-modules/19-runtime-benchmarks.js`
-20. `assets/js/app-modules/19-public-library.js`
-21. `assets/js/app-modules/19-usage-statistics.js`
-22. `assets/js/app-modules/20-project-repository.js`
-23. `assets/js/app-modules/21-project-manager.js`
-24. `assets/js/app-modules/20-feedback.js`
-25. `assets/js/app-modules/20-app-runtime.js`
-
-`17-mini-c-compiler.js` is loaded on demand after this eager graph is ready.
+The executable plan is in `assets/js/startup.mjs`. The engine stage
+initializes translation, reference tables and MIPS capabilities. The
+interface stage initializes layout and editor services, workspace and Cloud
+contracts, help and tool integration. The composition root runs last.
+The separate Mini-C stage runs only when a compilation is requested.
 
 ## Current modules
 
@@ -198,24 +297,47 @@ The current bootstrap order is:
 | --- | --- |
 | `00-i18n.js` | Language registration, selection, translation and language-change events through `WebMarsI18n`. |
 | `00-core-store.js` | Small observable state-store factory exposed through `WebMarsModules.coreStore`. |
-| `00-core.js` | JavaScript MIPS assembler and execution engine: parsing, encoding, memory, registers, COP0/COP1, exceptions, syscalls, breakpoints, backstep and runtime-state import/export. |
+| `00-core.js` | MIPS assembly coordination and execution engine, including memory, registers, coprocessors, syscalls and backstep. |
+| `00-mips-assembly.js` | MIPS source syntax, instruction codecs and reference pseudo-instruction matching. |
+| `00-mips-history.js` | Backstep history, register and memory deltas and retention estimates. |
+| `00-mips-runtime-state.js` | Saved machine state validation, encoding, and conversion to runtime data structures. |
+| `00-mips-syscalls.js` | MIPS syscall dispatch and service implementations. |
 | `05-layout-config.js` | Shared compact and stacked layout breakpoints through `WebMarsLayoutConfig`. |
 | `09-ui-translation.js` | Static DOM-tree translation helper used by the main UI and auxiliary windows. |
-| `10-ui.js` | File-kind classification, application layout, editor and execution panes, window management, dialogs and UI rendering helpers. |
+| `10-ui.js` | File-kind classification, application layout and execution panes, window management, dialogs and UI rendering helpers. |
+| `10-ui-editor.js` | Open buffers, editor tabs, highlighting and edit history. |
 | `11-ui-file-manager.js` | Shared file-manager chrome, project-tree rendering, folder/file operations, drag-and-drop imports and the collection browser used by Cloud projects and publications. |
 | `12-ui-tool-manager.js` | Tool manifest loading, script registration, tool-window hosting and ordered delivery of runtime snapshots. |
 | `13-ui-menu-system.js` | Menu definitions, popup/submenu behavior, checks, shortcuts and command dispatch. |
-| `15-help-system.js` | Localized in-app help, About window and internal document viewer. |
-| `17-mini-c-compiler.js` | Mini-C/C0 and C1-NATIVE source detection, parsing, semantic checks and MIPS generation. |
-| `17-mini-c-interface.js` | Small shared compiler metadata and lazy engine loader; deduplicates requests, bounds loading time and permits retry. |
+| `15-help-system.js` | In-app help rendering, About window, document viewer and versioned resource transport. |
+| `15-help-resources.js` | Help sections, localized reference caching and resource paths. |
+| `17-mini-c-compiler.js` | Mini-C/C0 and C1-NATIVE compilation coordinator and public compiler API. |
+| `17-mini-c-interface.js` | Shared compiler metadata and entry to the lazy stage. |
+| `17-mini-c-syntax.js` | Mini-C tokenization and parsing. |
+| `17-mini-c-codegen.js` | MIPS emission for Mini-C programs. |
+| `19-mini-c-workspace.js` | Global library loading and cache, include resolution across project and editor files, and compile result formatting. |
 | `20-project-bootstrap.js` | Pure startup policy for committed catalogues, legacy migration and independent editor files. |
 | `18-runtime-browser-storage.js` | Browser source-folder storage and the related file, preference, memory-map and example-loading workflows consumed by the app runtime. |
 | `19-runtime-settings.js` | Runtime preference validation, memory/backstep limits, address parsing, language-preference and theme-preference helpers. |
 | `19-runtime-benchmarks.js` | In-memory compile, assemble and run measurements, including duration, estimated instrumented JavaScript utilization and throughput. |
 | `19-public-library.js` | Stable built-in-example and public-publication routes, public-library browsing, publication and immutable revision links. |
+| `19-public-projects.js` | Public project interchange format, pasted-link resolution and publication and revision requests. |
+| `19-example-catalog.js` | Built-in manifests, localized source caching and example lookup. |
+| `19-project-workspace.js` | Project and session data model used by workspace and Cloud services. |
+| `19-project-files.js` | Plans and applies file and folder operations in the project model. |
+| `19-project-storage.js` | Browser storage transaction and mirror adapter. |
+| `19-workspace-session.js` | Editor session snapshots, quota fallback, autosave and per-tab recovery on reload. |
+| `19-cloud-projects.js` | Cloud document conversion, tokens, cache and sync decisions. |
+| `19-cloud-client.js` | BackMars endpoint selection, credentialed JSON transport, session checking and project reads. |
+| `19-cloud-project-sync.js` | Refresh, versioned renames and writes, conflict dispatch and private project reconciliation. |
+| `19-midi-audio.js` | Browser audio context, General MIDI instrument profiles and voice management. |
+| `19-runtime-io.js` | Simulator input, confirmation, message dialogs and Run I/O output. |
+| `19-run-scheduler.js` | Scheduling and cancellation of execution ticks through injected timers and message ports. |
+| `19-runtime-snapshots.js` | Snapshot selection, register and memory diffs, and delivery to execution panes and tools. |
 | `19-usage-statistics.js` | Help-menu statistics window with aggregate charts, filters, exact-value tables and localized labels. |
 | `20-project-repository.js` | IndexedDB recovery mirror and session records. Runtime and manager use the committed localStorage catalogue; queued mirrors read the latest committed snapshot and await transaction completion. A full asynchronous primary-store migration is separate work. |
 | `21-project-manager.js` | Unified project browser embedded in Main's Project view. Every location uses the shared file-manager chrome, rows and context menus. The local location preserves selection and drag/drop; remote locations load documents on demand into read-only folder trees. Actions depend on location, resource and selection. Bounded, cancellable requests distinguish unavailable services from authentication and valid empty results. Runtime events and the project-manager bridge perform editor and authenticated mutations. |
+| `20-feedback.js` | Feedback form, attachment selection and submission adapter. |
 | `20-app-runtime.js` | Final composition root: preferences, projects and sessions, compiler/assembler commands, run loop, persistence, cloud adapters, tools, help and UI synchronization. |
 
 The files under `assets/js/reference/` are generated data consumed by the core
@@ -223,10 +345,11 @@ and help system, not alternative execution engines.
 
 ## Dependency contracts
 
-- Extracted services are normally published under `window.WebMarsModules`.
+- Existing classic wrappers publish factories under `window.WebMarsModules`.
+  The runtime supplies explicit dependencies when constructing services.
 - Established browser-facing APIs such as `WebMarsI18n`,
   `WebMarsLayoutConfig`, `createMarsEngine` and
-  `createMarsJavaStyleHelpSystem` remain globals because the loader is not ESM.
+  `createMarsJavaStyleHelpSystem` are compatibility entry points.
 - `20-app-runtime.js` is the composition root and therefore must stay last.
 - `20-project-repository.js` must load before `21-project-manager.js` and before
   the runtime. IndexedDB must not present an older catalogue in preference to
@@ -236,10 +359,9 @@ and help system, not alternative execution engines.
 
 ## Current concentration and maintenance boundaries
 
-Most behavior is still concentrated in four large files:
-`00-core.js`, `10-ui.js`, `17-mini-c-compiler.js` and `20-app-runtime.js`.
-This is technical debt, but it is also a compatibility boundary. Refactoring
-should remain incremental:
+The main runtime coordinates interactive commands, applies Cloud responses
+to the interface and owns run-loop policy and dialogs. Keep these boundaries when extracting
+further parts of that orchestration:
 
 - extract pure validation, formatting or conversion helpers before moving
   stateful orchestration;
@@ -253,13 +375,15 @@ should remain incremental:
 
 Names such as `core/syscalls` or `runtime/session` may be useful conceptual
 boundaries for future extraction, but they are not directories or modules in
-the v0.7.5 tree.
+the v0.8.1 tree.
 
 ## Theming
 
 `assets/css/styles.css` declares every interface color as a custom property in
 two blocks: `:root` for the light theme, which is the original webMARS
 appearance and the default, and `:root[data-theme="dark"]` for the dark theme.
+The stylesheet also owns the desktop windows, panes and responsive rules.
+The browser supplies versioned toolbar icon URLs as custom properties.
 Modules, tool windows and help pages must resolve colors through those tokens
 instead of literals; `release-readiness.test.mjs` enforces this for the injected
 stylesheets and checks that both blocks declare the same token set.
@@ -324,5 +448,6 @@ cohort interpretation, migration and processing diagnostics.
 | `benchmark.md` | How fast is it, under what protocol, on what machine? |
 | `accessibility.md` | Which WCAG criteria were checked, and which were not? |
 | [portability.md](portability.md) | Which browsers and platforms has it actually been run on? |
+| [project-storage.md](project-storage.md) | How do saved projects, recovery and Cloud synchronization interact? |
 | `coverage-report.md` | How much of the shipped source do the tests execute? |
 | `mutation-report.md` | Would the tests notice if the code were wrong? |

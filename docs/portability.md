@@ -1,8 +1,108 @@
 # webMARS portability matrix
 
-**webMARS 0.7.5.** Maintained by hand, per release. Unlike the generated
+**webMARS 0.8.1.** Maintained by hand, per release. Unlike the generated
 reports in [evidence.md](evidence.md), this one records what a person actually
 ran, so it cannot be produced by a script.
+
+For 0.8.1, Chromium 151 on Windows exercised both the source site and the
+release package. A desktop check (1360 × 900) and a mobile check (390 × 844)
+covered the Manual's search and chapter navigation. At 200% browser zoom,
+the document fitted the 680-pixel CSS viewport. In the simulator, a single
+step set `$t0` to 42, and the Tools menu opened Pipeline Lab. Exporting and
+reimporting a two-file project preserved both sources and the original project.
+The automated accessibility audit checked 26 contrast pairs and flagged eight
+fixed-height text elements for visual review.
+
+On build `202611.21.1131`, Chromium 151 passed 23 scenarios against the
+checkout and again against the static package. Closing tabs preserved project
+files through reload, and F3 resolved a closed dependency. Save As stayed
+with the original file when editor selection changed. Changing languages
+preserved text in a separate open form. With the Portuguese catalog held,
+the app became usable in English and applied Portuguese when it arrived.
+Seven focused scenarios also passed against the checkout in Firefox and
+WebKit. Cloud tests used simulated BackMars responses.
+
+On build `202611.21.0319`, Chromium 151 passed sixteen scenarios against
+the checkout and again against the static package. Input dialogs received focus
+and kept typed values through language changes. Execution shortcuts respected
+the waiting state, and active requests retained their input channel when
+preferences changed. Keep Both rechecked edits before confirmation and
+preserved the local original when a change to the project, account or
+endpoint occurred during upload. The input scenario and the four Keep Both
+scenarios also passed against the checkout in Firefox 153 and WebKit 26.5.
+Cloud tests used simulated BackMars responses.
+
+On build `202611.21.0304`, Chromium 151 passed twelve scenarios against the
+checkout and again against the static package. A slow startup offered a
+working reload, and completing a delayed Mini-C download after closing its
+project left the workspace closed. Reloading an outdated tab kept the
+current saved project and recovered a conflicting draft in a separate tab.
+A delayed logout from a previous service left the replacement session
+active. Pulling a Cloud copy asked for confirmation again after another
+edit. Firefox 153 and WebKit 26.5 passed these five scenarios against the
+checkout. Cloud tests used simulated BackMars responses.
+
+On build `202611.21.0248`, Chromium 151 passed seven browser scenarios
+against the checkout and again against the static package. A save from a
+stale tab preserved a newly imported project and its IndexedDB copy. When
+a save conflicted with a deletion, the editor kept the text and the deleted
+project stayed in the trash. A delayed session check after logout was discarded
+with simulated BackMars responses. Canceling a project close kept the input
+prompt active. Confirming the close dismissed it and cleared the assembled
+program. The same four scenarios passed against the checkout in Firefox
+and WebKit. With the optional startup package request held open in Chromium,
+the static release loaded the individual resources and a Mini-C program
+compiled and printed `42`.
+
+On build `202611.20.1607`, the Chromium tests passed against the checkout
+and the static package. They selected and deleted the exact case-sensitive
+file, discarded a delayed publication preview after navigation, and checked
+Cloud actions and stale confirmations with two simulated BackMars endpoints.
+The simulator dismissed a pending input dialog on Stop and opened a new one
+on the next run. The Mini-C editor used the intended relative header and
+reported the original file and line for a nested header error.
+
+On build `202611.20.1543`, the Chromium browser test opened a pinned local
+copy from simulated BackMars, ran MIPS and restored a memory word with
+Backstep, loaded Mini-C on demand, and switched to the stacked Arabic
+layout. The same test passed against the checkout and the static package.
+Chrome 157 produced identical screenshots before and after the stylesheet
+extraction at nine desktop, mobile, dark theme and right-to-left settings.
+
+On build `202611.20.1458`, Chrome 157 exercised the source checkout and the
+static package. A MIPS program waited for numeric input in both Run I/O and
+a popup, resumed automatically, and played a MIDI note in each run. Both
+instruction counters stayed in agreement through Step, Backstep and Go.
+The project manager moved and copied files by drag and drop, handled
+duplicate names, renamed a folder and confirmed a bulk deletion while
+preserving the last file of the project.
+
+On build `202611.20.1442`, Chrome 157 exercised the Portuguese interface
+from the source checkout and the static package. A pinned public revision
+opened as a local project, a project save and a versioned conflict decision
+reached a simulated BackMars service, and a two-file Mini-C program printed
+`42` using a project header and the shared standard library. The MIPS engine
+restored a serialized machine state in both modes. All 21 tools opened and
+the stable Piano MIPS link loaded the Portuguese example in both modes.
+The static package booted in all 20 languages and served the engine,
+interface and lazy compiler with Brotli compression.
+
+On build `202611.20.1146`, Chrome 157 opened the Portuguese Help reference
+and its syscall page from the source checkout and the static package. It
+assembled and stepped through a memory write, restored the previous value
+on backstep, and recovered unsaved editor text from the tab-specific update
+snapshot. BackMars returned simulated anonymous session data.
+
+On build `202611.20.1121`, Chrome 157 opened all 21 tools and a localized
+stable example in both modes. The packaged app booted in all 20 languages.
+Mini-C loaded on demand, with a single compiler request in the package.
+
+For 0.8.0, Chrome 157 on Windows ran the packaged application in English and
+Portuguese at 1360 × 900 and Arabic at 390 × 844 with right-to-left layout.
+A program assembled and printed `42` in all three. The Portuguese session
+also compiled and ran a Mini-C program after loading the compiler on demand.
+A separate session opened the English interface when the active Portuguese
+catalog returned HTTP 404. These browser checks used an anonymous backend stub.
 
 For 0.7.0, a local Chromium preview on Windows exercised assembly, execution,
 step and backstep with the registers lesson (output `12 + 30 = 42`). The menu
@@ -120,7 +220,7 @@ the design's first requirement rather than an afterthought.
 
 The untested rows need someone with the platform. In priority order:
 
-1. **Firefox on any desktop** - the only current engine with no coverage at all.
+1. **Firefox on desktop** - repeat the full release suite; earlier builds had focused Gecko checks.
 2. **Safari on macOS** - the engine most likely to differ.
 3. **Android Chrome on a real device** - the stacked layout and virtual keyboard
    behaviour, which no automated test can stand in for.

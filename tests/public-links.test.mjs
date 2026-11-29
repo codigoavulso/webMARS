@@ -7,8 +7,9 @@ import vm from "node:vm";
 import { resolve } from "node:path";
 import { brotliCompressSync, gzipSync } from "node:zlib";
 
-import { projectRoot } from "./helpers/engines.mjs";
-import { writeReleaseBuild } from "../scripts/package-release.mjs";
+import { loadExampleCatalog, loadScripts, projectRoot } from "./helpers/engines.mjs";
+import { createWorkspace } from "./helpers/projects.mjs";
+import { stampReleaseFiles, writeReleaseFiles } from "../scripts/package-release.mjs";
 import { createStaticServer, isStableAppRoute, server } from "../scripts/serve.mjs";
 
 test("the source checkout serves fresh entry pages without claiming a packaged build", async () => {
@@ -75,7 +76,8 @@ test("startup packages share their build URL across HTTP compression variants", 
   for (const [accept, encoding] of [
     ["gzip, br", "br"],
     ["br;q=0, gzip", "gzip"],
-    ["br;q=0.5, gzip;q=0.9", "gzip"],
+    ["br;q=0.5, gzip;q=0.9, identity;q=0.2", "gzip"],
+    ["br;q=0.5, gzip;q=0.9", null],
     ["identity", null]
   ]) {
     const response = await fetch(`${base}${path}?b=${id}`, { headers: { "Accept-Encoding": accept } });
@@ -104,17 +106,17 @@ test("packaged deployments receive distinct identities and never serve current b
   const manual = await readFile(resolve(projectRoot, "manual/index.html"));
   const version = await readFile(resolve(projectRoot, "assets/js/app-version.js"));
   const fixedDate = new Date("2020-01-01T00:00:00Z");
-  const files = ["assets/js/app-version.js", "index.html", "assets/js/app.bundle.js", "webmars-config.js", "manual/index.html"];
   async function createRelease(name, module) {
     const root = resolve(directory, name);
-    await mkdir(resolve(root, "assets/js"), { recursive: true });
-    await mkdir(resolve(root, "manual"), { recursive: true });
-    await writeFile(resolve(root, "index.html"), shell);
-    await writeFile(resolve(root, "manual/index.html"), manual);
-    await writeFile(resolve(root, "assets/js/app-version.js"), version);
-    await writeFile(resolve(root, "assets/js/app.bundle.js"), module);
-    await writeFile(resolve(root, "webmars-config.js"), module);
-    const build = await writeReleaseBuild(files, root);
+    const files = new Map([
+      ["index.html", shell],
+      ["manual/index.html", manual],
+      ["assets/js/app-version.js", version],
+      ["assets/js/app.bundle.js", Buffer.from(module)],
+      ["webmars-config.js", Buffer.from(module)]
+    ]);
+    const build = stampReleaseFiles(files);
+    await writeReleaseFiles(files, root);
     for (const file of ["index.html", "build.json"]) {
       await utimes(resolve(root, file), fixedDate, fixedDate);
     }
@@ -162,7 +164,11 @@ test("packaged deployments receive distinct identities and never serve current b
   assert.equal(await config.text(), "window.generation = 'B';");
 });
 
-async function loadPublicLibraryModule() {
+async function loadPublicLibraryModule(fetchResponse) {
+  const responseSource = await readFile(
+    resolve(projectRoot, "assets", "js", "app-modules", "19-http-response.js"),
+    "utf8"
+  );
   const source = await readFile(
     resolve(projectRoot, "assets", "js", "app-modules", "19-public-library.js"),
     "utf8"
@@ -182,7 +188,7 @@ async function loadPublicLibraryModule() {
       backMarsApiBase: "https://university.example/backmars/api"
     }
   };
-  vm.runInNewContext(source, { window, URL, URLSearchParams, fetch: async () => null });
+  vm.runInNewContext(responseSource + "\n" + source, { window, URL, URLSearchParams, TextDecoder, fetch: fetchResponse });
   return window.WebMarsModules.publicLibrary;
 }
 
@@ -289,14 +295,18 @@ test("retired stable example IDs resolve through redirects without loops", async
 });
 
 test("the runtime does not reopen tombstoned examples left in an old manifest", async () => {
-  const runtime = await readFile(
-    resolve(projectRoot, "assets", "js", "app-modules", "20-app-runtime.js"),
-    "utf8"
-  );
-  const routeHandler = runtime.slice(runtime.indexOf("async function handleLaunchRoute"));
-  assert.match(routeHandler, /if \(stableExampleRegistryEntries\.length\)/);
-  assert.match(routeHandler, /registryResolution\.status !== "active"/);
-  assert.match(routeHandler, /registryResolution\.status !== "active"[\s\S]*?return true;/);
+  const registry = [{ id: "gone", status: "retired" }, { id: "renamed", status: "retired", redirectTo: "live" },
+    { id: "live", status: "active" }];
+  const catalog = await loadExampleCatalog({
+    async loadStartupTextResource(path) {
+      if (path.endsWith("stable-ids.json")) return JSON.stringify(registry);
+      return JSON.stringify(["gone", "live", "unregistered"]);
+    }
+  });
+  await catalog.ready;
+  assert.equal(catalog.findById("gone"), null);
+  assert.equal(catalog.findById("unregistered"), null);
+  assert.equal(catalog.findById("renamed").id, "live");
 });
 
 test("the development server falls back only for valid stable application routes", () => {
@@ -333,14 +343,122 @@ test("built-in example IDs are pinned by a permanent registry", async () => {
   }
 });
 
-test("public copies require interchange version 1 and foreign origins are refused", async () => {
-  const runtime = await readFile(
-    resolve(projectRoot, "assets", "js", "app-modules", "20-app-runtime.js"),
-    "utf8"
-  );
-  assert.match(runtime, /Number\(payload\.version\) !== 1/);
-  assert.match(runtime, /supplied\.origin !== configured\.origin/);
-  assert.match(runtime, /const token = raw\.replace/);
+async function loadPublicProjects({ fetchResponse, maxProjectBytes = 1024 * 1024 } = {}) {
+  const { WebMarsModules } = await loadScripts(["assets/js/app-modules/19-public-projects.js"], { URL });
+  return WebMarsModules.createPublicProjects({
+    publicLibrary: await loadPublicLibraryModule(fetchResponse), workspace: createWorkspace(),
+    resolveUniqueProjectName: name => `${name}-copy`, translateText: text => text,
+    classifyProjectFileContent: (path, text) => ({ ok: /\.(?:s|h|txt)$/i.test(path) && !text.includes("\0") }),
+    textEncoder: new TextEncoder(), maxProjectBytes, getLanguage: () => "pt", getVersion: () => "0.8.0"
+  });
+}
+
+test("public project interchange keeps only file paths, current sources and the active file", async () => {
+  const projects = await loadPublicProjects();
+  const project = {
+    name: "lesson", description: "Two files", activeFileId: "notes", settings: { theme: "dark" }, layout: { x: 8 },
+    files: [
+      { id: "asm", path: "src/main.s", source: "nop", savedSource: "previous" },
+      { id: "notes", path: "notes.txt", source: "Olá" }
+    ]
+  };
+  const record = projects.serialize(project);
+  assert.deepEqual(plain(record), {
+    kind: "webmars-public-project", version: 1, name: "lesson", description: "Two files",
+    files: [{ path: "src/main.s", source: "nop" }, { path: "notes.txt", source: "Olá" }], activeFilePath: "notes.txt"
+  });
+  const copy = projects.createLocalCopy({ slug: "first-lab", project: { ...record, activeFilePath: "NOTES.TXT" } });
+  assert.equal(copy.rootPath, "first-lab-copy.p");
+  assert.equal(copy.files[1].id, copy.activeFileId);
+  assert.equal(copy.files[1].savedSource, "Olá");
+  assert.deepEqual(plain(copy.settings), {});
+  assert.equal(copy.layout, null);
+  assert.deepEqual(plain(projects.serialize(copy)), { ...plain(record), name: "first-lab-copy" });
+  const fallback = projects.createLocalCopy({ project: { ...record, activeFilePath: "missing.s" } });
+  assert.equal(fallback.activeFileId, fallback.files[0].id);
+  const legacy = projects.serialize({ files: [{ path: "././src/legacy.s", source: "nop" }] });
+  assert.equal(legacy.activeFilePath, "src/legacy.s");
+});
+
+test("incoming public projects enforce version, path, content and byte limits before opening a workspace", async () => {
+  const projects = await loadPublicProjects({ maxProjectBytes: 512 * 1024 });
+  const file = { path: "src/main.s", source: "nop" };
+  const incoming = (files, changes = {}) => projects.createLocalCopy({
+    slug: "lab", project: { kind: "webmars-public-project", version: 1, files, ...changes }
+  });
+  assert.throws(() => incoming([file], { version: 2 }), /supported public project/);
+  assert.throws(() => incoming([file], { kind: "webmars-project" }), /supported public project/);
+  assert.throws(() => incoming([]), /invalid number/);
+  assert.throws(() => incoming(Array(129).fill(file)), /invalid number/);
+  assert.throws(() => incoming([null]), /invalid file/);
+  for (const path of ["/main.s", "../main.s", "src//main.s", "C:\\main.s", "src/main.bin", "a/".repeat(8) + "x.s", "x".repeat(256) + ".s"]) {
+    assert.throws(() => incoming([{ path, source: "" }]), /unsafe or unsupported/, path);
+  }
+  assert.throws(() => incoming([file, { ...file, path: "SRC\\MAIN.S" }]), /unsafe or unsupported/);
+  assert.throws(() => incoming([{ ...file, source: "a\0b" }]), /unsafe or unsupported/);
+  const fits = "é".repeat(256 * 1024);
+  assert.equal(incoming([{ ...file, source: fits }]).files[0].source.length, fits.length);
+  assert.throws(() => incoming([{ ...file, source: fits + "é" }]), /file is too large/);
+  assert.throws(() => incoming([{ ...file, source: fits }, { path: "another.s", source: " " }]), /local project limit/);
+});
+
+test("publishing applies the same file count, path and UTF-8 limits as opening", async () => {
+  const limit = 512 * 1024;
+  const projects = await loadPublicProjects({ maxProjectBytes: limit });
+  const serialize = files => projects.serialize({ name: "round-trip", files });
+  const file = { path: "src/main.s", source: "nop" };
+  const numbered = count => Array.from({ length: count }, (_, index) => ({ ...file, path: "src/file-" + index + ".s" }));
+  const maxFiles = serialize(numbered(128));
+  assert.equal(projects.createLocalCopy({ project: maxFiles }).files.length, 128);
+  assert.throws(() => serialize(numbered(129)), /invalid number/);
+  assert.throws(() => serialize([file, { ...file, path: "src/Main.s" }]), /unsafe or unsupported/);
+  const fits = "é".repeat(limit / 2);
+  const maxBytes = serialize([{ ...file, source: fits }]);
+  assert.equal(projects.createLocalCopy({ project: maxBytes }).files[0].source, fits);
+  assert.throws(() => serialize([{ ...file, source: fits + "!" }]), /file is too large/);
+  assert.throws(() => serialize([{ ...file, source: fits }, { path: "notes.txt", source: "!" }]), /local project limit/);
+});
+
+test("pasted public links respect installation origins, base paths, aliases and pinned revisions", async () => {
+  const projects = await loadPublicProjects();
+  const route = { kind: "publication", slug: "first-lab", revision: 7 };
+  for (const value of ["first-lab@7", "/p/first-lab@7", "#/p/first-lab@7", "https://university.example/lab/p/first-lab%407",
+    "https://university.example/lab/?publication=first-lab&revision=7"]) {
+    assert.deepEqual(plain(projects.parseLink(value)), route);
+  }
+  assert.deepEqual(plain(projects.parseLink("https://another.example/p/first-lab@7")), { kind: "foreign" });
+  for (const invalid of ["", "first-lab@0", "https://university.example/p/first-lab", "https://university.example/lab/e/example"]) {
+    assert.equal(projects.parseLink(invalid), null);
+  }
+});
+
+test("publication requests preserve anonymous reads and authenticated metadata, revision and archive writes", async () => {
+  const requests = [];
+  const projects = await loadPublicProjects({ fetchResponse: async (url, options) => {
+    requests.push([new URL(url).pathname, options.method, options.credentials, options.body && JSON.parse(options.body)]);
+    return Response.json({ publication: { slug: "first-lab", revision: 7 } });
+  } });
+  const project = projects.serialize({ files: [{ path: "main.s", source: "nop" }] });
+  const values = { slug: " FIRST-LAB ", title: " Lab ", description: " Notes ", tags: "mips, , student", unlisted: true,
+    instructions: " Steps ", status: "unlisted" };
+  await assert.rejects(projects.load("bad/slug"), /Invalid public project link/);
+  assert.equal((await projects.load("first-lab")).slug, "first-lab");
+  assert.equal((await projects.load("first-lab", 3)).revision, 7);
+  const publication = await projects.publish(values, project);
+  await projects.update({ ...publication, language: "es" }, values);
+  assert.equal(await projects.addRevision(publication.slug, project), 7);
+  await projects.archive(publication.slug);
+  const path = "/backmars/api/publications";
+  const metadata = { slug: "first-lab", title: "Lab", description: "Notes", tags: ["mips", "student"],
+    status: "unlisted", difficulty: "beginner", kind: "example", license: "unspecified" };
+  assert.deepEqual(requests, [
+    [path + "/first-lab", "GET", "omit", undefined],
+    [path + "/first-lab/revisions/3", "GET", "omit", undefined],
+    [path, "POST", "include", { ...metadata, instructions: "", language: "pt", project: plain(project), webmarsVersion: "0.8.0" }],
+    [path + "/first-lab", "PUT", "include", { ...metadata, instructions: "Steps", language: "es" }],
+    [path + "/first-lab/revisions", "POST", "include", { project: plain(project), webmarsVersion: "0.8.0" }],
+    [path + "/first-lab", "DELETE", "include", undefined]
+  ]);
 });
 
 test("owners can edit visibility, restore archives and preserve pinned access", async () => {
@@ -349,8 +467,7 @@ test("owners can edit visibility, restore archives and preserve pinned access", 
     resolve(projectRoot, "assets", "js", "app-modules", "20-app-runtime.js"),
     "utf8"
   );
-  assert.match(runtime, /async function editOwnPublication\(publication\)/);
-  assert.match(runtime, /method: "PUT"/);
+  assert.match(runtime, /async function editOwnPublication\(publication, isCurrentSession\)/);
   assert.match(runtime, /value: "published"[\s\S]*value: "unlisted"/);
   assert.match(runtime, /publication\.status === "archived" \? publication\.latestRevision : null/);
   assert.match(runtime, /Restore this publication before adding a revision/);

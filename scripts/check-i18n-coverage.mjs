@@ -10,13 +10,13 @@
 //
 // Run standalone for a report, or import collectFindings from the test suite.
 
-import { readFile, readdir } from "node:fs/promises";
-import { dirname, relative, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import vm from "node:vm";
+import { loadCatalog } from "./locale-catalogs.mjs";
+import { listSourceFiles } from "./source-files.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const skippedDirectories = new Set(["dist", "node_modules", ".git", "tmp", "i18n", "tests", "scripts", "docs", "manual", "libs", "examples", "help", "videos"]);
 
 // Helpers that translate the arguments they are given. "all" covers helpers
 // whose every string argument is prose; a list pins the prose positions for
@@ -122,24 +122,17 @@ function callStringLiterals(source, openIndex, maxSpan = 4000) {
 }
 
 export async function readCatalogKeys(language = "en") {
-  let catalog = null;
-  const sandbox = { globalThis: { WebMarsI18n: { registerLanguage(_id, entries) { catalog = entries; } } } };
-  sandbox.window = sandbox.globalThis;
-  vm.runInNewContext(await readFile(resolve(projectRoot, `assets/js/i18n/${language}.js`), "utf8"), sandbox);
-  if (!catalog) throw new Error(`Could not read the ${language} catalog.`);
-  return new Set(Object.keys(catalog));
+  return new Set(Object.keys(await loadCatalog(language)));
 }
 
-async function collectSources(directory, found = []) {
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    if (entry.isDirectory()) {
-      if (skippedDirectories.has(entry.name) || entry.name.startsWith(".")) continue;
-      await collectSources(resolve(directory, entry.name), found);
-    } else if (entry.name.endsWith(".js")) {
-      found.push(resolve(directory, entry.name));
-    }
-  }
-  return found;
+export async function listRuntimeScripts() {
+  const scriptRoot = resolve(projectRoot, "assets/js");
+  const catalogRoot = resolve(scriptRoot, "i18n") + sep;
+  const [application, tools] = await Promise.all([
+    listSourceFiles(scriptRoot), listSourceFiles(resolve(projectRoot, "tools"))
+  ]);
+  return [resolve(projectRoot, "webmars-config.js"), ...application, ...tools]
+    .filter(path => path.endsWith(".js") && !path.startsWith(catalogRoot));
 }
 
 export async function collectFindings() {
@@ -160,7 +153,7 @@ export async function collectFindings() {
     missingEntries.push({ file: location, line: lineOf(source, index), text, origin });
   };
 
-  for (const file of await collectSources(projectRoot)) {
+  for (const file of await listRuntimeScripts()) {
     const source = await readFile(file, "utf8");
     const location = relative(projectRoot, file).replaceAll("\\", "/");
 

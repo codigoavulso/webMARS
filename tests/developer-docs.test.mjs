@@ -10,6 +10,7 @@ import { access, readFile, readdir } from "node:fs/promises";
 import test from "node:test";
 import { resolve } from "node:path";
 import { projectRoot } from "./helpers/engines.mjs";
+import { testFiles } from "../scripts/run-tests.mjs";
 
 const docsRoot = resolve(projectRoot, "docs");
 
@@ -130,27 +131,32 @@ test("the instruction guide names the real extension points", async () => {
 
 test("the syscall guide names the real dispatch and safety helpers", async () => {
   const doc = await readDoc("adding-syscalls-and-devices.md");
-  const core = await readFile(resolve(projectRoot, "assets/js/app-modules/00-core.js"), "utf8");
-
-  ["executeSyscall", "runtimeHooks", "assertBoundedSyscallAddressRange", "writeBytesAtomic",
-    "notifyMemoryObservers", "registerMemoryObserver", "parseStrictInteger", "mmioBase"]
-    .forEach((symbol) => {
+  for (const [moduleName, symbols] of [
+    ["00-core.js", ["executeSyscall", "assertBoundedSyscallAddressRange", "writeBytesAtomic",
+      "notifyMemoryObservers", "registerMemoryObserver", "mmioBase"]],
+    ["00-mips-syscalls.js", ["dispatchSyscall", "runtimeHooks", "parseStrictInteger"]]
+  ]) {
+    const source = await readFile(resolve(projectRoot, "assets/js/app-modules", moduleName), "utf8");
+    for (const symbol of symbols) {
       assert.ok(doc.includes(symbol), `adding-syscalls-and-devices.md must name ${symbol}`);
-      assert.ok(core.includes(symbol), `00-core.js no longer defines ${symbol}`);
-    });
+      assert.ok(source.includes(symbol), `${moduleName} no longer defines ${symbol}`);
+    }
+  }
   assert.ok(doc.includes("WebMarsBitmapMmio"), "the device guide must point at the published protocol");
 });
 
 test("the invariants document names the machinery it constrains", async () => {
   const doc = await readDoc("runtime-invariants.md");
-  const core = await readFile(resolve(projectRoot, "assets/js/app-modules/00-core.js"), "utf8");
-
-  ["maxBacksteps", "maxBackstepHistoryBytes", "runtimeRevision", "MarsMemoryAccessError",
-    "exportRuntimeState", "importRuntimeState", "getSnapshot"]
-    .forEach((symbol) => {
+  for (const [moduleName, names] of [
+    ["00-mips-history.js", ["maxBacksteps", "maxBackstepHistoryBytes"]],
+    ["00-core.js", ["runtimeRevision", "MarsMemoryAccessError", "exportRuntimeState", "importRuntimeState", "getSnapshot"]]
+  ]) {
+    const source = await readFile(resolve(projectRoot, "assets/js/app-modules", moduleName), "utf8");
+    for (const symbol of names) {
       assert.ok(doc.includes(symbol), `runtime-invariants.md must name ${symbol}`);
-      assert.ok(core.includes(symbol), `00-core.js no longer defines ${symbol}`);
-    });
+      assert.ok(source.includes(symbol), `${moduleName} no longer defines ${symbol}`);
+    }
+  }
   // The document promises a symptom for each rule, which is what makes it usable.
   assert.match(doc, /## Quick reference/);
   assert.match(doc, /User-visible symptom/);
@@ -201,11 +207,9 @@ test("the first-contribution guide routes each area to a file that exists", asyn
   assert.match(doc, /npm run mutation/);
 
   // The suites it recommends must all exist and be wired into `npm test`.
-  const packageJson = JSON.parse(await readFile(resolve(projectRoot, "package.json"), "utf8"));
   const suites = [...doc.matchAll(/`([a-z-]+\.test\.mjs)`/g)].map((match) => match[1]);
   assert.ok(suites.length >= 5, "the guide should point at several suites");
   for (const suite of suites) {
-    assert.ok(await exists(`tests/${suite}`), `the guide names tests/${suite}, which does not exist`);
-    assert.ok(packageJson.scripts.test.includes(suite), `tests/${suite} is not wired into npm test`);
+    assert.ok(testFiles.includes(`tests/${suite}`), `npm test must run the documented suite tests/${suite}`);
   }
 });

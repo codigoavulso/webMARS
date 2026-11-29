@@ -36,15 +36,19 @@ For Nginx at the site root, configure the HTTPS server to use the supplied
 of the earlier static routes and `root` directive. Keep the existing TLS,
 metrics and logging settings. If metrics are enabled, complete the [collector
 upgrade](usage-metrics.md#installationupdate-and-verification) before activating
-the frontend. Deploy with the following commands:
+the frontend. The deployment script requires Python 3.9 or later on both the
+workstation and the Linux host. Deploy with the following commands:
 
 ```sh
 bash scripts/deploy-release.sh --check
 WEBMARS_DEPLOY_HOST=operator@example.edu bash scripts/deploy-release.sh
 ```
 
-The script verifies the package before upload and verifies the staged files
-again on the host. It installs each package under
+The script requires the package to contain exactly the regular files listed
+in `SHA256SUMS` plus the manifest itself. Before activation it checks that the
+staged files, checksum manifest and `build.json` ID match the package verified
+locally. These checks detect accidental changes; use a trusted package source.
+The script installs each package under
 `/var/www/webmars-deploy/releases/<id>` and switches the `current` symlink only
 after the package is complete. Serve the previous release directories while
 old tabs may still need their resources. Roll back by switching `current` back
@@ -68,6 +72,31 @@ URLs from `index.html`. Use an HTML fallback only for valid stable links.
 Serve `.js` and `.mjs` as JavaScript, JSON as JSON and Assembly/C sources as
 UTF-8 text. You can preview a package locally with
 `node scripts/serve.mjs --root dist/webmars-0.7.4`.
+
+### Keep startup files in RAM on the server
+
+On Linux with systemd, install the optional startup cache on the server after
+publishing the first build:
+
+```sh
+sudo install -D -m 0644 ops/webmars-startup-cache.py /usr/local/lib/webmars-startup-cache.py
+sudo install -D -m 0644 ops/webmars-startup-cache@.service /etc/systemd/system/webmars-startup-cache@.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now webmars-startup-cache@current.service
+journalctl -u webmars-startup-cache@current.service -n 10
+```
+
+The service locks the active build's startup files in the Linux filesystem
+cache at boot, including the Brotli, gzip and uncompressed representations.
+It is limited to 64 MiB and does not change the HTML or manifest HTTP cache
+headers. The journal reports the release ID and locked size.
+
+With this service enabled, the deployment script locks the candidate before
+switching the active symlink and restores the previous release if the active
+cache cannot start. Each instance has a 64 MiB limit: allow up to 128 MiB of
+locked pages while the active and candidate instances overlap. Use the deployment
+script with the retained artifact when rolling back so the cache follows the
+selected build.
 
 ## 3. Configure BackMars securely
 

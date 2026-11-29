@@ -4,8 +4,10 @@ import test from "node:test";
 import vm from "node:vm";
 
 const source = await readFile(new URL("../assets/js/app-modules/20-feedback.js", import.meta.url), "utf8");
+const httpResponse = await readFile(new URL("../assets/js/app-modules/19-http-response.js", import.meta.url), "utf8");
 function load(extra = {}) {
-  const env = vm.createContext(extra);
+  const env = vm.createContext({ TextDecoder, ...extra });
+  vm.runInContext(httpResponse, env);
   vm.runInContext(source, env);
   return env.WebMarsModules.feedback;
 }
@@ -34,6 +36,21 @@ test("three matching failures are needed; different errors and a successful retr
   assert.equal(prompts, 0);
   gate.outcome("run", "two");
   assert.equal(prompts, 1);
+});
+
+test("feedback availability requires a bounded response with an explicit true flag", async () => {
+  const feedback = load();
+  assert.equal(await feedback.isFeedbackEnabledResponse(Response.json({ enabled: true })), true);
+  assert.equal(await feedback.isFeedbackEnabledResponse(Response.json({ enabled: "true" })), false);
+  assert.equal(await feedback.isFeedbackEnabledResponse(Response.json({ enabled: false })), false);
+
+  let cancelled = false;
+  const oversized = new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode('{"enabled":true}')); },
+    cancel() { cancelled = true; }
+  }), { headers: { "content-length": String(64 * 1024 + 1) } });
+  await assert.rejects(feedback.isFeedbackEnabledResponse(oversized), { code: "ERR_RESPONSE_TOO_LARGE" });
+  assert.equal(cancelled, true);
 });
 
 test("feedback includes a project only on consent and refuses a different open project", async () => {

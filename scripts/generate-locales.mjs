@@ -1,31 +1,20 @@
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import vm from "node:vm";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  generatedLocales, loadCatalog, placeholders, prepareTranslationBatch, shouldTranslate,
+  technicalTokenSource, unmaskTechnicalText
+} from "./locale-catalogs.mjs";
+import { readBoundedJson } from "./read-bounded-json.mjs";
+import { fetchTranslationWithTimeout } from "./translation-http.mjs";
+import {
+  collectSharedExamplePaths, listRegularLocaleFiles, readRegularLocaleFile, writeRegularLocaleFile
+} from "./locale-input-safety.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sourceLanguage = "en";
-const locales = [
-  { id: "zh", translate: "zh-CN", label: "简体中文", rtl: false },
-  { id: "hi", translate: "hi", label: "हिन्दी", rtl: false },
-  { id: "ar", translate: "ar", label: "العربية", rtl: true },
-  { id: "fr", translate: "fr", label: "Français", rtl: false },
-  { id: "bn", translate: "bn", label: "বাংলা", rtl: false },
-  { id: "ru", translate: "ru", label: "Русский", rtl: false },
-  { id: "id", translate: "id", label: "Bahasa Indonesia", rtl: false },
-  { id: "de", translate: "de", label: "Deutsch", rtl: false },
-  { id: "ja", translate: "ja", label: "日本語", rtl: false },
-  { id: "ko", translate: "ko", label: "한국어", rtl: false },
-  { id: "tr", translate: "tr", label: "Türkçe", rtl: false },
-  { id: "vi", translate: "vi", label: "Tiếng Việt", rtl: false },
-  { id: "ur", translate: "ur", label: "اردو", rtl: true },
-  { id: "it", translate: "it", label: "Italiano", rtl: false },
-  { id: "pl", translate: "pl", label: "Polski", rtl: false },
-  { id: "fa", translate: "fa", label: "فارسی", rtl: true },
-  { id: "th", translate: "th", label: "ไทย", rtl: false }
-];
-
 const uiOverrides = {
   zh: { Bench: "性能测试", Assemble: "汇编", Go: "继续运行", Step: "单步执行", Backstep: "撤销单步" },
   hi: { Run: "चलाएँ", Bench: "प्रदर्शन परीक्षण", Assemble: "असेंबल करें", Go: "चलाएँ", Step: "एक चरण", Backstep: "पिछला चरण" },
@@ -46,18 +35,24 @@ const uiOverrides = {
   th: { Run: "รัน", Bench: "ทดสอบประสิทธิภาพ", Assemble: "แอสเซมเบิล", Go: "ทำงานต่อ", Step: "ทีละขั้น", Backstep: "ย้อนกลับหนึ่งขั้น" }
 };
 
-const technicalTokenSource = /\b(?:webMARS|BackMars|Cloud|MARS|MIPS32?|Mini-C|JavaScript|WASM|COP1|TTY|MMIO|ANSI|C0-S[0-4]|C1-NATIVE|[A-Z][A-Z0-9_]{2,})\b|\{[A-Za-z0-9_]+\}|\$[A-Za-z0-9]+|0x[0-9A-Fa-f]+|https?:\/\/[^\s<]+|mailto:[^\s<]+|&(?:[A-Za-z]+|#\d+|#x[0-9A-Fa-f]+);|`[^`\r\n]+`/.source;
 const protectedTechnicalText = new RegExp(technicalTokenSource);
 
 const cachePath = join(tmpdir(), "webmars-generated-locales-cache.json");
 let cache = {};
+let cacheContents;
 try {
-  cache = JSON.parse(await readFile(cachePath, "utf8"));
-} catch {
-  cache = {};
+  cacheContents = (await readRegularLocaleFile(tmpdir(), basename(cachePath))).toString("utf8");
+} catch (error) {
+  if (error?.code !== "ENOENT") throw error;
 }
-
-const delay = (milliseconds) => new Promise((done) => setTimeout(done, milliseconds));
+if (cacheContents) {
+  try {
+    const parsed = JSON.parse(cacheContents);
+    cache = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    cache = {};
+  }
+}
 
 // Windows virus scanners, editors and file watchers hold brief locks on files
 // the generator has just written, which surfaces as a transient open failure.
@@ -65,39 +60,25 @@ const delay = (milliseconds) => new Promise((done) => setTimeout(done, milliseco
 const transientWriteCodes = new Set(["UNKNOWN", "EBUSY", "EPERM", "EACCES"]);
 
 async function writeFileWithRetry(path, data, encoding) {
+  const absolutePath = resolve(path);
+  let root = projectRoot;
+  let relativePath = relative(projectRoot, absolutePath);
+  if (absolutePath === resolve(cachePath)) {
+    root = tmpdir();
+    relativePath = basename(cachePath);
+  } else if (!relativePath || relativePath === ".." || relativePath.startsWith(`..${sep}`)
+      || isAbsolute(relativePath)) {
+    throw new Error(`Locale output is outside the project: ${absolutePath}`);
+  }
   for (let attempt = 0; ; attempt += 1) {
     try {
-      await writeFile(path, data, encoding);
+      await writeRegularLocaleFile(root, relativePath, data, encoding || "utf8");
       return;
     } catch (error) {
       if (attempt >= 6 || !transientWriteCodes.has(error?.code)) throw error;
       await delay(200 * (2 ** attempt));
     }
   }
-}
-
-function shouldTranslate(text) {
-  const value = String(text || "").trim();
-  if (!value || !/[A-Za-z]/.test(value)) return false;
-  if (/^(?:https?:\/\/|mailto:|\.\.?\/)/i.test(value)) return false;
-  if (/^[A-Z0-9_$./:+*<>=|&^%!?-]{1,20}$/.test(value)) return false;
-  return true;
-}
-
-function maskTechnicalText(text) {
-  const tokens = [];
-  const pattern = new RegExp(technicalTokenSource, "g");
-  const masked = String(text).replace(pattern, (token) => {
-    const index = tokens.push(token) - 1;
-    return `[[[WMTOKEN${String(index).padStart(4, "0")}]]]`;
-  });
-  return { masked, tokens };
-}
-
-function unmaskTechnicalText(text, tokens) {
-  return String(text).replace(/\[{1,4}\s*WMTOKEN(\d{4})\s*\]{1,4}/g, (_match, rawIndex) => (
-    tokens[Number(rawIndex)] ?? _match
-  ));
 }
 
 function technicalTokens(text) {
@@ -136,15 +117,16 @@ async function requestTranslation(text, target, attempt = 0) {
   url.searchParams.set("dt", "t");
   url.searchParams.set("q", text);
   try {
-    const response = await fetch(url, {
+    const response = await fetchTranslationWithTimeout(url, {
       headers: { "User-Agent": "webMARS locale generator" }
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const translated = translatedPayload(await response.json());
+    const translated = translatedPayload(await readBoundedJson(response));
     if (!translated) throw new Error("empty translation response");
     await delay(70);
     return translated;
   } catch (error) {
+    if (error?.code === "ERR_RESPONSE_TOO_LARGE") throw error;
     if (attempt >= 5) throw error;
     await delay(500 * (2 ** attempt));
     return requestTranslation(text, target, attempt + 1);
@@ -152,13 +134,7 @@ async function requestTranslation(text, target, attempt = 0) {
 }
 
 async function translateBatch(items, target) {
-  const prepared = items.map((text) => maskTechnicalText(text));
-  const separators = prepared.slice(0, -1).map((_item, index) => (
-    `[[[WMSEP${String(index).padStart(4, "0")}]]]`
-  ));
-  const payload = prepared.map((item, index) => (
-    index < separators.length ? `${item.masked}\n${separators[index]}\n` : item.masked
-  )).join("");
+  const { prepared, payload } = prepareTranslationBatch(items);
   const translated = await requestTranslation(payload, target);
   const parts = translated.split(/\s*\[\[\[\s*WMSEP\d{4}\s*\]\]\]\s*/g);
   if (parts.length !== items.length) {
@@ -215,16 +191,12 @@ async function translateMany(values, target) {
       repairedCache = true;
     }
   }
-  if (repairedCache) await writeFile(cachePath, `${JSON.stringify(cache)}\n`, "utf8");
+  if (repairedCache) await writeFileWithRetry(cachePath, `${JSON.stringify(cache)}\n`, "utf8");
   return output;
 }
 
-function messagePlaceholders(value) {
-  return [...String(value).matchAll(/\{[A-Za-z0-9_]+\}/g)].map((match) => match[0]).sort();
-}
-
 async function repairMessagePlaceholders(source, translated, target) {
-  if (JSON.stringify(messagePlaceholders(source)) === JSON.stringify(messagePlaceholders(translated))) {
+  if (JSON.stringify(placeholders(source)) === JSON.stringify(placeholders(translated))) {
     return translated;
   }
   const parts = String(source).split(/(\{[A-Za-z0-9_]+\})/g);
@@ -234,24 +206,6 @@ async function repairMessagePlaceholders(source, translated, target) {
   return parts.map((part) => (
     /^\{[A-Za-z0-9_]+\}$/.test(part) ? part : (part ? localizedProse[proseIndex++] : part)
   )).join("");
-}
-
-async function readEnglishCatalog() {
-  const source = await readFile(resolve(projectRoot, "assets/js/i18n/en.js"), "utf8");
-  let catalog = null;
-  const sandbox = {
-    globalThis: {
-      WebMarsI18n: {
-        registerLanguage(_language, entries) {
-          catalog = entries;
-        }
-      }
-    }
-  };
-  sandbox.window = sandbox.globalThis;
-  vm.runInNewContext(source, sandbox, { filename: "en.js" });
-  if (!catalog) throw new Error("Could not read the English UI catalog.");
-  return catalog;
 }
 
 async function generateUiCatalog(locale, englishCatalog) {
@@ -269,6 +223,12 @@ async function generateUiCatalog(locale, englishCatalog) {
 
 function tokenizeHtml(html) {
   return html.match(/<!--[\s\S]*?-->|<[^>]+>|[^<]+/g) || [];
+}
+
+function escapeHtmlText(value) {
+  return String(value ?? "").replace(/[&<>]/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;"
+  })[character]);
 }
 
 async function translateHtml(html, locale) {
@@ -294,7 +254,7 @@ async function translateHtml(html, locale) {
   }
   const translated = await translateMany(translatable, locale.translate);
   locations.forEach((location, index) => {
-    tokens[location.index] = `${location.prefix}${translated[index]}${location.suffix}`;
+    tokens[location.index] = `${location.prefix}${escapeHtmlText(translated[index])}${location.suffix}`;
   });
   let output = tokens.join("");
   output = output.replace(/<html\b([^>]*)\blang="en"([^>]*)>/i, (_match, before, after) => (
@@ -315,28 +275,26 @@ function useSharedStylesheet(html) {
 async function generateHelp(locale) {
   const englishRoot = resolve(projectRoot, "help/en");
   const targetRoot = resolve(projectRoot, `help/${locale.id}`);
-  await mkdir(targetRoot, { recursive: true });
-  for (const entry of await readdir(englishRoot, { withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const sourcePath = resolve(englishRoot, entry.name);
-    const targetPath = resolve(targetRoot, entry.name);
-    if (entry.name === "help-reference.json") continue;
+  for (const relativePath of await listRegularLocaleFiles(englishRoot)) {
+    if (relativePath.includes("/")) continue;
+    const entryName = relativePath;
+    const targetPath = resolve(targetRoot, entryName);
+    if (entryName === "help-reference.json") continue;
     // The stylesheet is identical in every locale, so one copy serves them all
     // and the translated pages point back at it. Copies drift: a redesign has
     // to reach twenty directories, and any missed one silently keeps the old
     // look. es and pt already shared it before the generator existed.
-    if (entry.name === STYLESHEET_NAME) continue;
-    if (extname(entry.name).toLowerCase() !== ".html" || entry.name === "MIPSInstructionSetSong.html") {
-      await writeFileWithRetry(targetPath, await readFile(sourcePath));
+    if (entryName === STYLESHEET_NAME) continue;
+    if (extname(entryName).toLowerCase() !== ".html" || entryName === "MIPSInstructionSetSong.html") {
+      await writeFileWithRetry(targetPath, await readRegularLocaleFile(englishRoot, relativePath));
       continue;
     }
-    const html = await readFile(sourcePath, "utf8");
+    const html = (await readRegularLocaleFile(englishRoot, relativePath)).toString("utf8");
     const localized = await translateHtml(html, locale);
     await writeFileWithRetry(targetPath, useSharedStylesheet(localized), "utf8");
   }
 
-  const referencePath = resolve(englishRoot, "help-reference.json");
-  const reference = JSON.parse(await readFile(referencePath, "utf8"));
+  const reference = JSON.parse((await readRegularLocaleFile(englishRoot, "help-reference.json")).toString("utf8"));
   const entries = [
     ...(reference.basicInstructions || []),
     ...(reference.extendedInstructions || []),
@@ -375,35 +333,73 @@ function commentSegments(source, extension) {
       const marker = assemblyCommentStart(line);
       if (marker >= 0) {
         const raw = line.slice(marker + 1).replace(/[\r\n]+$/, "");
-        if (shouldTranslate(raw)) segments.push({ start: offset + marker + 1, end: offset + marker + 1 + raw.length, text: raw });
+        if (shouldTranslate(raw)) segments.push({
+          start: offset + marker + 1, end: offset + marker + 1 + raw.length, text: raw, singleLine: true
+        });
       }
       offset += line.length;
     }
     return segments;
   }
 
-  const pattern = /\/\/([^\r\n]*)|\/\*([\s\S]*?)\*\//g;
-  for (const match of source.matchAll(pattern)) {
-    if (match[1] !== undefined) {
-      if (!/^\s*@/.test(match[1]) && shouldTranslate(match[1])) {
-        segments.push({ start: match.index + 2, end: match.index + 2 + match[1].length, text: match[1] });
+  let index = 0;
+  while (index < source.length) {
+    const character = source[index];
+    if (character === "\"" || character === "'") {
+      const quote = character;
+      index += 1;
+      while (index < source.length) {
+        if (source[index] === "\\") index += 2;
+        else if (source[index++] === quote) break;
       }
       continue;
     }
-    const body = match[2];
-    let localOffset = 0;
-    for (const line of body.split(/(?<=\n)/)) {
-      const content = line.replace(/[\r\n]+$/, "");
-      const prefix = content.match(/^\s*\*?\s*/)?.[0] || "";
-      const text = content.slice(prefix.length);
-      if (shouldTranslate(text)) {
-        const start = match.index + 2 + localOffset + prefix.length;
-        segments.push({ start, end: start + text.length, text });
-      }
-      localOffset += line.length;
+    if (character !== "/" || index + 1 >= source.length) {
+      index += 1;
+      continue;
     }
+
+    const next = source[index + 1];
+    if (next === "/") {
+      const start = index + 2;
+      let end = start;
+      while (end < source.length && !/[\r\n\u2028\u2029]/.test(source[end])) end += 1;
+      const text = source.slice(start, end);
+      if (!/^\s*@/.test(text) && shouldTranslate(text)) {
+        segments.push({ start, end, text, singleLine: true });
+      }
+      index = end;
+      continue;
+    }
+    if (next === "*") {
+      const start = index + 2;
+      const close = source.indexOf("*/", start);
+      if (close < 0) break;
+      const body = source.slice(start, close);
+      let localOffset = 0;
+      for (const line of body.split(/(?<=\n)/)) {
+        const content = line.replace(/[\r\n]+$/, "");
+        const prefix = content.match(/^\s*\*?\s*/)?.[0] || "";
+        const text = content.slice(prefix.length);
+        if (shouldTranslate(text)) {
+          const segmentStart = start + localOffset + prefix.length;
+          segments.push({ start: segmentStart, end: segmentStart + text.length, text, blockComment: true });
+        }
+        localOffset += line.length;
+      }
+      index = close + 2;
+      continue;
+    }
+    index += 1;
   }
   return segments;
+}
+
+function sanitizeCommentTranslation(value, segment) {
+  let sanitized = String(value ?? "");
+  if (segment.singleLine) sanitized = sanitized.replace(/[\r\n\u2028\u2029]+/g, " ");
+  if (segment.blockComment) sanitized = sanitized.replace(/\*\//g, "* /");
+  return sanitized;
 }
 
 async function translateExampleSource(source, extension, locale) {
@@ -413,56 +409,56 @@ async function translateExampleSource(source, extension, locale) {
   let output = source;
   for (let index = segments.length - 1; index >= 0; index -= 1) {
     const segment = segments[index];
-    output = `${output.slice(0, segment.start)}${translated[index]}${output.slice(segment.end)}`;
+    output = `${output.slice(0, segment.start)}${sanitizeCommentTranslation(translated[index], segment)}${output.slice(segment.end)}`;
   }
   return output;
 }
 
-async function walk(directory) {
-  const files = [];
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    const path = resolve(directory, entry.name);
-    if (entry.isDirectory()) files.push(...await walk(path));
-    else files.push(path);
-  }
-  return files;
-}
-
-async function generateExamples(locale) {
-  const englishRoot = resolve(projectRoot, "examples/en");
-  const targetRoot = resolve(projectRoot, `examples/${locale.id}`);
-  for (const sourcePath of await walk(englishRoot)) {
-    const relativePath = relative(englishRoot, sourcePath);
-    const targetPath = resolve(targetRoot, relativePath);
-    const extension = extname(sourcePath).toLowerCase();
-    await mkdir(dirname(targetPath), { recursive: true });
-    const source = await readFile(sourcePath, "utf8");
-    await writeFileWithRetry(targetPath, await translateExampleSource(source, extension, locale), "utf8");
-  }
-
-  const manifest = JSON.parse((await readFile(resolve(projectRoot, "examples/examples.json"), "utf8")).replace(/^\uFEFF/, ""));
-  const sharedFiles = new Set(manifest.examples.flatMap((example) => (example.files || [])
-    .filter((file) => file.shared === true && /\.(?:asm|s)$/i.test(file.path))
-    .map((file) => file.path)));
+async function collectSharedCommentIds() {
+  const examplesRoot = resolve(projectRoot, "examples");
+  const manifest = JSON.parse((await readRegularLocaleFile(examplesRoot, "examples.json")).toString("utf8").replace(/^\uFEFF/, ""));
+  const sharedFiles = collectSharedExamplePaths(manifest);
   const comments = new Set();
   for (const path of sharedFiles) {
-    const source = await readFile(resolve(projectRoot, "examples", path), "utf8");
+    const source = (await readRegularLocaleFile(examplesRoot, path)).toString("utf8");
     for (const segment of commentSegments(source, extname(path).toLowerCase())) {
       comments.add(segment.text.trim());
     }
   }
+  const ids = Object.fromEntries([...comments].map(text => [
+    text, createHash("sha256").update(text).digest("base64url").slice(0, 10)
+  ]));
+  if (new Set(Object.values(ids)).size !== comments.size) throw new Error("Duplicate shared comment ID.");
+  return ids;
+}
+
+async function generateExamples(locale, commentIds) {
+  const englishRoot = resolve(projectRoot, "examples/en");
+  const targetRoot = resolve(projectRoot, `examples/${locale.id}`);
+  for (const relativePath of await listRegularLocaleFiles(englishRoot)) {
+    const targetPath = resolve(targetRoot, ...relativePath.split("/"));
+    const extension = extname(relativePath).toLowerCase();
+    const source = (await readRegularLocaleFile(englishRoot, relativePath)).toString("utf8");
+    await writeFileWithRetry(targetPath, await translateExampleSource(source, extension, locale), "utf8");
+  }
+
   const catalogPath = resolve(targetRoot, "shared-comments.json");
   let existing = {};
   try {
-    existing = JSON.parse(await readFile(catalogPath, "utf8"));
+    existing = JSON.parse((await readRegularLocaleFile(targetRoot, "shared-comments.json")).toString("utf8"));
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
-  const missing = [...comments].filter((text) => !Object.hasOwn(existing, text));
+  const byId = {};
+  const missing = [];
+  for (const [text, id] of Object.entries(commentIds)) {
+    const translation = existing.byId?.[id] ?? existing[text];
+    if (typeof translation === "string") byId[id] = translation;
+    else missing.push(text);
+  }
   const translated = await translateMany(missing, locale.translate);
-  missing.forEach((text, index) => { existing[text] = translated[index]; });
-  const catalog = Object.fromEntries([...comments].map((text) => [text, existing[text]]));
-  await writeFileWithRetry(catalogPath, `${JSON.stringify(catalog, null, 2)}\n`, "utf8");
+  missing.forEach((text, index) => { byId[commentIds[text]] = translated[index]; });
+  await writeFileWithRetry(catalogPath, `${JSON.stringify({ byId }, null, 2)}\n`, "utf8");
 }
 
 async function updateLanguageManifests() {
@@ -470,7 +466,7 @@ async function updateLanguageManifests() {
     { id: "en", label: "English", dir: "en" },
     { id: "es", label: "Español", dir: "es" },
     { id: "pt", label: "Português", dir: "pt" },
-    ...locales.map(({ id, label }) => ({ id, label, dir: id }))
+    ...generatedLocales.map(({ id, label }) => ({ id, label, dir: id }))
   ];
   await writeFileWithRetry(
     resolve(projectRoot, "assets/js/i18n/languages.json"),
@@ -483,20 +479,26 @@ async function updateLanguageManifests() {
     "utf8"
   );
   const examplesPath = resolve(projectRoot, "examples/examples.json");
-  const manifest = JSON.parse((await readFile(examplesPath, "utf8")).replace(/^\uFEFF/, ""));
+  const manifest = JSON.parse((await readRegularLocaleFile(resolve(projectRoot, "examples"), "examples.json")).toString("utf8").replace(/^\uFEFF/, ""));
+  manifest.sharedCommentIndex = "shared-comment-keys.json";
+  const previousLanguages = manifest.languages;
   manifest.languages = allLocales.map(({ id }) => id);
   for (const example of manifest.examples || []) {
-    if (Array.isArray(example.languages)) example.languages = [...manifest.languages];
+    if (Array.isArray(example.languages) && JSON.stringify(example.languages) === JSON.stringify(previousLanguages)) {
+      example.languages = "*";
+    }
   }
   await writeFileWithRetry(examplesPath, `${JSON.stringify(manifest, null, 4)}\n`, "utf8");
 }
 
-const englishCatalog = await readEnglishCatalog();
-for (const locale of locales) {
+const englishCatalog = await loadCatalog("en");
+const commentIds = await collectSharedCommentIds();
+await writeFileWithRetry(resolve(projectRoot, "examples/shared-comment-keys.json"), `${JSON.stringify(commentIds, null, 2)}\n`, "utf8");
+for (const locale of generatedLocales) {
   console.log(`Generating ${locale.id} (${locale.label})...`);
   await generateUiCatalog(locale, englishCatalog);
   await generateHelp(locale);
-  await generateExamples(locale);
+  await generateExamples(locale, commentIds);
 }
 await updateLanguageManifests();
 console.log("Locale generation complete.");

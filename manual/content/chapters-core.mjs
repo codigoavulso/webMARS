@@ -284,8 +284,8 @@ export const coreChapters = [
         id: "recuperacao",
         title: "Recuperar uma sessão",
         content: html`
-          <p>Após um reload ou fecho involuntário, a recuperação automática tenta reabrir os ficheiros e o projeto de trabalho. Ficheiros externos que não pertencem à árvore do projeto podem reaparecer ao lado dos ficheiros persistidos.</p>
-          <p>Recuperação não é versionamento: a limpeza do browser, modo privado, pressão de quota ou outro perfil elimina o acesso. Trabalho importante deve ser descarregado ou sincronizado.</p>
+          <p>Ao reabrir a aplicação, a recuperação tenta repor os separadores de edição. Se existir um rascunho e o ficheiro guardado ainda tiver a mesma revisão no mesmo projeto, o rascunho reaparece no editor. Se entretanto outro separador tiver guardado uma revisão diferente, o ficheiro do projeto conserva essa revisão e o rascunho abre num separador de edição independente.</p>
+          <p>Se vir duas versões do mesmo ficheiro, descarregue o rascunho, compare o texto e guarde no projeto as alterações que pretende conservar. Os ficheiros já guardados continuam na árvore do projeto mesmo que o respetivo separador esteja fechado.</p>
           ${callout("danger", "Antes de limpar dados locais", "<p>Descarregue todos os ficheiros alterados e confirme que projetos Cloud terminaram a sincronização. O comando de limpeza remove preferências, projetos locais, recuperação, VFS e posições das janelas depois da confirmação.</p>")}
         `
       },
@@ -571,7 +571,8 @@ int main(void) {
             ["<code>.c</code>, <code>.c0</code>", "Fonte Mini-C", "Editor/Compilador"],
             ["<code>.h</code>, <code>.h0</code>", "Cabeçalho ou declarações Mini-C", "Editor/Compilador"],
             ["<code>.txt</code>", "Texto auxiliar", "Editor, não montado"],
-            ["<code>.p</code>", "Descritor de projeto importável", "Importação/compatibilidade"]
+            ["<code>.p</code>", "Descritor de projeto importável", "Importação/compatibilidade"],
+            ["<code>.webmars.json</code>", "Cópia do projeto e dos seus ficheiros", "Transferência e importação no gestor de projetos"]
           ])}
           <p>A classificação pelo nome controla a disponibilidade de Compilar e Montar. Renomear uma extensão pode mudar o modo, mas não converte o conteúdo.</p>
         `
@@ -596,7 +597,13 @@ int main(void) {
         title: "Importar do disco",
         content: html`
           <p><strong>Abrir do disco</strong> usa o seletor do browser e aceita seleção múltipla. Os ficheiros são lidos para memória; o browser não concede acesso permanente e irrestrito à pasta original.</p>
-          <p>Quando importa apenas fontes relacionadas, confira nomes e caminhos de <code>.include</code>, <code>#use</code> e <code>#include</code>. Um descritor <code>.p</code> pode reconstruir um projeto compatível; a interface atual não oferece necessariamente o fluxo inverso de exportação <code>.p</code>, por isso use downloads dos ficheiros/projeto conforme disponível.</p>
+          <p>Quando importa apenas fontes relacionadas, confira os nomes e caminhos de <code>.include</code>, <code>#use</code> e <code>#include</code>. Para abrir um descritor de projeto <code>.p</code> pelo menu Ficheiro, selecione esse ficheiro sozinho.</p>
+          <h3>Guardar e repor uma cópia do projeto no disco</h3>
+          ${steps([
+            "Guarde as alterações do projeto. Na janela <strong>Projetos</strong>, abra <strong>Neste dispositivo</strong> e selecione a raiz do projeto na árvore.",
+            "Clique em <strong>Transferir</strong>. O browser descarrega um ficheiro <code>.webmars.json</code> com os ficheiros e a estrutura do projeto.",
+            "Para repor a cópia, volte a <strong>Projetos → Neste dispositivo</strong>, clique em <strong>Abrir do disco...</strong> e escolha o <code>.webmars.json</code>. Se o projeto original ainda existir, a importação cria uma cópia com um nome disponível."
+          ])}
         `
       },
       {
@@ -606,12 +613,14 @@ int main(void) {
           ${table(["Comando", "Efeito", "Destino"], [
             ["Guardar ficheiro ativo", "Persiste o conteúdo ativo no mecanismo local associado.", "Browser"],
             ["Guardar projeto", "Persiste árvore, ficheiros e metadados locais do projeto.", "Browser"],
-            ["Descarregar", "Cria uma cópia do ficheiro através do browser.", "Pasta de downloads"],
-            ["Descarregar como", "Permite escolher outro nome.", "Pasta de downloads"],
+            ["Transferir (ficheiro ativo)", "Cria uma cópia do ficheiro através do browser.", "Pasta de downloads"],
+            ["Transferir como...", "Permite escolher outro nome para o ficheiro ativo.", "Pasta de downloads"],
+            ["Transferir (raiz selecionada em Projetos)", "Guarda o projeto num ficheiro .webmars.json.", "Pasta de downloads"],
             ["Fechar ficheiro", "Retira a vista; confirma alterações quando necessário.", "Não elimina por si só"],
             ["Fechar projeto", "Encerra o contexto e as vistas pertencentes.", "Não elimina por si só"]
           ])}
-          ${callout("note", "O botão Guardar não grava diretamente no seu disco", "<p>Browsers não permitem sobrescrever silenciosamente um ficheiro arbitrário do computador. Para uma cópia portátil e verificável, use <strong>Descarregar</strong>.</p>")}
+          <p>Se editar o mesmo projeto em dois separadores do browser, uma gravação pode ser recusada porque o outro separador já alterou ou removeu o projeto. O editor conserva o texto. Transfira o ficheiro ativo antes de recarregar a página e compare a sua cópia com o projeto guardado.</p>
+          ${callout("note", "Conservar uma cópia no disco", '<p>Use <strong>Transferir</strong> no editor para guardar uma fonte individual ou na raiz do projeto para obter a <a href="#/projetos-ficheiros/importar">cópia completa em .webmars.json</a>.</p>')}
         `
       },
       {

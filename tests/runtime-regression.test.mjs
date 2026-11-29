@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createJavaScriptEngine, loadMiniCCompiler } from "./helpers/engines.mjs";
+import { createJavaScriptEngine, loadMiniCCompiler, loadMipsHistory, loadScripts } from "./helpers/engines.mjs";
 
 test("runtime events and observers distinguish a delayed transfer from entry into its target", async () => {
   const engine = await createJavaScriptEngine({ settings: { startAtMain: true, delayedBranching: true } });
@@ -199,6 +199,66 @@ main:
   assert.equal(engine.readWord(state[8] >>> 0) >>> 0, 0x12345678);
 });
 
+test("assembler separates string literals and comments after escaped backslashes", async () => {
+  const engine = await createJavaScriptEngine({ settings: { startAtMain: true } });
+  const assembled = engine.assemble(String.raw`
+.data
+message: .asciiz "C:\\", "a\"#b", "" # trailing comment
+.text
+main:
+  la $t0, message
+  li $v0, 10
+  syscall
+`);
+  assert.equal(assembled.ok, true, JSON.stringify(assembled.errors));
+  assert.equal(engine.go(20).done, true);
+  const base = registers(engine)[8] >>> 0;
+  const expected = Array.from('C:\\\0a"#b\0\0', value => value.charCodeAt(0));
+  assert.deepEqual(expected.map((_, offset) => engine.readByte(base + offset)), expected);
+});
+
+test("assembler preserves punctuation in character operands and repeated data", async () => {
+  const engine = await createJavaScriptEngine({ settings: { startAtMain: true } });
+  const assembled = engine.assemble(String.raw`
+.eqv HASH 35
+.macro load_char (%char, %reg)
+  li %reg, %char
+.end_macro
+.data
+punctuation: .byte '_', ',', '(', ')', '#', ' ', '\\', HASH, ':' : 2
+.text
+main:
+  la $t0, punctuation
+  li $t1, '_'
+  addiu $t2, $zero, ','
+  load_char ('\\', $t3)
+  li $v0, 10
+  syscall
+`);
+  assert.equal(assembled.ok, true, JSON.stringify(assembled.errors));
+  assert.equal(engine.go(30).done, true);
+  const state = registers(engine);
+  const expected = Array.from('_,()# \\#::', value => value.charCodeAt(0));
+  assert.deepEqual(expected.map((_, offset) => engine.readByte((state[8] >>> 0) + offset)), expected);
+  assert.deepEqual(Array.from(state.slice(9, 12)), [95, 44, 92]);
+});
+
+test("program arguments split after an even run of backslashes without decoding bytes", async () => {
+  const engine = await createJavaScriptEngine({ settings: { startAtMain: true } });
+  const assembled = engine.assemble(".text\nmain: nop", {
+    programArgumentsEnabled: true,
+    programArguments: String.raw`"two words" "C:\work\\" next 'say \'hello\'' tail`
+  });
+  assert.equal(assembled.ok, true, JSON.stringify(assembled.errors));
+  const [argc, argv] = registers(engine).slice(4, 6);
+  const expected = ["two words", "C:\\work\\\\", "next", "say \\'hello\\'", "tail"];
+  assert.equal(argc, expected.length);
+  assert.deepEqual(expected.map((_, index) => (
+    engine.readNullTerminatedString(engine.readWord((argv >>> 0) + index * 4) >>> 0)
+  )), expected);
+  assert.equal(engine.readWord((argv >>> 0) + argc * 4), 0);
+});
+
 test("print syscalls emit the expected run I/O stream", async () => {
   const engine = await createJavaScriptEngine({ settings: { startAtMain: true } });
   const source = `
@@ -315,6 +375,142 @@ main:
   assert.equal(engine.backstep().ok, true);
   assert.equal(engine.backstep().ok, true);
   assert.equal(registers(engine)[9], 0);
+});
+
+test("backstep deltas preserve the first register value and compact bytes across address wraparound", async () => {
+  const { recordIndexedUndo, applyUndoPairs, recordMemoryByte, finishMemoryJournal } = await loadMipsHistory();
+  const journal = { captureResources: true, estimatedBytes: 128 };
+  const registers = Int32Array.of(0, 18);
+  recordIndexedUndo(journal, "r", registers, 1);
+  registers[1] = -5;
+  recordIndexedUndo(journal, "r", registers, 1);
+  assert.deepEqual(Array.from(journal.r), [1, 18]);
+  applyUndoPairs(registers, journal.r);
+  assert.equal(registers[1], 18);
+
+  recordMemoryByte(journal, 0xffffffff, 23);
+  recordMemoryByte(journal, 0, 42);
+  recordMemoryByte(journal, 15, 7);
+  recordMemoryByte(journal, 0, 9);
+  finishMemoryJournal(journal);
+  assert.deepEqual([journal.m[0], ...journal.m[1], journal.m[2], ...journal.m[3]], [0xffffffff, 23, 42, 15, 7]);
+  assert.equal(journal.memoryChanges, null);
+});
+
+test("overlapping memory runs retain the first byte once per address across wraparound", async () => {
+  const { recordMemoryByte, finishMemoryJournal } = await loadMipsHistory();
+  for (const start of [0x10010000, 0xffffffff]) {
+    const journal = { captureResources: true, estimatedBytes: 128 };
+    recordMemoryByte(journal, (start + 1) >>> 0, 11);
+    recordMemoryByte(journal, start, 5);
+    recordMemoryByte(journal, (start + 1) >>> 0, 22);
+    recordMemoryByte(journal, (start + 2) >>> 0, 33);
+    finishMemoryJournal(journal);
+
+    const saved = new Map();
+    for (let index = 0; index < journal.m.length; index += 2) {
+      const runStart = journal.m[index];
+      journal.m[index + 1].forEach((byte, offset) => {
+        const address = (runStart + offset) >>> 0;
+        assert.equal(saved.has(address), false);
+        saved.set(address, byte);
+      });
+    }
+    assert.deepEqual(saved, new Map([[(start + 1) >>> 0, 11], [start, 5], [(start + 2) >>> 0, 33]]));
+  }
+});
+
+test("backstep and failing syscalls restore both bytes after overlapping writes", async () => {
+  const engine = await createJavaScriptEngine({ settings: { startAtMain: true, maxBacksteps: 4 } });
+  assert.equal(engine.assemble(`
+.data
+bytes: .byte 5, 11
+.text
+main: li $v0, 5
+      syscall
+`).ok, true);
+  const start = engine.resolveLabelAddress("bytes");
+  const read = () => [engine.readByte(start), engine.readByte(start + 1)];
+  let fail = false;
+  engine.setRuntimeHooks({
+    readInput() {
+      engine.writeByte(start + 1, 22);
+      engine.writeByte(start, 44);
+      engine.writeByte(start + 1, 33);
+      if (fail) throw new Error("test syscall failure");
+      return { value: "42" };
+    }
+  });
+
+  assert.equal(engine.step().ok, true);
+  assert.equal(engine.step().ok, true);
+  assert.deepEqual(read(), [44, 33]);
+  assert.equal(engine.backstep().ok, true);
+  assert.deepEqual(read(), [5, 11]);
+
+  fail = true;
+  const result = engine.step();
+  assert.equal(result.exception, true);
+  assert.match(String(result.message), /test syscall failure/);
+  assert.equal((engine.getSnapshot().cop0[13] >>> 2) & 0x1f, 8);
+  assert.deepEqual(read(), [5, 11]);
+});
+
+test("history accounts for old journals across eviction, shrinking and replay beyond 32-bit step counts", async () => {
+  const { ExecutionHistory } = await loadMipsHistory();
+  const history = new ExecutionHistory();
+  const firstStep = 2 ** 40;
+  const oldest = { s: firstStep, r: [1, 5] };
+  history.record(oldest, 2);
+  assert.ok(oldest.estimatedBytes >= 112);
+  history.record({ s: firstStep + 1, estimatedBytes: 10 }, 2);
+  assert.equal(history.bytes, oldest.estimatedBytes + 10);
+  history.record({ s: firstStep + 2, estimatedBytes: 14 }, 2);
+  assert.equal(history.bytes, 24);
+  assert.equal(history.startStep(firstStep + 3), firstStep + 1);
+  assert.equal(history.pop().s, firstStep + 2);
+  assert.equal(history.bytes, 10);
+  history.record({ s: firstStep + 2, estimatedBytes: 7 }, 2);
+  history.trim(1);
+  assert.equal(history.bytes, 7);
+  assert.equal(history.record({ s: firstStep + 3 }, 0), false);
+  assert.equal(history.bytes, 0);
+  assert.equal(history.startStep(firstStep + 4), firstStep + 4);
+});
+
+test("inspecting and discarding engine history updates the backstep boundary and byte totals", async () => {
+  const engine = await createJavaScriptEngine({ settings: { startAtMain: true, maxBacksteps: 3 } });
+  const program = ".text\nmain:\naddiu $t0,$zero,9\nsw $t0,0($sp)\naddiu $t0,$t0,1";
+  assert.equal(engine.assemble(program).ok, true);
+  for (let step = 0; step < 3; step++) assert.equal(engine.step({ includeSnapshot: false }).ok, true);
+
+  const retained = engine.executionHistory.at(1);
+  const total = engine.executionHistoryBytes;
+  const removed = engine.discardOldestExecutionHistory();
+  assert.equal(engine.executionHistoryBytes, total - removed.estimatedBytes);
+  assert.equal(engine.getSnapshot().backstepHistoryStartStep, 1);
+  assert.equal(engine.backstep().ok, true);
+  assert.equal(engine.executionHistoryBytes, retained.estimatedBytes);
+  assert.equal(engine.backstep().ok, true);
+  assert.equal(engine.backstep().ok, false);
+  assert.equal(engine.getSnapshot().steps, 1);
+
+  // A client can reinsert an older compact memory journal that carries no byte estimate.
+  const address = engine.registers[29] >>> 0;
+  const originalWord = engine.readWord(address);
+  assert.equal(engine.step({ includeSnapshot: false }).ok, true);
+  assert.equal(engine.readWord(address), 9);
+  engine.clearExecutionHistory();
+  const legacy = { ...retained };
+  delete legacy.estimatedBytes;
+  assert.equal(engine.pushExecutionHistory(legacy), true);
+  assert.equal(engine.executionHistoryBytes, engine.estimateCapturedStateBytes(legacy));
+  assert.ok(engine.executionHistoryBytes >= legacy.m[1].byteLength);
+  assert.equal(engine.backstep().ok, true);
+  assert.equal(engine.readWord(address), originalWord);
+  assert.equal(engine.discardOldestExecutionHistory(), null);
+  assert.equal(engine.getSnapshot().backstepDepth, 0);
+  assert.equal(engine.getBackstepHistoryUsageBytes(), 0);
 });
 
 test("long ALU histories remain sparse and bounded per instruction", async () => {
@@ -942,6 +1138,105 @@ main:
   assert.equal(exited.stepsExecuted, 2);
 });
 
+test("preparing saved state counts sparse heap and non-heap bytes without changing the machine", async () => {
+  const map = { textBase: 0x400000, heapBase: 0x10040000, stackPointer: 0x7fffeffc };
+  const { WebMarsModules } = await loadScripts(["assets/js/app-modules/00-mips-runtime-state.js"], { Map });
+  const codec = WebMarsModules.createMipsRuntimeState({ memoryMapFields: Object.keys(map) });
+  const machine = {
+    memoryMap: map, registers: new Int32Array(34), cop0Registers: new Int32Array(32),
+    cop1Registers: new Int32Array(32), fpuConditionFlags: new Uint8Array(8)
+  };
+  const snapshot = {
+    assembled: true, halted: false, pc: map.textBase, steps: 0, heapPointer: map.heapBase + 8,
+    registers: Array(34).fill(0), textRows: [],
+    memoryWords: [[map.heapBase, -1], [map.heapBase, 0x02000100], [0xfffffffc, 0x80000000]]
+  };
+  const prepared = codec.prepareImport(snapshot, {}, machine);
+  assert.deepEqual(Array.from(prepared.memoryBytes, ([address, byte]) => [address, byte]), [
+    [map.heapBase + 1, 1], [map.heapBase + 3, 2], [0xffffffff, 128]
+  ]);
+  assert.equal(prepared.heapMappedBytes, 2);
+  assert.equal(prepared.accountedBytes, 9);
+  assert.equal(machine.registers[29], 0);
+  assert.equal(machine.memoryMap, map);
+
+  const inMemory = { ...snapshot, memoryWords: new Map(snapshot.memoryWords) };
+  assert.deepEqual(Array.from(codec.prepareImport(inMemory, {}, machine).memoryBytes), Array.from(prepared.memoryBytes));
+  for (const patch of [
+    { memoryWords: [[map.heapBase + 1, 1]] }, { memoryMap: { heapBase: -1 } },
+    { cop0: [0] }, { fpuFlags: Array(8).fill(2) }, { openFiles: {} }, { labels: {} }
+  ]) {
+    assert.equal(codec.prepareImport({ ...snapshot, ...patch }, {}, machine), null);
+  }
+});
+
+test("partial imports can retain the running program, its breakpoints and its memory map", async () => {
+  const engine = await createJavaScriptEngine({ settings: { startAtMain: true } });
+  assert.equal(engine.assemble(".text\nmain: addiu $t0, $zero, 7\nnop").ok, true);
+  const initial = engine.exportRuntimeState();
+  engine.toggleBreakpoint(initial.pc);
+  const saved = engine.exportRuntimeState({ includeProgram: false, includeBreakpoints: false });
+  delete saved.textRows;
+  saved.memoryMap = { textBase: 0x2000 };
+  saved.breakpoints = [];
+  saved.breakpointsEnabled = false;
+  saved.registers[0] = 123;
+  saved.registers[9] = 0xffffffff;
+  saved.fpuFlags = [true, false, 1, 0, true, 0, 0, 1];
+  saved.randomStreams = [[1, -1], [2, 0x1000000000000], [3, 42]];
+  assert.equal(engine.importRuntimeState(saved), false);
+  assert.equal(engine.importRuntimeState(saved, {
+    preserveProgram: true, preserveBreakpoints: true, preserveMemoryMap: true
+  }), true);
+  const restored = engine.exportRuntimeState({ includeExecutionPlan: true });
+  assert.equal(restored.source, initial.source);
+  assert.deepEqual(restored.textRows, initial.textRows);
+  assert.equal(restored.executionPlan.length, 2);
+  assert.deepEqual(restored.memoryMap, initial.memoryMap);
+  assert.deepEqual(Array.from(restored.breakpoints), [initial.pc]);
+  assert.equal(restored.breakpointsEnabled, true);
+  assert.equal(restored.registers[0], 0);
+  assert.equal(restored.registers[9], -1);
+  assert.deepEqual(Array.from(restored.fpuFlags), [1, 0, 1, 0, 1, 0, 0, 1]);
+  assert.deepEqual(Array.from(restored.randomStreams, (entry) => Array.from(entry)), [[3, 42]]);
+  assert.equal(engine.toggleBreakpoint(initial.pc), false);
+  engine.step();
+  assert.equal(engine.exportRuntimeState().registers[8], 7);
+});
+
+test("restoring HI and LO resumes signed and unsigned arithmetic and starts a new backstep window", async () => {
+  const original = await createJavaScriptEngine();
+  const source = `
+.text
+  addiu $t0, $zero, -3
+  addiu $t1, $zero, 4
+  mult  $t0, $t1
+  madd  $t0, $t1
+  multu $t0, $t1
+  divu  $t0, $t1
+  div   $t0, $t1
+  nop
+`;
+  const assembly = original.assemble(source);
+  assert.equal(assembly.ok, true, JSON.stringify(assembly.errors));
+  for (let i = 0; i < 3; i += 1) assert.equal(original.step().ok, true);
+  const saved = JSON.parse(JSON.stringify(original.exportRuntimeState()));
+  assert.deepEqual(saved.registers.slice(32), [-1, -12]);
+
+  const restored = await createJavaScriptEngine();
+  assert.equal(restored.importRuntimeState(saved), true);
+  assert.equal(restored.exportRuntimeState().backstepDepth, 0);
+  for (const expected of [[-1, -24], [3, -12], [1, 1073741823], [-3, 0]]) {
+    assert.equal(restored.step().ok, true);
+    assert.deepEqual(Array.from(restored.exportRuntimeState().registers.slice(32)), expected);
+  }
+  for (let i = 0; i < 4; i += 1) assert.equal(restored.backstep().ok, true);
+  const rewound = restored.exportRuntimeState();
+  assert.equal(rewound.pc, saved.pc);
+  assert.equal(rewound.steps, saved.steps);
+  assert.deepEqual(Array.from(rewound.registers), saved.registers);
+});
+
 test("runtime state can be exported, changed, and restored", async () => {
   const engine = await createJavaScriptEngine({ settings: { startAtMain: true } });
   const source = `
@@ -970,7 +1265,7 @@ main:
 });
 
 test("runtime state JSON roundtrip preserves services, files, arguments, images, and breakpoints", async () => {
-  const engine = await createJavaScriptEngine({ settings: { startAtMain: true } });
+  const engine = await createJavaScriptEngine({ settings: { startAtMain: true, selfModifyingCode: true } });
   const source = `
 .text
 main:
@@ -979,6 +1274,8 @@ main:
   assert.equal(engine.assemble(source, { sourceName: "complete-runtime-state.s" }).ok, true);
   const mainAddress = engine.getSnapshot().pc >>> 0;
   assert.equal(engine.toggleBreakpoint(mainAddress), true);
+  const dynamicAddress = mainAddress + 4;
+  engine.writeWord(dynamicAddress, 0);
 
   engine.randomStreams.set(7, 0x12345678);
   engine.openFiles.set(3, {
@@ -997,6 +1294,7 @@ main:
 
   const saved = JSON.parse(JSON.stringify(engine.exportRuntimeState()));
   assert.deepEqual(saved.breakpoints, [mainAddress]);
+  assert.deepEqual(saved.zeroTextWords, [dynamicAddress]);
   assert.equal(saved.openFiles.find(([fd]) => fd === 3)[1].cursor, 2);
   assert.deepEqual(saved.openFiles.find(([fd]) => fd === 3)[1].data, [97, 98, 99, 100, 101, 102]);
 
@@ -1008,8 +1306,11 @@ main:
   engine.lastProgramArguments = [];
   engine.imageHandles.clear();
   assert.equal(engine.toggleBreakpoint(mainAddress), false);
+  engine.writeWord(dynamicAddress, 1);
 
-  engine.importRuntimeState(saved);
+  assert.equal(engine.importRuntimeState(saved), true);
+  assert.deepEqual(Array.from(engine.exportRuntimeState().zeroTextWords), [dynamicAddress]);
+  assert.equal(engine.readWord(dynamicAddress), 0);
   assert.equal(engine.randomStreams.get(7) >>> 0, 0x12345678);
   assert.equal(engine.openFiles.get(3).cursor, 2);
   assert.deepEqual(Array.from(engine.openFiles.get(3).data), [97, 98, 99, 100, 101, 102]);
@@ -1058,7 +1359,9 @@ main:
   delete legacySnapshot.lastProgramArguments;
   delete legacySnapshot.imageHandles;
   delete legacySnapshot.nextImageHandleId;
-  engine.importRuntimeState(legacySnapshot);
+  delete legacySnapshot.zeroTextWords;
+  assert.equal(engine.importRuntimeState(legacySnapshot), true);
+  assert.equal(engine.exportRuntimeState().zeroTextWords, undefined);
   assert.equal(engine.randomStreams.size, 0);
   assert.deepEqual(Array.from(engine.openFiles.keys()), [0, 1, 2]);
   assert.equal(engine.stdinClosed, false);
@@ -1163,8 +1466,8 @@ main:
   assert.match(result.message, /program completed/i);
 });
 
-test("persistent VFS writes report storage failure and roll back file and image state", async () => {
-  const values = new Map();
+function createVfsStorage(entries = []) {
+  const values = new Map(entries);
   const storageState = { failWrites: false };
   const localStorage = {
     getItem(key) {
@@ -1178,6 +1481,11 @@ test("persistent VFS writes report storage failure and roll back file and image 
       values.delete(String(key));
     }
   };
+  return { values, storageState, localStorage };
+}
+
+test("persistent VFS writes report storage failure and roll back file and image state", async () => {
+  const { values, storageState, localStorage } = createVfsStorage();
   const engine = await createJavaScriptEngine({}, { localStorage });
 
   assert.equal(engine.setVirtualFileBytes("stable.bin", Uint8Array.from([1, 2])), true);
@@ -1243,6 +1551,187 @@ test("persistent VFS writes report storage failure and roll back file and image 
   assert.equal(engine.getVirtualFileBytes("failed-image.json"), null);
   assert.equal(engine.getImageHandle(imageHandle).path, "");
   assert.equal(values.get("webmars-vfs-v1"), persistedBeforeFailure);
+});
+
+test("VFS filenames are exact across storage roundtrips", async () => {
+  const { localStorage, values } = createVfsStorage([["webmars-vfs-v1", '{"legacy.dat":"4142"}']]);
+  const engine = await createJavaScriptEngine({}, { localStorage });
+  assert.deepEqual(Array.from(engine.getVirtualFileBytes("legacy.dat")), [65, 66]);
+
+  const files = [["__proto__", 1], [" spaced ", 2], ["spaced", 3]];
+  for (const [name, byte] of files) {
+    assert.equal(engine.assemble(`
+.data
+file: .asciiz ${JSON.stringify(name)}
+payload: .byte ${byte}
+.text
+main: la $a0, file
+  li $a1, 1
+  li $v0, 13
+  syscall
+  move $s0, $v0
+  move $a0, $s0
+  la $a1, payload
+  li $a2, 1
+  li $v0, 15
+  syscall
+  move $s1, $v0
+  move $a0, $s0
+  li $v0, 16
+  syscall
+  li $v0, 10
+  syscall
+`).ok, true);
+    assert.equal(engine.go(30).haltReason, "exit");
+    assert.equal(registers(engine)[17], 1);
+  }
+
+  const stored = JSON.parse(values.get("webmars-vfs-v1"));
+  const reloaded = await createJavaScriptEngine({}, { localStorage });
+  assert.equal(
+    JSON.stringify(reloaded.exportRuntimeState().virtualFileSystem),
+    JSON.stringify(engine.exportRuntimeState().virtualFileSystem)
+  );
+  for (const [name, byte] of files) {
+    assert.equal(Object.hasOwn(stored, name), true);
+    assert.deepEqual(Array.from(reloaded.getVirtualFileBytes(name)), [byte]);
+  }
+});
+
+test("VFS write and backstep both preserve the last committed state when storage fails", async () => {
+  const { localStorage, storageState, values } = createVfsStorage();
+  const engine = await createJavaScriptEngine({ settings: { startAtMain: true, maxBacksteps: 64 } }, { localStorage });
+  const file = "image.dat";
+  assert.equal(engine.setVirtualFileBytes(file, new TextEncoder().encode("old }")), true);
+  assert.equal(engine.assemble(`
+.data
+path: .asciiz "image.dat"
+.text
+main: li $a0, 1
+  li $a1, 1
+  li $v0, 95
+  syscall
+  move $a0, $v0
+  la $a1, path
+  li $v0, 99
+save_image:
+  syscall
+  nop
+`).ok, true);
+  const address = engine.resolveLabelAddress("save_image");
+  for (let step = 0; step < 12 && engine.pc !== address; step += 1) assert.equal(engine.step().ok, true);
+  assert.equal(engine.pc, address);
+  const beforeSave = engine.exportRuntimeState();
+  const oldStored = values.get("webmars-vfs-v1");
+
+  storageState.failWrites = true;
+  assert.equal(engine.step().exception, true);
+  assert.equal(values.get("webmars-vfs-v1"), oldStored);
+  storageState.failWrites = false;
+  assert.equal(engine.backstep().ok, true);
+  assert.deepEqual(engine.exportRuntimeState(), beforeSave);
+  assert.equal(values.get("webmars-vfs-v1"), oldStored);
+
+  assert.equal(engine.step().exception, false);
+  const afterSave = engine.exportRuntimeState();
+  const newStored = values.get("webmars-vfs-v1");
+  assert.notEqual(newStored, oldStored);
+  storageState.failWrites = true;
+  const blocked = engine.backstep();
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.message, /browser storage/i);
+  assert.deepEqual(engine.exportRuntimeState(), afterSave);
+  assert.equal(values.get("webmars-vfs-v1"), newStored);
+  storageState.failWrites = false;
+  assert.equal(engine.backstep().ok, true);
+  assert.deepEqual(engine.exportRuntimeState(), beforeSave);
+  assert.equal(values.get("webmars-vfs-v1"), oldStored);
+});
+
+test("invalid saved resources or blocked VFS storage leave the active runtime intact", async () => {
+  const { localStorage, storageState, values } = createVfsStorage();
+  const engine = await createJavaScriptEngine({}, { localStorage });
+  assert.equal(engine.setVirtualFileBytes("keep.dat", [65]), true);
+  assert.equal(engine.assemble(".text\naddiu $t0, $zero, 5\nnop\nnop").ok, true);
+  assert.equal(engine.step().ok, true);
+  const before = engine.exportRuntimeState();
+  const stored = values.get("webmars-vfs-v1");
+  const replacement = JSON.parse(JSON.stringify(before));
+  replacement.steps = 42;
+  replacement.pc += 4;
+  replacement.registers[8] = 999;
+  replacement.virtualFileSystem = [["replacement.dat", [66]]];
+  for (const malformed of [
+    { randomStreams: [[{ valueOf: null, toString: null }, 42]] },
+    { lastProgramArguments: [{ valueOf: null, toString: null }] },
+    { pendingExternalInterrupt: "256" },
+    { zeroTextWords: null },
+    { zeroTextWords: [replacement.memoryMap.dataBase] }
+  ]) {
+    assert.equal(engine.importRuntimeState({ ...replacement, ...malformed }), false);
+    assert.deepEqual(engine.exportRuntimeState(), before);
+    assert.equal(values.get("webmars-vfs-v1"), stored);
+  }
+  storageState.failWrites = true;
+  assert.equal(engine.importRuntimeState(replacement), false);
+  assert.deepEqual(engine.exportRuntimeState(), before);
+  assert.equal(values.get("webmars-vfs-v1"), stored);
+  storageState.failWrites = false;
+  assert.equal(engine.importRuntimeState(replacement), true);
+  assert.equal(engine.exportRuntimeState().registers[8], 999);
+  assert.deepEqual(Array.from(engine.getVirtualFileBytes("replacement.dat")), [66]);
+});
+
+test("args_parse only commits bindings and allocations after all arguments validate", async () => {
+  for (const argument of ["-verbose -name Ada -limit broken", "-verbose -name Ada -limit", "-verbose -name Ada -limit 12"]) {
+    const engine = await createJavaScriptEngine({ settings: { startAtMain: true } });
+    assert.equal(engine.assemble(`
+.data
+verbose_option: .asciiz "verbose"
+name_option: .asciiz "name"
+limit_option: .asciiz "limit"
+verbose_slot: .word 0
+name_slot: .word 0
+limit_slot: .word 0
+.text
+main: la $a0, verbose_option
+  la $a1, verbose_slot
+  li $v0, 70
+  syscall
+  la $a0, name_option
+  la $a1, name_slot
+  li $v0, 72
+  syscall
+  la $a0, limit_option
+  la $a1, limit_slot
+  li $v0, 71
+  syscall
+  li $v0, 73
+parse_args:
+  syscall
+  nop
+`, { programArgumentsEnabled: true, programArguments: argument }).ok, true);
+    const address = engine.resolveLabelAddress("parse_args");
+    for (let step = 0; step < 25 && engine.pc !== address; step += 1) assert.equal(engine.step().ok, true);
+    assert.equal(engine.pc, address);
+    const slot = (name) => engine.readWord(engine.resolveLabelAddress(name));
+    const heap = engine.heapPointer;
+
+    assert.equal(engine.step().exception, false);
+    if (argument.endsWith("12")) {
+      assert.notEqual(registers(engine)[2], 0);
+      assert.equal(slot("verbose_slot"), 1);
+      assert.equal(engine.readNullTerminatedString(slot("name_slot")), "Ada");
+      assert.equal(slot("limit_slot"), 12);
+      assert.ok(engine.heapPointer > heap);
+    } else {
+      assert.equal(registers(engine)[2], 0);
+      assert.equal(slot("verbose_slot"), 0);
+      assert.equal(slot("name_slot"), 0);
+      assert.equal(slot("limit_slot"), 0);
+      assert.equal(engine.heapPointer, heap);
+    }
+  }
 });
 
 test("buffer, string, array, and image syscalls reject enormous sizes before work", async () => {
@@ -1612,6 +2101,97 @@ loop:
     Array.from(engine.exportRuntimeState({ includeProgram: false }).openFiles, ([fd]) => fd).join(","),
     "0,1,2"
   );
+});
+
+test("backstep restores a closed descriptor even after its virtual file changed", async () => {
+  for (const [openService, closeService] of [[13, 16], [65, 67]]) {
+    const engine = await createJavaScriptEngine({ settings: { startAtMain: true, maxBacksteps: 64 } });
+    assert.equal(engine.setVirtualFileBytes("same.dat", new TextEncoder().encode("OLD")), true);
+    assert.equal(engine.assemble(`
+.data
+name: .asciiz "same.dat"
+.text
+main:
+  la $a0, name
+  li $a1, 0
+  li $v0, ${openService}
+  syscall
+  move $s0, $v0
+  li $a0, 1
+  li $a1, 1
+  li $v0, 95
+  syscall
+  move $a0, $v0
+  la $a1, name
+  li $v0, 99
+  syscall
+  move $a0, $s0
+  li $v0, ${closeService}
+close_file:
+  syscall
+  nop
+`, { sourceName: `close-rewind-${closeService}.s` }).ok, true);
+    const closeAddress = engine.resolveLabelAddress("close_file");
+    for (let step = 0; step < 20 && engine.pc !== closeAddress; step += 1) {
+      assert.equal(engine.step({ includeSnapshot: false }).exception, false);
+    }
+    assert.equal(engine.pc, closeAddress);
+    const fd = engine.registers[16];
+    const readDescriptor = () => engine.exportRuntimeState({ includeProgram: false })
+      .openFiles.find(([id]) => id === fd)?.[1];
+    const original = readDescriptor();
+    assert.equal(String.fromCharCode(...original.data), "OLD");
+    const savedImage = Array.from(engine.getVirtualFileBytes("same.dat"));
+    assert.equal(JSON.parse(String.fromCharCode(...savedImage)).kind, "webmars-image-v1");
+
+    assert.equal(engine.step({ includeSnapshot: false }).exception, false);
+    assert.equal(readDescriptor(), undefined);
+    assert.equal(engine.backstep().ok, true);
+    assert.deepEqual(readDescriptor(), original);
+    assert.deepEqual(Array.from(engine.getVirtualFileBytes("same.dat")), savedImage);
+  }
+});
+
+test("waiting for syscall input keeps the last memory write address", async () => {
+  for (const maxBacksteps of [0, 4]) {
+    const engine = await createJavaScriptEngine({ settings: { startAtMain: true, maxBacksteps } });
+    assert.equal(engine.assemble(`
+.data
+cell: .word 0
+.text
+main:
+  la $t0, cell
+  li $t1, 7
+  li $v0, 5
+  sw $t1, 0($t0)
+wait_input:
+  syscall
+  nop
+`, { sourceName: "memory-write-while-waiting.s" }).ok, true);
+    const inputAddress = engine.resolveLabelAddress("wait_input");
+    for (let step = 0; step < 8 && engine.pc !== inputAddress; step += 1) {
+      assert.equal(engine.step({ includeSnapshot: false }).exception, false);
+    }
+    assert.equal(engine.pc, inputAddress);
+    const previousStep = engine.steps;
+    const dataAddress = engine.resolveLabelAddress("cell");
+    assert.equal(engine.getSnapshot().lastMemoryWriteAddress, dataAddress);
+
+    engine.setRuntimeHooks({ readInput: () => ({ wait: true }) });
+    assert.equal(engine.step({ includeSnapshot: false }).waitingForInput, true);
+    assert.equal(engine.step({ includeSnapshot: false }).waitingForInput, true);
+    assert.equal(engine.getSnapshot().lastMemoryWriteAddress, dataAddress);
+    assert.equal(engine.steps, previousStep);
+    assert.equal(engine.pc, inputAddress);
+
+    engine.setRuntimeHooks({ readInput: () => ({ value: "3" }) });
+    assert.equal(engine.step({ includeSnapshot: false }).exception, false);
+    assert.equal(engine.getSnapshot().lastMemoryWriteAddress, null);
+    if (maxBacksteps > 0) {
+      assert.equal(engine.backstep().ok, true);
+      assert.equal(engine.getSnapshot().lastMemoryWriteAddress, dataAddress);
+    }
+  }
 });
 
 test("failed allocating syscalls roll back resources and raise Syscall exceptions", async () => {

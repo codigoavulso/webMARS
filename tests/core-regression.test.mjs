@@ -1,3 +1,4 @@
+import { createProjectStorage, PROJECT_STORAGE_KEY, PROJECT_LIBRARY_STORAGE_KEY } from "./helpers/projects.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
@@ -7,8 +8,11 @@ import {
   createJavaScriptEngine,
   loadInitialSource,
   loadRuntimeSettings,
+  loadScripts,
   projectRoot
 } from "./helpers/engines.mjs";
+
+const stylesPath = resolve(projectRoot, "assets/css/styles.css");
 
 const arithmeticProgram = `
 .text
@@ -239,7 +243,7 @@ test("runtime settings update without resetting an assembled program", async () 
 
 test("browser bootstrap and preferences expose no WASM backend", async () => {
   const [bundle, ui, runtimeSettingsSource] = await Promise.all([
-    readFile(resolve(projectRoot, "assets/js/app.bundle.js"), "utf8"),
+    readFile(resolve(projectRoot, "assets/js/startup.mjs"), "utf8"),
     readFile(resolve(projectRoot, "assets/js/app-modules/10-ui.js"), "utf8"),
     readFile(resolve(projectRoot, "assets/js/app-modules/19-runtime-settings.js"), "utf8")
   ]);
@@ -249,10 +253,10 @@ test("browser bootstrap and preferences expose no WASM backend", async () => {
 });
 
 test("window titlebar separators render inside the grid edge for Firefox", async () => {
-  const ui = await readFile(resolve(projectRoot, "assets/js/app-modules/10-ui.js"), "utf8");
-  const titlebarRule = ui.match(/\.window-titlebar\s*\{(?<body>[^}]+)\}/)?.groups?.body || "";
-  const separatorRule = ui.match(/\.window-titlebar::after\s*\{(?<body>[^}]+)\}/)?.groups?.body || "";
-  const toolTitlebarRule = ui.match(/\.tool-window \.window-titlebar\s*\{(?<body>[^}]+)\}/)?.groups?.body || "";
+  const css = await readFile(stylesPath, "utf8");
+  const titlebarRule = css.match(/\.window-titlebar\s*\{(?<body>[^}]+)\}/)?.groups?.body || "";
+  const separatorRule = css.match(/\.window-titlebar::after\s*\{(?<body>[^}]+)\}/)?.groups?.body || "";
+  const toolTitlebarRule = css.match(/\.tool-window \.window-titlebar\s*\{(?<body>[^}]+)\}/)?.groups?.body || "";
 
   assert.match(titlebarRule, /--window-titlebar-separator:\s*var\(--titlebar-line\);/);
   assert.match(titlebarRule, /position:\s*relative;/);
@@ -279,6 +283,7 @@ test("opening a window makes it the active mobile panel", async () => {
 
 test("Cloud, Settings and other shared dialogs participate in the mobile window system", async () => {
   const ui = await readFile(resolve(projectRoot, "assets/js/app-modules/10-ui.js"), "utf8");
+  const css = await readFile(stylesPath, "utf8");
 
   assert.match(
     ui,
@@ -286,12 +291,12 @@ test("Cloud, Settings and other shared dialogs participate in the mobile window 
     "shared dialogs must opt into mobile panel selection and tabs"
   );
   assert.match(
-    ui,
+    css,
     /\.interaction-dialog \.dialog-window-content \{\s+display: grid;\s+grid-template-rows: minmax\(0, 1fr\) auto auto;/,
     "the input and footer must have rows outside the scrollable body"
   );
   assert.match(
-    ui,
+    css,
     /\.dialog-body \{[^}]*align-content: start;[^}]*overflow: auto;/,
     "the shared body must keep short forms packed and scroll long content"
   );
@@ -394,32 +399,74 @@ test("manual memory navigation survives both a repaint and new writes until the 
   assert.equal(pageStart(), data + 0x400);
 });
 
+test("execution text rows escape untrusted machine-code display values", async () => {
+  const ui = await readFile(resolve(projectRoot, "assets/js/app-modules/10-ui.js"), "utf8");
+  const makeControl = () => ({
+    listeners: {},
+    addEventListener(type, handler) { this.listeners[type] = handler; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    closest() { return null; }
+  });
+  const execute = {
+    dataBaseSelect: { ...makeControl(), value: "data" },
+    dataNavNext: makeControl(),
+    dataNavPrev: makeControl(),
+    textBody: makeControl(),
+    dataBody: makeControl(),
+    labelsList: {}
+  };
+  const createExecutePane = vm.runInNewContext(`(${extractNamedFunction(ui, "createExecutePane")})`, {
+    DEFAULT_MEMORY_MAP: { dataBase: 0x10010000, heapBase: 0x10040000, stackBase: 0x7ffffffc, mmioBase: 0xffff0000 },
+    document: { querySelector: () => null },
+    window: { addEventListener() {}, innerWidth: 1200 },
+    HTMLElement: class {},
+    escapeHtml: value => String(value ?? "").replace(/[&<>"']/g, character => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+    })[character]),
+    translateText: String,
+    toHex: value => `0x${Number(value).toString(16)}`,
+    formatProgramAddress: (address, addressHex) => addressHex || `0x${Number(address).toString(16)}`
+  });
+  const pane = createExecutePane({ execute, root: { querySelector: () => null } });
+  pane.render({
+    runtimeRevision: 1,
+    textRows: [{ address: 0x00400000, addressHex: "0x00400000", code: "<img src=x onerror=alert(1)>", basic: "nop", source: "nop" }],
+    labels: [], memoryWords: new Map()
+  });
+
+  assert.match(execute.textBody.innerHTML, /&lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.doesNotMatch(execute.textBody.innerHTML, /<img src=x/);
+});
+
 test("mobile titlebars show only close for closable windows", async () => {
   const ui = await readFile(resolve(projectRoot, "assets/js/app-modules/10-ui.js"), "utf8");
+  const css = await readFile(stylesPath, "utf8");
   const registerWindow = extractNamedFunction(ui, "registerWindow");
 
   assert.match(registerWindow, /const closable = Boolean\(win\.querySelector\('\[data-win-action="close"\]'\)\);/);
   assert.match(registerWindow, /win\.classList\.toggle\("window-closable", closable\);/);
   assert.match(registerWindow, /\bclosable,\s+element: win,/);
-  assert.match(ui, /\.desktop\.desktop-stacked \.desktop-window \.window-controls \{\s+display: none !important;/);
-  assert.match(ui, /\.desktop\.desktop-stacked \.desktop-window\.window-closable \.window-controls \{\s+display: flex !important;/);
-  assert.match(ui, /\.window-closable \.window-controls \[data-win-action="min"\],[\s\S]*?\[data-win-action="max"\] \{\s+display: none !important;/);
-  assert.match(ui, /\.window-closable \.window-controls \[data-win-action="close"\] \{[\s\S]*?display: inline-flex !important;/);
+  assert.match(css, /\.desktop\.desktop-stacked \.desktop-window \.window-controls \{\s+display: none !important;/);
+  assert.match(css, /\.desktop\.desktop-stacked \.desktop-window\.window-closable \.window-controls \{\s+display: flex !important;/);
+  assert.match(css, /\.window-closable \.window-controls \[data-win-action="min"\],[\s\S]*?\[data-win-action="max"\] \{\s+display: none !important;/);
+  assert.match(css, /\.window-closable \.window-controls \[data-win-action="close"\] \{[\s\S]*?display: inline-flex !important;/);
 });
 
 test("mobile bars stay one row high and scroll horizontally", async () => {
-  const ui = await readFile(resolve(projectRoot, "assets/js/app-modules/10-ui.js"), "utf8");
+  const css = await readFile(stylesPath, "utf8");
 
-  assert.match(ui, /\.mobile-modes \{\s+display: flex;\s+flex-wrap: nowrap;[\s\S]*?height: 42px;[\s\S]*?overflow-x: auto;/);
-  assert.match(ui, /\[data-mobile-mode\] \.menu-bar,[\s\S]*?height: 42px;[\s\S]*?max-height: 42px;[\s\S]*?flex-wrap: nowrap;[\s\S]*?overflow-x: auto;/);
-  assert.match(ui, /\.menu-bar \{\s+display: flex;\s+flex-wrap: nowrap;[\s\S]*?overflow-x: auto;\s+overflow-y: hidden;/);
-  assert.match(ui, /\.toolbar \{\s+display: flex;\s+flex-wrap: nowrap;[\s\S]*?overflow-x: auto;\s+overflow-y: hidden;/);
-  assert.match(ui, /\.menu-bar \.menu-item \{[\s\S]*?flex: 0 0 auto;[\s\S]*?white-space: nowrap;/);
-  assert.match(ui, /\.mobile-modes::-webkit-scrollbar,[\s\S]*?\.panel-tabs::-webkit-scrollbar \{\s+display: none;/);
+  assert.match(css, /\.mobile-modes \{\s+display: flex;\s+flex-wrap: nowrap;[\s\S]*?height: 42px;[\s\S]*?overflow-x: auto;/);
+  assert.match(css, /\[data-mobile-mode\] \.menu-bar,[\s\S]*?height: 42px;[\s\S]*?max-height: 42px;[\s\S]*?flex-wrap: nowrap;[\s\S]*?overflow-x: auto;/);
+  assert.match(css, /\.menu-bar \{\s+display: flex;\s+flex-wrap: nowrap;[\s\S]*?overflow-x: auto;\s+overflow-y: hidden;/);
+  assert.match(css, /\.toolbar \{\s+display: flex;\s+flex-wrap: nowrap;[\s\S]*?overflow-x: auto;\s+overflow-y: hidden;/);
+  assert.match(css, /\.menu-bar \.menu-item \{[\s\S]*?flex: 0 0 auto;[\s\S]*?white-space: nowrap;/);
+  assert.match(css, /\.mobile-modes::-webkit-scrollbar,[\s\S]*?\.panel-tabs::-webkit-scrollbar \{\s+display: none;/);
 });
 
 test("mobile layout follows the visual viewport while the Android keyboard is open", async () => {
   const ui = await readFile(resolve(projectRoot, "assets/js/app-modules/10-ui.js"), "utf8");
+  const css = await readFile(stylesPath, "utf8");
   const html = await readFile(resolve(projectRoot, "index.html"), "utf8");
   const syncViewport = extractNamedFunction(ui, "syncVisualViewport");
   const scheduleViewport = extractNamedFunction(ui, "scheduleVisualViewportSync");
@@ -433,22 +480,58 @@ test("mobile layout follows the visual viewport while the Android keyboard is op
   assert.match(scheduleViewport, /requestAnimationFrame\(\(\) => syncVisualViewport\(true\)\)/);
   assert.match(ui, /window\.visualViewport\?\.addEventListener\("resize", scheduleVisualViewportSync\)/);
   assert.match(ui, /window\.visualViewport\?\.addEventListener\("scroll", scheduleVisualViewportSync\)/);
-  assert.match(ui, /\.shell \{\s+height: var\(--visual-viewport-height, 100dvh\);/);
+  assert.match(css, /\.shell \{\s+height: var\(--visual-viewport-height, 100dvh\);/);
   assert.match(
-    ui,
+    css,
     /html\.mobile-keyboard-visible \.mobile-modes,[\s\S]*?html\.mobile-keyboard-visible \.panel-tabs \{\s+display: none !important;/,
     "non-essential mobile chrome should collapse while typing"
   );
 });
 
 test("desktop toolbar stays on one row and sheds file actions when constrained", async () => {
-  const ui = await readFile(resolve(projectRoot, "assets/js/app-modules/10-ui.js"), "utf8");
+  const [css, { WebMarsLayoutConfig }] = await Promise.all([
+    readFile(stylesPath, "utf8"),
+    loadScripts(["assets/js/app-modules/05-layout-config.js"])
+  ]);
+  const { STACKED_BREAKPOINT_PX, STACKED_MAX_WIDTH_PX } = WebMarsLayoutConfig;
 
-  assert.match(ui, /\.toolbar \{\s+padding: 4px 5px;[\s\S]*?flex-wrap: nowrap;[\s\S]*?overflow-x: hidden;[\s\S]*?overflow-y: hidden;/);
-  assert.match(ui, /@media \(min-width: \$\{stackedMaxWidthPx \+ 1\}px\) and \(max-width: 1400px\) \{\s+\.toolbar-file-group \{ display: none; \}/);
-  assert.match(ui, /@media \(max-width: 1250px\) \{\s+\.toolbar-speed-group \{[\s\S]*?flex: 1 1 190px;[\s\S]*?grid-template-columns: minmax\(150px, 1fr\);[\s\S]*?min-width: 150px;/);
-  assert.doesNotMatch(ui, /\.toolbar-speed-group \{ min-width: 100%;/);
-  assert.doesNotMatch(ui, /\.toolbar-benchmark-group \{ min-width: 100%; width: 100%; \}/);
+  assert.match(css, /\.toolbar \{\s+padding: 4px 5px;[\s\S]*?flex-wrap: nowrap;[\s\S]*?overflow-x: hidden;[\s\S]*?overflow-y: hidden;/);
+  const desktopRule = css.match(/@media \(min-width: (\d+)px\) and \(max-width: 1400px\) \{\s+\.toolbar-file-group \{ display: none; \}/);
+  assert.equal(Number(desktopRule?.[1]), STACKED_BREAKPOINT_PX);
+  assert.ok(css.includes(`@media (max-width: ${STACKED_MAX_WIDTH_PX}px) {`));
+  assert.match(css, /@media \(max-width: 1250px\) \{\s+\.toolbar-speed-group \{[\s\S]*?flex: 1 1 190px;[\s\S]*?grid-template-columns: minmax\(150px, 1fr\);[\s\S]*?min-width: 150px;/);
+  assert.doesNotMatch(css, /\.toolbar-speed-group \{ min-width: 100%;/);
+  assert.doesNotMatch(css, /\.toolbar-benchmark-group \{ min-width: 100%; width: 100%; \}/);
+});
+
+test("toolbar icons retain their deployment base and build version when loaded as files", async () => {
+  const properties = new Map();
+  const favicon = new Map();
+  const buttons = new Map(["btn-open", "btn-assemble"].map(id => [
+    id, { style: { setProperty(name, value) { properties.set(id, [name, value]); } } }
+  ]));
+  const document = {
+    baseURI: "https://example.org/mips/",
+    documentElement: { classList: { add() {} } },
+    getElementById(id) {
+      return id === "webmars-favicon" ? { setAttribute: favicon.set.bind(favicon) } : buttons.get(id);
+    }
+  };
+  const { applyStartupIcons, WebMarsAppVersion } = await loadScripts([
+    "assets/js/app-version.js",
+    "assets/js/app-modules/10-ui.js"
+  ], { document, URL });
+  const image = await readFile(resolve(projectRoot, "assets/images/Assemble16.png"));
+  const packaged = "data:image/png;base64," + image.toString("base64");
+  applyStartupIcons({ "assets/images/Assemble16.png": packaged });
+
+  const [, open] = properties.get("btn-open");
+  const openUrl = new URL(JSON.parse(open.slice(4, -1)));
+  assert.equal(openUrl.pathname, "/mips/assets/images/Open16.png");
+  assert.equal(openUrl.searchParams.get("v"), WebMarsAppVersion.version);
+  assert.equal(openUrl.searchParams.get("b"), WebMarsAppVersion.build);
+  assert.deepEqual(properties.get("btn-assemble"), ["--toolbar-icon", 'url("' + packaged + '")']);
+  assert.equal(new URL(favicon.get("href")).pathname, "/mips/assets/images/favicon.ico");
 });
 
 test("large visual tools use vertical, full-width layouts in mobile mode", async () => {
@@ -480,6 +563,7 @@ test("large visual tools use vertical, full-width layouts in mobile mode", async
 
 test("assembly state belongs to the Control toolbar instead of Run speed", async () => {
   const ui = await readFile(resolve(projectRoot, "assets/js/app-modules/10-ui.js"), "utf8");
+  const css = await readFile(stylesPath, "utf8");
   const runGroupStart = ui.indexOf('<div class="toolbar-group toolbar-run-group">');
   const speedGroupStart = ui.indexOf('<div class="toolbar-group toolbar-speed-group">');
   const benchmarkGroupStart = ui.indexOf('<div class="toolbar-group toolbar-benchmark-group');
@@ -492,18 +576,19 @@ test("assembly state belongs to the Control toolbar instead of Run speed", async
   assert.match(speedGroup, /id="run-speed-label"/);
   assert.match(speedGroup, /id="run-speed-slider"/);
   assert.match(speedGroup, /id="run-speed-select-mobile"/);
-  assert.match(ui, /\.toolbar-speed-group \{\s+display: inline-grid;\s+grid-template-columns: auto minmax\(188px, 210px\);/);
+  assert.match(css, /\.toolbar-speed-group \{\s+display: inline-grid;\s+grid-template-columns: auto minmax\(188px, 210px\);/);
 });
 
 test("editor font preferences reach the visible overlay without a reload", async () => {
-  const [ui, runtimeSource] = await Promise.all([
-    readFile(resolve(projectRoot, "assets/js/app-modules/10-ui.js"), "utf8"),
+  const [css, editorSource, runtimeSource] = await Promise.all([
+    readFile(stylesPath, "utf8"),
+    readFile(resolve(projectRoot, "assets/js/app-modules/10-ui-editor.js"), "utf8"),
     readFile(resolve(projectRoot, "assets/js/app-modules/20-app-runtime.js"), "utf8")
   ]);
 
   // The text area is transparent, so the overlay and gutter own the visible
   // metrics. Applying the preference must refresh them in the same turn.
-  assert.match(ui, /#source-editor \{[^}]*color: transparent;/);
+  assert.match(css, /#source-editor \{[^}]*color: transparent;/);
   const applyUiPreferences = runtimeSource.match(
     /function applyUiPreferences\(nextPreferences\) \{(?<body>[\s\S]*?)\n\}/
   )?.groups?.body || "";
@@ -516,32 +601,25 @@ test("editor font preferences reach the visible overlay without a reload", async
   );
 
   // refreshStatus has to be the public entry point that redraws decorations.
-  const refreshStatus = ui.match(/refreshStatus\(\) \{(?<body>[^}]*)\}/)?.groups?.body || "";
+  const refreshStatus = editorSource.match(/refreshStatus\(\) \{(?<body>[^}]*)\}/)?.groups?.body || "";
   assert.match(refreshStatus, /updateStatus\(\);/);
-  assert.match(ui, /function updateStatus\(\) \{[\s\S]*?updateEditorDecorations\(text, lineCount\);/);
+  assert.match(editorSource, /function updateStatus\(\) \{[\s\S]*?updateEditorDecorations\(text, lineCount\);/);
 
   // The gutter has to be measured with the editor font, not fixed-width digits.
-  const decorations = ui.match(
-    /function updateEditorDecorations\(text, lineCount\) \{(?<body>[\s\S]*?)\n  \}/
-  )?.groups?.body || "";
+  const decorations = extractNamedFunction(editorSource, "updateEditorDecorations");
   assert.match(decorations, /measureEditorTextWidth\(lastLineLabel\)/);
   assert.doesNotMatch(decorations, /12 \+ digits \* 8/);
-  assert.match(ui, /function measureEditorTextWidth\(sample\) \{[\s\S]*?measureText\(String\(sample \?\? ""\)\)\.width;/);
+  assert.match(editorSource, /function measureEditorTextWidth\(sample\) \{[\s\S]*?measureText\(String\(sample \?\? ""\)\)\.width;/);
 });
 
-test("workspace persistence keeps real fallbacks and one unload handler", async () => {
+test("the browser installs one workspace persistence lifecycle", async () => {
   const runtimeSource = await readFile(resolve(projectRoot, "assets/js/app-modules/20-app-runtime.js"), "utf8");
 
-  assert.match(runtimeSource, /function buildWorkspaceSessionPersistenceCandidates\(basePayload\)/);
-  assert.match(
-    runtimeSource,
-    /return \[basePayload, withoutWindowState, withoutRedundantSavedSources, minimalRecoveryPayload\];/
-  );
-  assert.match(runtimeSource, /const attemptedPayloads = new Set\(\);/);
   assert.equal(
-    (runtimeSource.match(/window\.addEventListener\("beforeunload", handleBeforeUnload\);/g) || []).length,
+    (runtimeSource.match(/\ninstallWorkspacePersistenceEvents\(\{/g) || []).length,
     1
   );
+  assert.doesNotMatch(runtimeSource, /window\.addEventListener\("beforeunload"/);
   assert.doesNotMatch(runtimeSource, /window\.onbeforeunload\s*=/);
 });
 
@@ -557,27 +635,13 @@ test("local saves stay local and reload persistence flushes the active project",
   assert.doesNotMatch(runtimeSource, /promptStartupRecoveryChoiceIfNeeded|STARTUP_RECOVERY_SKIP_SESSION_KEY/);
   assert.match(runtimeSource, /function flushPendingLocalPersistence\(snapshot\)/);
   assert.match(runtimeSource, /persistProjectNow\(\{ syncFromEditor: true \}\);/);
-  assert.match(runtimeSource, /preferFallbackSource: matchingProject && \(buildUpdate \|\| sessionUpdatedAt >= projectUpdatedAt\)/);
-  assert.match(runtimeSource, /updatedAt: Number\(parsed\.updatedAt\) \|\| 0/);
 });
 
 test("project persistence rolls back when localStorage rejects either transactional write", async () => {
-  const runtimeSource = await readFile(resolve(projectRoot, "assets/js/app-modules/20-app-runtime.js"), "utf8");
-  const functionNames = [
-    "saveProjectLibraryData",
-    "saveProjectData",
-    "readProjectStorageSnapshot",
-    "restoreProjectStorageValue",
-    "saveProjectAndLibraryData"
-  ];
-  const persistenceSource = functionNames
-    .map((name) => extractNamedFunction(runtimeSource, name))
-    .join("\n");
-
   function runFailure(failingKey) {
     const values = new Map([
-      ["project", JSON.stringify({ name: "old-project" })],
-      ["library", JSON.stringify({ projects: [{ name: "old-project" }] })]
+      [PROJECT_STORAGE_KEY, JSON.stringify({ name: "old-project" })],
+      [PROJECT_LIBRARY_STORAGE_KEY, JSON.stringify({ projects: [{ name: "old-project" }] })]
     ]);
     const localStorage = {
       getItem(key) {
@@ -593,27 +657,20 @@ test("project persistence rolls back when localStorage rejects either transactio
         values.delete(String(key));
       }
     };
-    const sandbox = {
-      window: { localStorage },
-      PROJECT_STORAGE_KEY: "project",
-      PROJECT_LIBRARY_STORAGE_KEY: "library"
-    };
-    vm.runInNewContext(
-      `${persistenceSource}\nglobalThis.result = saveProjectAndLibraryData({ name: "new-project" }, { projects: [{ name: "new-project" }] });`,
-      sandbox
-    );
-    return { result: sandbox.result, values };
+    const persistence = createProjectStorage({ getStorage: () => localStorage, getRepository: () => null });
+    const result = persistence.saveProjectAndLibraryData({ name: "new-project" }, { projects: [{ name: "new-project" }] });
+    return { result, values };
   }
 
-  const firstWriteFailure = runFailure("library");
+  const firstWriteFailure = runFailure(PROJECT_LIBRARY_STORAGE_KEY);
   assert.equal(firstWriteFailure.result, false);
-  assert.deepEqual(JSON.parse(firstWriteFailure.values.get("project")), { name: "old-project" });
-  assert.deepEqual(JSON.parse(firstWriteFailure.values.get("library")), { projects: [{ name: "old-project" }] });
+  assert.deepEqual(JSON.parse(firstWriteFailure.values.get(PROJECT_STORAGE_KEY)), { name: "old-project" });
+  assert.deepEqual(JSON.parse(firstWriteFailure.values.get(PROJECT_LIBRARY_STORAGE_KEY)), { projects: [{ name: "old-project" }] });
 
-  const secondWriteFailure = runFailure("project");
+  const secondWriteFailure = runFailure(PROJECT_STORAGE_KEY);
   assert.equal(secondWriteFailure.result, false);
-  assert.deepEqual(JSON.parse(secondWriteFailure.values.get("project")), { name: "old-project" });
-  assert.deepEqual(JSON.parse(secondWriteFailure.values.get("library")), { projects: [{ name: "old-project" }] });
+  assert.deepEqual(JSON.parse(secondWriteFailure.values.get(PROJECT_STORAGE_KEY)), { name: "old-project" });
+  assert.deepEqual(JSON.parse(secondWriteFailure.values.get(PROJECT_LIBRARY_STORAGE_KEY)), { projects: [{ name: "old-project" }] });
 });
 
 test("project mutations and state slots only report success after persistence succeeds", async () => {
@@ -621,7 +678,7 @@ test("project mutations and state slots only report success after persistence su
 
   assert.match(runtimeSource, /if \(!saveProjectLibraryData\(candidateLibrary\)\) return null;/);
   assert.match(runtimeSource, /if \(!saveProjectAndLibraryData\(normalizedProject, candidateLibrary\)\) return null;/);
-  assert.match(runtimeSource, /if \(!saveProjectAndLibraryData\(candidateActiveProject, candidateLibrary\)\) \{\s*restoreProjectStorageValue\(trashKey, previousTrash\);\s*return false;/);
+  assert.match(runtimeSource, /if \(!saveProjectAndLibraryData\(candidateActiveProject, candidateLibrary\)\) \{\s*restoreProjectStorageValue\(PROJECT_TRASH_STORAGE_KEY, previousTrash\);\s*return false;/);
   assert.match(runtimeSource, /if \(!saveProjectAndLibraryData\(nextProjectState, candidateLibrary\)\) return false;/);
   assert.match(runtimeSource, /if \(!persistProjectNow\(\{ syncFromEditor: false \}\)\) \{\s*projectState = previousProjectState;\s*return null;/);
   assert.match(runtimeSource, /if \(!persistProjectNow\(\{ syncFromEditor: true \}\)\) \{\s*projectState = previousProjectState;\s*postMarsMessage\("\[error\] Failed to save to browser storage\."\);\s*return;\s*\}\s*postMarsMessage\("State stored in slot \{slot\}\."/);
@@ -681,21 +738,79 @@ globalThis.after = JSON.stringify(projectState);`,
   assert.equal(sandbox.after, sandbox.before);
 });
 
-test("Mini-C compilation reuses loaded libraries and ignores stale requests", async () => {
-  const runtimeSource = await readFile(resolve(projectRoot, "assets/js/app-modules/20-app-runtime.js"), "utf8");
-  const buildStart = runtimeSource.indexOf("async function buildMiniCOutput(");
-  const buildEnd = runtimeSource.indexOf("\nfunction writeMiniCCompilerOutput(", buildStart);
-  assert.ok(buildStart >= 0 && buildEnd > buildStart);
-  const buildSource = runtimeSource.slice(buildStart, buildEnd);
+test("Mini-C compilation reuses loaded libraries, reads current buffers and skips stale requests", async () => {
+  const { WebMarsModules } = await loadScripts([
+    "assets/js/app-modules/17-mini-c-interface.js",
+    "assets/js/app-modules/19-mini-c-workspace.js"
+  ]);
+  const reads = [];
+  const outcomes = [];
+  let finishManifest;
+  const manifestReady = new Promise(resolve => { finishManifest = resolve; });
+  let compilations = 0;
+  const miniC = WebMarsModules.miniCWorkspace.createMiniCWorkspace({
+    compiler: {
+      deriveGeneratedAsmName: WebMarsModules.miniCInterface.deriveGeneratedAsmName,
+      async load() {
+        return {
+          compile(source, options) {
+            compilations += 1;
+            const { includeResolver, useLibrarySources, subset } = options;
+            assert.equal(includeResolver({
+              kind: "file", target: "helper.h", fromSourceName: options.sourceName
+            }).source, "unsaved helper");
+            assert.equal(includeResolver({ kind: "lib", target: "string.h" }).source, "project string");
+            const native = subset === "C1-NATIVE";
+            assert.equal(useLibrarySources.string.source, native ? "native string" : "global string");
+            assert.equal(useLibrarySources.string.sourceName, native ? "<libs/compat/string_native.h>" : "<libs/string.c0>");
+            assert.equal(source, "active source");
+            return { ok: true, asm: "nop" };
+          }
+        };
+      }
+    },
+    async loadText(path) {
+      reads.push(path);
+      if (path.endsWith("/manifest.json")) {
+        await manifestReady;
+        return JSON.stringify({ libraries: ["libs/string.c0", { name: "string_native", path: "compat/string_native.h" }] });
+      }
+      if (path.endsWith("/compat/string_native.h")) return "native string";
+      return "global string";
+    },
+    getProjectFiles: () => [{ path: "src/helper.h", source: "saved helper" }, { path: "lib/string.h", source: "project string" }],
+    getEditorFiles: () => [{ name: "src/helper.h", source: "unsaved helper" }],
+    normalizeProjectPath: path => path,
+    translateText: value => value,
+    translateDiagnosticMessage: value => value,
+    measureCompile: operation => operation(),
+    reportOutcome: (ok) => outcomes.push(ok)
+  });
+  const active = { name: "src/main.c0" };
+  const preload = miniC.ensureMiniCGlobalLibrariesLoaded();
+  const stale = miniC.buildMiniCOutput(active, "stale source", {}, { isCurrent: () => false });
+  const latest = miniC.buildMiniCOutput(active, "active source", { miniCSubset: "C1_NATIVE" });
+  finishManifest();
+  assert.equal(await stale, null);
+  assert.equal((await latest).asm, "nop");
+  await preload;
+  assert.equal(miniC.resolveMiniCGlobalLibrarySource(["STRING_NATIVE"]), "native string");
+  const strict = await miniC.buildMiniCOutput(active, "active source", { miniCSubset: "C0-S4-" });
+  assert.equal(strict.subset, "C0-S4");
+  assert.equal(strict.generatedAsmName, "main.generated.s");
+  assert.equal(strict.asm, "nop");
+  assert.equal(compilations, 2);
+  assert.deepEqual(outcomes, [true, true]);
+  assert.deepEqual(reads, ["./libs/manifest.json", "./libs/string.c0", "./libs/compat/string_native.h"]);
+});
 
-  assert.match(buildSource, /await ensureMiniCGlobalLibrariesLoaded\(\);/);
-  assert.doesNotMatch(buildSource, /ensureMiniCGlobalLibrariesLoaded\(true\)/);
-  assert.match(buildSource, /typeof options\.isCurrent === "function" && !options\.isCurrent\(\)/);
+test("the Mini-C command publishes output from its latest request", async () => {
+  const runtimeSource = await readFile(resolve(projectRoot, "assets/js/app-modules/20-app-runtime.js"), "utf8");
   assert.match(runtimeSource, /let miniCCompileRequestId = 0;/);
   assert.match(runtimeSource, /const compileRequestId = \+\+miniCCompileRequestId;/);
   assert.match(
     runtimeSource,
-    /isCurrent: \(\) => compileRequestId === miniCCompileRequestId[\s\S]*?if \(compileRequestId !== miniCCompileRequestId\) return;[\s\S]*?miniCCompilerState\.lastSourceName = output\.sourceName;/
+    /const isCurrent = \(\) => compileRequestId === miniCCompileRequestId[\s\S]*?if \(!output \|\| !isCurrent\(\)\) return;[\s\S]*?miniCCompilerState\.lastSourceName = output\.sourceName;/
   );
   assert.match(
     runtimeSource,
@@ -715,9 +830,6 @@ test("mobile inputs expose semantic keyboards across the app and tools", async (
   assert.match(uiSource, /inputmode="\$\{escapeHtml\(inputMode\)\}"/);
   assert.match(uiSource, /enterkeyhint="\$\{escapeHtml\(enterKeyHint\)\}"/);
   assert.match(uiSource, /inputNode\.inputMode = active\.inputMode \|\| "text";/);
-  assert.match(runtimeSource, /function getRuntimeInputKeyboard\(kind = ""\)/);
-  assert.match(runtimeSource, /normalizedKind === "read-int"[\s\S]*?inputMode: "numeric"/);
-  assert.match(runtimeSource, /normalizedKind === "read-float"[\s\S]*?inputMode: "decimal"/);
   assert.match(runtimeSource, /name: "email"[\s\S]*?inputMode: "email"[\s\S]*?autocomplete: "email"/);
   assert.match(runtimeSource, /name: "cloudApiBase"[\s\S]*?inputMode: "url"/);
   assert.match(bitmapTerminalSource, /data-bt="kb-input"[^>]*inputmode="text"[^>]*enterkeyhint="send"/);
@@ -727,26 +839,26 @@ test("mobile inputs expose semantic keyboards across the app and tools", async (
 });
 
 test("mobile scrolling is contained and disables document pull-to-refresh", async () => {
-  const uiSource = await readFile(resolve(projectRoot, "assets/js/app-modules/10-ui.js"), "utf8");
+  const css = await readFile(stylesPath, "utf8");
 
-  assert.match(uiSource, /html, body \{\s*overflow: hidden;\s*overscroll-behavior: none;/);
-  assert.match(uiSource, /\.window-content,[\s\S]*?textarea \{\s*overscroll-behavior: contain;/);
-  assert.doesNotMatch(uiSource, /overscroll-behavior: auto;/);
+  assert.match(css, /html, body \{\s*overflow: hidden;\s*overscroll-behavior: none;/);
+  assert.match(css, /\.window-content,[\s\S]*?textarea \{\s*overscroll-behavior: contain;/);
+  assert.doesNotMatch(css, /overscroll-behavior: auto;/);
 });
 
 test("Registers owns its scroll area when the mobile viewport becomes short", async () => {
-  const uiSource = await readFile(resolve(projectRoot, "assets/js/app-modules/10-ui.js"), "utf8");
+  const css = await readFile(stylesPath, "utf8");
 
   assert.match(
-    uiSource,
+    css,
     /#window-registers \.subtab-panel\.active \{\s*display: grid;\s*grid-template-rows: minmax\(0, 1fr\);\s*min-height: 0;\s*overflow: hidden;/
   );
   assert.match(
-    uiSource,
+    css,
     /#window-registers \.register-body \{[\s\S]*?overflow: auto;[\s\S]*?overscroll-behavior: contain;[\s\S]*?touch-action: pan-x pan-y;/
   );
   assert.match(
-    uiSource,
+    css,
     /\.desktop\.desktop-stacked #window-registers \.window-content \{\s*touch-action: pan-x pan-y;/
   );
 });

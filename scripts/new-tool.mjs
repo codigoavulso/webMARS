@@ -13,22 +13,10 @@
 import { lstat, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isValidNewToolId, parseNewToolArguments, toCamelToolId, toPascalToolId } from "./new-tool-arguments.mjs";
+import { assertScaffoldDirectories } from "./new-tool-path-safety.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-
-function argument(name, fallback = null) {
-  const index = process.argv.indexOf(`--${name}`);
-  return index === -1 ? fallback : process.argv[index + 1];
-}
-
-function toCamel(id) {
-  return id.replace(/-([a-z])/g, (_unused, letter) => letter.toUpperCase());
-}
-
-function toPascal(id) {
-  const camel = toCamel(id);
-  return camel.charAt(0).toUpperCase() + camel.slice(1);
-}
 
 async function exists(path) {
   try {
@@ -43,7 +31,9 @@ async function exists(path) {
 async function isRegularFile(path) {
   try {
     const info = await lstat(path);
-    return info.isFile() && !info.isSymbolicLink();
+    // Updating either catalog truncates and rewrites its inode. A hard-linked
+    // catalog would therefore silently overwrite every other name for it.
+    return info.isFile() && !info.isSymbolicLink() && info.nlink === 1;
   } catch (error) {
     if (error?.code === "ENOENT") return false;
     throw error;
@@ -55,8 +45,8 @@ function oneLineComment(value) {
 }
 
 function toolSource(id, label) {
-  const pascal = toPascal(id);
-  const camel = toCamel(id);
+  const pascal = toPascalToolId(id);
+  const camel = toCamelToolId(id);
   const labelLiteral = JSON.stringify(String(label));
   return `// ${oneLineComment(label)}
 //
@@ -90,6 +80,10 @@ function toolSource(id, label) {
 
   const host = root.MarsWebTools;
   if (!host || typeof host.register !== "function" || typeof document === "undefined") return;
+  const i18n = host.i18n || root.WebMarsI18n;
+  const t = i18n?.t?.bind(i18n) || ((message, params = {}) =>
+    String(message).replace(/\\{([a-zA-Z0-9_]+)\\}/g, (_, key) => String(params[key] ?? "")));
+  const subscribeLanguageChange = (listener) => i18n?.subscribe?.(listener) || (() => {});
 
   const STYLE_ID = "mars-web-tool-${id}-style";
   if (!document.getElementById(STYLE_ID)) {
@@ -108,18 +102,6 @@ function toolSource(id, label) {
       .desktop-stacked .${id}-toolbar > * { flex:0 0 auto; }
     \`;
     document.head.appendChild(style);
-  }
-
-  function t(message, params = {}) {
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (i18n && typeof i18n.t === "function") return i18n.t(message, params);
-    return String(message).replace(/\\{([a-zA-Z0-9_]+)\\}/g, (_unused, key) => String(params[key] ?? ""));
-  }
-
-  function subscribeLanguageChange(listener) {
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (!i18n || typeof i18n.subscribe !== "function" || typeof listener !== "function") return () => {};
-    return i18n.subscribe(listener);
   }
 
   host.register({
@@ -194,7 +176,7 @@ function toolSource(id, label) {
 }
 
 function testSource(id, label) {
-  const pascal = toPascal(id);
+  const pascal = toPascalToolId(id);
   return `// Tests for the ${oneLineComment(label)} tool.
 //
 // The core is exercised directly, with no DOM; the browser half is checked by
@@ -313,17 +295,25 @@ async function writeScaffoldTransaction(operations) {
 }
 
 async function main() {
-  const id = argument("id");
-  const label = argument("label");
-  const dryRun = process.argv.includes("--dry-run");
-
-  if (!id || !label) {
-    process.stderr.write('Usage: node scripts/new-tool.mjs --id my-tool --label "My Tool"\n');
+  let options;
+  try {
+    options = parseNewToolArguments(process.argv.slice(2));
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
     process.exitCode = 1;
     return;
   }
-  if (!/^[a-z][a-z0-9-]*$/.test(id)) {
-    process.stderr.write(`Invalid id '${id}': use lowercase letters, digits and hyphens.\n`);
+  const { id, label, dryRun } = options;
+  if (!isValidNewToolId(id)) {
+    process.stderr.write(`Invalid id '${id}': use lowercase letters and digits, with non-empty hyphen-separated segments.\n`);
+    process.exitCode = 1;
+    return;
+  }
+
+  try {
+    await assertScaffoldDirectories(projectRoot);
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
     process.exitCode = 1;
     return;
   }
@@ -345,7 +335,7 @@ async function main() {
   if (!(await isRegularFile(manifestPath))) invalidCatalogTargets.push("tools/tools.json");
   if (!(await isRegularFile(managerPath))) invalidCatalogTargets.push("assets/js/app-modules/12-ui-tool-manager.js");
   if (invalidCatalogTargets.length) {
-    process.stderr.write(`${invalidCatalogTargets.join(" and ")} must be regular, non-symlink files before scaffolding.\n`);
+    process.stderr.write(`${invalidCatalogTargets.join(" and ")} must be regular, unlinked, non-symlink files before scaffolding.\n`);
     process.exitCode = 1;
     return;
   }
@@ -404,6 +394,17 @@ async function main() {
     return;
   }
 
+  // Catalogs and both generated-file destinations are rechecked immediately
+  // before the transaction; validating only the target files misses a linked
+  // parent directory that redirects a write outside the checkout.
+  try {
+    await assertScaffoldDirectories(projectRoot);
+  } catch (error) {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 1;
+    return;
+  }
+
   await writeScaffoldTransaction([
     { path: toolPath, next: toolSource(id, label), create: true },
     { path: testPath, next: testSource(id, label), create: true },
@@ -416,9 +417,8 @@ async function main() {
   process.stdout.write("Registered in tools/tools.json and the fallback catalog.\n\n");
   process.stdout.write("Next:\n");
   process.stdout.write(`  1. Add the new strings to assets/js/i18n/en.js, then es.js and pt.js by hand.\n`);
-  process.stdout.write(`  2. Add tests/tool-${id}.test.mjs to the "test" script in package.json.\n`);
-  process.stdout.write(`  3. node --test tests/tool-${id}.test.mjs\n`);
-  process.stdout.write(`  4. npm start, then open Tools -> ${label}.\n`);
+  process.stdout.write(`  2. node --test tests/tool-${id}.test.mjs\n`);
+  process.stdout.write(`  3. npm start, then open Tools -> ${label}.\n`);
   process.stdout.write("\nRead docs/tool-api.md before changing the generated contracts.\n");
 }
 

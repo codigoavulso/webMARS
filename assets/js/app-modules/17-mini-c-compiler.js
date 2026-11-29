@@ -21,30 +21,6 @@
   const DEFAULT_TEMPLATE = metadata.defaultTemplate;
   const deriveGeneratedAsmName = metadata.deriveGeneratedAsmName;
 
-  const KEYWORDS = new Set([
-    "int", "void", "bool", "char", "string",
-    "struct", "typedef",
-    "const",
-    "true", "false",
-    "NULL", "alloc", "alloc_array",
-    "assert", "error", "requires", "ensures", "invariant", "loop_invariant",
-    "return", "if", "else", "while", "do", "for", "break", "continue", "sizeof",
-    "switch", "case", "default", "enum", "goto"
-  ]);
-  const MULTI_CHAR_PUNCT = [
-    "<<=", ">>=",
-    "->",
-    "<=", ">=", "==", "!=", "&&", "||", "<<", ">>",
-    "++", "--",
-    "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="
-  ];
-  const SINGLE_CHAR_PUNCT = new Set([
-    "(", ")", "{", "}", "[", "]", ";", ",",
-    ".", "?", ":",
-    "+", "-", "*", "/", "%", "=",
-    "<", ">", "!", "&", "|", "^", "~"
-  ]);
-  const ASSIGNMENT_OPERATORS = new Set(["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="]);
   const COMPOUND_ASSIGN_TO_BINARY = Object.freeze({
     "+=": "+",
     "-=": "-",
@@ -57,7 +33,6 @@
     "<<=": "<<",
     ">>=": ">>"
   });
-  const TEMP_REGS = ["$t0", "$t1", "$t2", "$t3", "$t4", "$t5", "$t6", "$t7"];
   const VOID_PTR_TAG_MAGIC = 0x574d5631;
 
   const SUBSET_LEVELS = Object.freeze({
@@ -373,30 +348,6 @@
     return SUBSET_LEVELS[normalizeSubsetName(value)] ?? 0;
   }
 
-  // C reads a leading zero as octal. Parsing it as decimal produced a silently
-  // wrong value, so the radix is decided here once and reported to the caller,
-  // which lets the C0 profiles reject a notation their reference does not define.
-  function convertIntegerLiteral(rawValue) {
-    const raw = String(rawValue ?? "").trim();
-    if (!raw) return { ok: false, value: 0, radix: 10, reason: "Empty integer literal." };
-    if (/^0[xX][0-9a-fA-F]+$/.test(raw)) {
-      return { ok: true, value: Number.parseInt(raw.slice(2), 16), radix: 16 };
-    }
-    if (/^0[xX]/.test(raw)) {
-      return { ok: false, value: 0, radix: 16, reason: `Malformed hexadecimal literal '${raw}'.` };
-    }
-    if (/^0[0-9]+$/.test(raw)) {
-      if (/[89]/.test(raw)) {
-        return { ok: false, value: 0, radix: 8, reason: `Invalid digit in octal literal '${raw}'.` };
-      }
-      return { ok: true, value: Number.parseInt(raw.slice(1), 8), radix: 8 };
-    }
-    if (/^[0-9]+$/.test(raw)) {
-      return { ok: true, value: Number.parseInt(raw, 10), radix: 10 };
-    }
-    return { ok: false, value: 0, radix: 10, reason: `Malformed integer literal '${raw}'.` };
-  }
-
   function normalizeTypeName(value) {
     const raw = String(value || "").trim().toLowerCase().replace(/\s+/g, " ");
     if (!raw) return "int";
@@ -562,6 +513,16 @@
     return { ok: true, specifiers };
   }
 
+  function stringToByteList(value) {
+    const text = String(value ?? "");
+    const bytes = [];
+    for (let i = 0; i < text.length; i += 1) {
+      bytes.push(text.charCodeAt(i) & 0xff);
+    }
+    bytes.push(0);
+    return bytes;
+  }
+
   function normalizeParamKind(value) {
     const normalized = String(value || "scalar").trim().toLowerCase();
     if (normalized === "array") return "array";
@@ -610,6 +571,44 @@
     return output;
   }
 
+  function layoutArrayInitializer(initializer, shape) {
+    if (shape.length < 2) {
+      const elements = flattenArrayInitializerElements(initializer);
+      return { elements, used: elements.length, overflow: false };
+    }
+
+    const elements = [];
+    const strides = shape.map((_, dimension) => arrayShapeProduct(shape, dimension + 1) || 1);
+    let overflow = false;
+    function place(group, dimension, offset) {
+      let used = 0;
+      for (const element of group.elements) {
+        if (element?.type !== "array_initializer") {
+          elements[offset + used] = element;
+          used += 1;
+          continue;
+        }
+
+        // A brace group initializes the next subarray, or a scalar when braces
+        // were elided and an outer subarray has already been started.
+        let child = dimension + 1;
+        while (child < shape.length && used % strides[child - 1] !== 0) child += 1;
+        if (child < shape.length) {
+          place(element, child, offset + used);
+        } else {
+          const scalars = flattenArrayInitializerElements(element);
+          if (scalars.length) elements[offset + used] = scalars[0];
+          if (scalars.length > 1) overflow = true;
+        }
+        used += strides[child - 1];
+      }
+      if (shape[dimension] > 0 && used > shape[dimension] * strides[dimension]) overflow = true;
+      return used;
+    }
+    const used = place(initializer, 0, 0);
+    return { elements, used, overflow };
+  }
+
   function formatArrayShape(shapeValue) {
     const shape = normalizeArrayShape(shapeValue, []);
     if (!shape.length) return "[]";
@@ -641,20 +640,25 @@
     stdio: ""
   });
 
-  function normalizePathLike(value) {
+  function normalizePathLike(value, preserveFileAnchors = false) {
     const raw = String(value || "").trim().replace(/\\/g, "/");
     if (!raw.length) return "";
+    const anchored = raw.startsWith("/");
     const parts = [];
-    raw.split("/").forEach((segment) => {
-      const part = String(segment || "").trim();
-      if (!part || part === ".") return;
+    for (const segment of raw.split("/")) {
+      const part = segment.trim();
+      if (!part || part === ".") continue;
       if (part === "..") {
-        if (parts.length) parts.pop();
-        return;
+        if (parts.length && parts.at(-1) !== "..") parts.pop();
+        else if (preserveFileAnchors && !anchored) parts.push("..");
+        else return "";
+      } else {
+        parts.push(part);
       }
-      parts.push(part);
-    });
-    return parts.join("/");
+    }
+    if (!parts.length) return "";
+    const prefix = preserveFileAnchors && (anchored ? "/" : raw.startsWith("./") ? "./" : "");
+    return (prefix || "") + parts.join("/");
   }
 
   function stripUseLibrarySuffix(libraryName) {
@@ -663,24 +667,62 @@
   }
 
   function normalizeUseLibrarySourceMap(raw) {
+    const entries = raw instanceof Map ? raw : Object.entries(raw && typeof raw === "object" ? raw : {});
     const map = new Map();
-    if (!raw) return map;
-    if (raw instanceof Map) {
-      raw.forEach((value, key) => {
-        const normalizedKey = stripUseLibrarySuffix(key).toLowerCase();
-        if (!normalizedKey) return;
-        map.set(normalizedKey, String(value ?? ""));
-      });
-      return map;
-    }
-    if (typeof raw === "object") {
-      Object.keys(raw).forEach((key) => {
-        const normalizedKey = stripUseLibrarySuffix(key).toLowerCase();
-        if (!normalizedKey) return;
-        map.set(normalizedKey, String(raw[key] ?? ""));
-      });
+    for (const [key, value] of entries) {
+      const path = normalizePathLike(key).toLowerCase();
+      if (!path) continue;
+      const sourceName = String(value?.sourceName || "") || "<" + path + ">";
+      const source = typeof value?.source === "string" ? value.source : String(value ?? "");
+      const library = { sourceName, source };
+      map.set(stripUseLibrarySuffix(path), library);
+      map.set(path, library);
     }
     return map;
+  }
+
+  const INCLUDE_DIRECTIVE = /^#(?:use|include)\s*(?:<([^>]+)>|"([^"]+)")$/;
+  const INCLUDE_PREFIX = /^\s*#(?:use|include)\s*$/;
+
+  function scanMiniCIncludeLine(line, commentDepth) {
+    if (!commentDepth && !line.includes("/*") && !line.includes("//")) return { code: line, commentDepth };
+    let code = "";
+    for (let index = 0; index < line.length;) {
+      if (commentDepth) {
+        const start = line.indexOf("/*", index);
+        const end = line.indexOf("*/", index);
+        const opening = start >= 0 && (end < 0 || start < end);
+        const boundary = opening ? start : end;
+        if (boundary < 0) return { code: code + " ".repeat(line.length - index), commentDepth };
+        code += " ".repeat(boundary + 2 - index);
+        index = boundary + 2;
+        commentDepth += opening ? 1 : -1;
+        continue;
+      }
+      const char = line[index];
+      const next = line[index + 1];
+      if (char === "/" && next === "/") break;
+      if (char === "/" && next === "*") {
+        code += "  ";
+        index += 2;
+        commentDepth = 1;
+        continue;
+      }
+      if (char === '"' || char === "'" || (char === "<" && INCLUDE_PREFIX.test(code))) {
+        const end = char === "<" ? ">" : char;
+        const start = index++;
+        while (index < line.length) {
+          const literal = line[index++];
+          if (literal === end) break;
+          if (literal === "\\") index += 1;
+        }
+        code += line.slice(start, index);
+      } else {
+        code += char;
+        index += 1;
+      }
+    }
+    return { code, commentDepth };
   }
 
   function preprocessUseDirectives(sourceText, options = {}) {
@@ -690,242 +732,133 @@
       ? options.includeResolver
       : null;
     const useLibrarySources = normalizeUseLibrarySourceMap(options.useLibrarySources);
-    Object.keys(DEFAULT_USE_LIBRARIES).forEach((name) => {
-      const key = name.toLowerCase();
-      if (!useLibrarySources.has(key)) useLibrarySources.set(key, String(DEFAULT_USE_LIBRARIES[name] ?? ""));
-    });
-    if (subsetLevel(subset) >= subsetLevel("C1-NATIVE") && useLibrarySources.has("stdlib_native")) {
-      useLibrarySources.set("stdlib", String(useLibrarySources.get("stdlib_native") ?? ""));
+    for (const [name, library] of normalizeUseLibrarySourceMap(DEFAULT_USE_LIBRARIES)) {
+      if (!useLibrarySources.has(name)) useLibrarySources.set(name, library);
+    }
+    if (subset === "C1-NATIVE" && useLibrarySources.has("stdlib_native")) {
+      useLibrarySources.set("stdlib", useLibrarySources.get("stdlib_native"));
+      useLibrarySources.set("stdlib.h", useLibrarySources.get("stdlib_native"));
     }
     const sourceName = String(options.sourceName || "program.c");
     const diagnostics = [];
     const warnings = [];
     const loadedKeys = new Set();
-    const activeStack = new Set();
+    const activeStack = new Set([normalizePathLike(sourceName) || sourceName]);
+    const outputLines = [];
+    const origins = [];
 
-    const resolveIncludeSource = (directive) => {
-      const kind = directive.kind;
-      const target = String(directive.target || "").trim();
-      const normalizedTarget = normalizePathLike(target);
-      if (!normalizedTarget) {
-        return {
-          ok: false,
-          error: createDiagnostic(translateText("Invalid #use target '{target}'.", { target }), {
-            line: directive.line,
-            column: directive.column
-          }, "preprocess")
-        };
-      }
-
+    const resolveIncludeSource = ({ kind, target, fromSourceName, line }) => {
+      // Quoted paths retain leading ../ until the resolver joins the containing directory.
+      const normalizedTarget = normalizePathLike(target, kind === "file");
+      if (!normalizedTarget) return null;
       if (kind === "lib") {
-        const libName = stripUseLibrarySuffix(normalizedTarget).toLowerCase();
-        if (useLibrarySources.has(libName)) {
-          return {
-            ok: true,
-            sourceName: `<${libName}>`,
-            source: String(useLibrarySources.get(libName) ?? "")
-          };
-        }
+        const name = normalizedTarget.toLowerCase();
+        const library = useLibrarySources.get(name) ?? useLibrarySources.get(stripUseLibrarySuffix(name));
+        if (library) return library;
       }
-
-      if (includeResolver) {
-        const resolved = includeResolver({
-          kind,
-          target: normalizedTarget,
-          fromSourceName: directive.fromSourceName,
-          line: directive.line
-        });
-        if (typeof resolved === "string") {
-          return {
-            ok: true,
-            sourceName: normalizedTarget,
-            source: resolved
-          };
-        }
-        if (resolved && typeof resolved === "object" && typeof resolved.source === "string") {
-          return {
-            ok: true,
-            sourceName: String(resolved.sourceName || normalizedTarget),
-            source: String(resolved.source || "")
-          };
-        }
+      const callbackTarget = kind === "file" ? normalizedTarget.replace(/^(?:\.\/|\/)/, "") : normalizedTarget;
+      const lookup = { kind, target: callbackTarget, fromSourceName, line };
+      if (callbackTarget !== normalizedTarget) lookup.relativeTarget = normalizedTarget;
+      const resolved = includeResolver?.(lookup);
+      if (typeof resolved === "string") return { sourceName: callbackTarget, source: resolved };
+      if (typeof resolved?.source === "string") {
+        return { sourceName: String(resolved.sourceName || normalizedTarget), source: resolved.source };
       }
-
-      return {
-        ok: false,
-        error: createDiagnostic(
-          kind === "lib"
-            ? `Unable to resolve library <${target}>.`
-            : `Unable to resolve include file "${target}".`,
-          { line: directive.line, column: directive.column },
-          "preprocess"
-        )
-      };
+      if (typeof resolved?.error === "string" && resolved.error) return { error: resolved.error };
+      return null;
     };
 
     const processUnit = (unitSource, unitName) => {
-      const outputLines = [];
       const lines = String(unitSource ?? "").replace(/\r\n/g, "\n").split("\n");
+      const unit = { sourceName: unitName, lines };
+      const appendLine = (text, line) => {
+        outputLines.push(text);
+        origins.push({ unit, line });
+      };
+      const directiveDiagnostic = (message, line, column) => withDiagnosticContext(
+        createDiagnostic(message, { line, column }, "preprocess"),
+        unitName,
+        lines
+      );
+
       let seenNonUseContent = false;
+      let commentDepth = 0;
+
+      function processDirective(text, line, column) {
+        const diagnostic = message => directiveDiagnostic(message, line, column);
+        const match = text.match(INCLUDE_DIRECTIVE);
+        if (!match) {
+          const trimmed = lines[line - 1].slice(column - 1).trim();
+          warnings.push(diagnostic(translateText("Ignoring unsupported preprocessor directive '{trimmed}'.", { trimmed })));
+          return;
+        }
+        if (!subsetIsS1OrHigher) {
+          diagnostics.push(diagnostic(translateText("#use/#include directives require subset C0-S1, current subset is {subset}.", { subset })));
+          return;
+        }
+        if (seenNonUseContent) {
+          diagnostics.push(diagnostic("#use/#include directives must appear before all other declarations and statements."));
+          return;
+        }
+
+        const kind = match[1] == null ? "file" : "lib";
+        const target = (match[1] ?? match[2]).trim();
+        if (!target || (kind === "lib" && !normalizePathLike(target))) {
+          diagnostics.push(diagnostic(translateText("Invalid #use target '{target}'.", { target })));
+          return;
+        }
+        const resolved = resolveIncludeSource({ kind, target, fromSourceName: unitName, line });
+        if (!resolved) {
+          diagnostics.push(diagnostic(kind === "lib"
+            ? "Unable to resolve library <" + target + ">."
+            : 'Unable to resolve include file "' + target + '".'));
+          return;
+        }
+        if (resolved.error) {
+          diagnostics.push(diagnostic(resolved.error));
+          return;
+        }
+
+        const resolvedName = normalizePathLike(resolved.sourceName) || resolved.sourceName;
+        // The resolved file is its identity across directive spellings.
+        if (activeStack.has(resolvedName)) {
+          diagnostics.push(diagnostic(translateText("Circular include detected for '{target}'.", { target })));
+          return;
+        }
+        if (loadedKeys.has(resolvedName)) return;
+        loadedKeys.add(resolvedName);
+        activeStack.add(resolvedName);
+        const start = outputLines.length;
+        processUnit(resolved.source, resolvedName);
+        if (outputLines.length === start) appendLine("", line);
+        activeStack.delete(resolvedName);
+      }
+
       for (let index = 0; index < lines.length; index += 1) {
         const lineText = lines[index];
-        const trimmed = String(lineText || "").trim();
+        const scanned = scanMiniCIncludeLine(lineText, commentDepth);
+        commentDepth = scanned.commentDepth;
+        const trimmed = scanned.code.trim();
         if (!trimmed.startsWith("#")) {
-          if (trimmed && !trimmed.startsWith("//") && !trimmed.startsWith("/*") && trimmed !== "*/" && !trimmed.startsWith("*")) {
-            seenNonUseContent = true;
-          }
-          outputLines.push(lineText);
+          if (trimmed) seenNonUseContent = true;
+          appendLine(lineText, index + 1);
           continue;
         }
 
-        // A directive may carry a trailing comment like any other line; the capture
-        // groups stop at the closing delimiter, so a path containing '//' is safe.
-        const TRAILING_COMMENT = "\\s*(?://.*|/\\*.*)?$";
-        const useLibraryMatch = trimmed.match(new RegExp(`^#use\\s*<([^>]+)>${TRAILING_COMMENT}`));
-        const useFileMatch = useLibraryMatch ? null : trimmed.match(new RegExp(`^#use\\s*"([^"]+)"${TRAILING_COMMENT}`));
-        const includeLibraryMatch = (useLibraryMatch || useFileMatch)
-          ? null
-          : trimmed.match(new RegExp(`^#include\\s*<([^>]+)>${TRAILING_COMMENT}`));
-        const includeFileMatch = (useLibraryMatch || useFileMatch || includeLibraryMatch)
-          ? null
-          : trimmed.match(new RegExp(`^#include\\s*"([^"]+)"${TRAILING_COMMENT}`));
-        if (!useLibraryMatch && !useFileMatch && !includeLibraryMatch && !includeFileMatch) {
-          warnings.push(createDiagnostic(
-            translateText("Ignoring unsupported preprocessor directive '{trimmed}'.", { trimmed }),
-            { line: index + 1, column: 1 },
-            "preprocess"
-          ));
-          continue;
+        // Comments crossing line boundaries must remain balanced after removing the directive.
+        const start = scanned.code.search(/\S/);
+        const prefix = lineText.slice(0, start);
+        if (prefix.trim()) appendLine(prefix, index + 1);
+        processDirective(trimmed, index + 1, start + 1);
+        if (commentDepth) {
+          const end = scanned.code.trimEnd().length;
+          appendLine(" ".repeat(end) + lineText.slice(end), index + 1);
         }
-
-        if (!subsetIsS1OrHigher) {
-          diagnostics.push(createDiagnostic(
-            translateText("#use/#include directives require subset C0-S1, current subset is {subset}.", { subset }),
-            { line: index + 1, column: 1 },
-            "preprocess"
-          ));
-          continue;
-        }
-
-        if (seenNonUseContent) {
-          diagnostics.push(createDiagnostic(
-            "#use/#include directives must appear before all other declarations and statements.",
-            { line: index + 1, column: 1 },
-            "preprocess"
-          ));
-          continue;
-        }
-
-        const directive = {
-          kind: (useLibraryMatch || includeLibraryMatch) ? "lib" : "file",
-          target: useLibraryMatch
-            ? useLibraryMatch[1]
-            : (useFileMatch
-              ? useFileMatch[1]
-              : (includeLibraryMatch ? includeLibraryMatch[1] : includeFileMatch[1])),
-          line: index + 1,
-          column: 1,
-          fromSourceName: unitName
-        };
-        const resolved = resolveIncludeSource(directive);
-        if (!resolved.ok) {
-          diagnostics.push(resolved.error);
-          continue;
-        }
-
-        const resolvedName = normalizePathLike(resolved.sourceName || directive.target)
-          || (directive.kind === "lib"
-            ? `<${stripUseLibrarySuffix(directive.target).toLowerCase()}>`
-            : normalizePathLike(directive.target));
-        const loadKey = `${directive.kind}:${resolvedName}`;
-        if (activeStack.has(loadKey)) {
-          diagnostics.push(createDiagnostic(
-            translateText("Circular include detected for '{target}'.", { target: directive.target }),
-            { line: index + 1, column: 1 },
-            "preprocess"
-          ));
-          continue;
-        }
-        if (loadedKeys.has(loadKey)) continue;
-        loadedKeys.add(loadKey);
-        activeStack.add(loadKey);
-        outputLines.push(processUnit(resolved.source, resolvedName));
-        activeStack.delete(loadKey);
       }
-      return outputLines.join("\n");
     };
 
-    const mergedSource = processUnit(String(sourceText ?? ""), sourceName);
-    return {
-      source: mergedSource,
-      diagnostics,
-      warnings
-    };
-  }
-
-  function preprocessContractAnnotations(sourceText) {
-    const source = String(sourceText ?? "").replace(/\r\n/g, "\n");
-    const lines = source.split("\n");
-    const warnings = [];
-    let blockDepth = 0;
-    let pendingFunctionContracts = [];
-    const rewriteContractBuiltins = (input) => String(input || "")
-      .replace(/\\length\s*\(/g, "contract_length(")
-      .replace(/\\old\s*\(/g, "contract_old(")
-      .replace(/\\result/g, "contract_result()")
-      .replace(/\\hastag\s*\(\s*([^,]+?)\s*,/g, (_, typeText) => `contract_hastag("${String(typeText || "").trim()}",`);
-    const out = lines.map((rawLine, index) => {
-      let line = String(rawLine ?? "");
-      const trimmed = line.trim();
-      if (trimmed.startsWith("//@")) {
-        const match = trimmed.match(/^\/\/@\s*(requires|ensures|loop_invariant|invariant|assert)\s*(.*)$/i);
-        if (!match) return "";
-        const kind = String(match[1] || "assert").toLowerCase();
-        const mappedKind = kind === "loop_invariant" ? "invariant" : kind;
-        let expression = String(match[2] || "").trim();
-        if (expression.endsWith(";")) expression = expression.slice(0, -1).trim();
-        expression = rewriteContractBuiltins(expression);
-        if ((mappedKind === "requires" || mappedKind === "ensures") && blockDepth <= 0) {
-          pendingFunctionContracts.push(`${mappedKind}(${expression || "1"});`);
-          return "";
-        }
-        return `${mappedKind}(${expression || "1"});`;
-      }
-      line = rewriteContractBuiltins(line);
-      if (pendingFunctionContracts.length > 0 && blockDepth <= 0 && line.includes("{") && line.includes("(") && line.includes(")")) {
-        const injection = pendingFunctionContracts.map((entry) => ` ${entry}`).join("");
-        const braceIndex = line.indexOf("{");
-        line = `${line.slice(0, braceIndex + 1)}${injection}${line.slice(braceIndex + 1)}`;
-        pendingFunctionContracts = [];
-      }
-      for (let i = 0; i < line.length; i += 1) {
-        const ch = line[i];
-        if (ch === "{") blockDepth += 1;
-        else if (ch === "}") blockDepth = Math.max(0, blockDepth - 1);
-      }
-      return line;
-    });
-    if (pendingFunctionContracts.length > 0) {
-      warnings.push(createDiagnostic(
-        "Dangling function contract annotation without a following function definition.",
-        { line: lines.length, column: 1 },
-        "preprocess"
-      ));
-    }
-    return {
-      source: out.join("\n"),
-      warnings
-    };
-  }
-
-  const ACTIVE_DIAGNOSTIC_CONTEXT = {
-    sourceName: "",
-    lines: []
-  };
-
-  function setDiagnosticSourceContext(sourceName, sourceText) {
-    ACTIVE_DIAGNOSTIC_CONTEXT.sourceName = String(sourceName || "");
-    ACTIVE_DIAGNOSTIC_CONTEXT.lines = String(sourceText ?? "").replace(/\r\n/g, "\n").split("\n");
+    processUnit(sourceText, sourceName);
+    return { source: outputLines.join("\n"), origins, diagnostics, warnings };
   }
 
   function inferDiagnosticSuggestion(message, phase) {
@@ -1003,10 +936,9 @@
     };
   }
 
-  function buildDiagnosticSnippet(line, column) {
-    if (!Number.isFinite(line) || line <= 0) return null;
-    const lines = Array.isArray(ACTIVE_DIAGNOSTIC_CONTEXT.lines) ? ACTIVE_DIAGNOSTIC_CONTEXT.lines : [];
-    if (!lines.length) return null;
+  function withDiagnosticContext(diagnostic, sourceName, lines) {
+    const { line, column } = diagnostic;
+    if (!Number.isFinite(line) || line <= 0 || !lines.length) return diagnostic;
     const lineIndex = Math.max(0, Math.min(lines.length - 1, (line | 0) - 1));
     const startLineIndex = Math.max(0, lineIndex - 1);
     const endLineIndex = Math.min(lines.length - 1, lineIndex + 1);
@@ -1027,9 +959,10 @@
     }
 
     return {
+      ...diagnostic,
       snippet: snippetLines.join("\n"),
       context: {
-        sourceName: ACTIVE_DIAGNOSTIC_CONTEXT.sourceName,
+        sourceName,
         startLine: startLineIndex + 1,
         endLine: endLineIndex + 1,
         focusLine: lineIndex + 1,
@@ -1057,7 +990,6 @@
     const normalizedMessage = String(message || "");
     const line = Number.isFinite(tokenOrNode?.line) ? tokenOrNode.line : 0;
     const column = Number.isFinite(tokenOrNode?.column) ? tokenOrNode.column : 0;
-    const snippetInfo = buildDiagnosticSnippet(line, column);
     const detailObject = details && typeof details === "object" ? details : null;
     const suggestion = detailObject?.suggestion && typeof detailObject.suggestion === "object"
       ? detailObject.suggestion
@@ -1072,8 +1004,6 @@
     if (typeof detailObject?.code === "string" && detailObject.code.trim()) {
       diagnostic.code = detailObject.code.trim();
     }
-    if (snippetInfo?.snippet) diagnostic.snippet = snippetInfo.snippet;
-    if (snippetInfo?.context) diagnostic.context = snippetInfo.context;
     return diagnostic;
   }
 
@@ -1131,1528 +1061,25 @@
     return [summary, ...preservedDiagnostics];
   }
 
-  function tokenize(sourceText) {
-    const source = String(sourceText ?? "");
-    const tokens = [];
-    const diagnostics = [];
-    let index = 0;
-    let line = 1;
-    let column = 1;
-
-    const atEnd = () => index >= source.length;
-    const peek = (offset = 0) => source[index + offset] || "";
-    const advance = () => {
-      const ch = source[index++] || "";
-      if (ch === "\n") {
-        line += 1;
-        column = 1;
-      } else {
-        column += 1;
-      }
-      return ch;
-    };
-    const match = (value) => {
-      if (source.slice(index, index + value.length) !== value) return false;
-      for (let i = 0; i < value.length; i += 1) advance();
-      return true;
-    };
-    const addToken = (type, value, tokenLine, tokenColumn) => {
-      tokens.push({ type, value, line: tokenLine, column: tokenColumn });
-    };
-    const isIdentifierStart = (ch) => /[A-Za-z_]/.test(ch);
-    const isIdentifierPart = (ch) => /[A-Za-z0-9_]/.test(ch);
-    const isAsciiCharacter = (value) => {
-      if (typeof value !== "string" || value.length === 0) return false;
-      const code = value.charCodeAt(0);
-      return Number.isFinite(code) && code >= 0 && code <= 127;
-    };
-    const isPrintableAsciiCharacter = (value) => {
-      if (!isAsciiCharacter(value)) return false;
-      const code = value.charCodeAt(0);
-      return code >= 32 && code <= 126;
-    };
-    const decodeEscape = (escapeChar, options = {}) => {
-      const allowNull = options.allowNull !== false;
-      switch (escapeChar) {
-        case "a": return { ok: true, value: String.fromCharCode(7) };
-        case "b": return { ok: true, value: "\b" };
-        case "f": return { ok: true, value: "\f" };
-        case "n": return { ok: true, value: "\n" };
-        case "r": return { ok: true, value: "\r" };
-        case "t": return { ok: true, value: "\t" };
-        case "v": return { ok: true, value: "\v" };
-        case "0":
-          if (!allowNull) {
-            return { ok: false, reason: "Null escape '\\0' is not allowed in string literals." };
-          }
-          return { ok: true, value: "\0" };
-        case "\"": return { ok: true, value: "\"" };
-        case "'": return { ok: true, value: "'" };
-        case "\\": return { ok: true, value: "\\" };
-        default:
-          return { ok: false, reason: `Unknown escape sequence '\\${escapeChar}'.` };
-      }
-    };
-
-    const readEscapedCharacter = (options = {}) => {
-      if (atEnd()) return { ok: false, value: "", reason: "Unexpected end of literal." };
-      const first = advance();
-      if (first !== "\\") {
-        if (!isAsciiCharacter(first)) {
-          return { ok: false, value: "", reason: "Only ASCII characters are supported in Mini-C literals." };
-        }
-        if (options.printableOnly !== false && !isPrintableAsciiCharacter(first)) {
-          return {
-            ok: false,
-            value: "",
-            reason: "Literal contains a non-printable ASCII character; use an escape sequence instead."
-          };
-        }
-        return { ok: true, value: first };
-      }
-      if (atEnd()) return { ok: false, value: "", reason: "Incomplete escape sequence at end of literal." };
-      const escapeChar = advance();
-
-      // Numeric escapes: '\xNN' and the octal '\NNN', both of which C uses to write
-      // a byte that has no printable spelling.
-      const finishNumericEscape = (code, spelling) => {
-        if (!Number.isFinite(code) || code < 0 || code > 255) {
-          return { ok: false, value: "", reason: `Escape sequence '\\${spelling}' is outside the 0..255 byte range.` };
-        }
-        if (code === 0 && options.allowNull === false) {
-          return { ok: false, value: "", reason: "Null escape '\\0' is not allowed in string literals." };
-        }
-        return { ok: true, value: String.fromCharCode(code) };
-      };
-
-      if (escapeChar === "x" || escapeChar === "X") {
-        let digits = "";
-        while (digits.length < 2 && !atEnd() && /[0-9a-fA-F]/.test(peek())) digits += advance();
-        if (!digits) {
-          return { ok: false, value: "", reason: "Hexadecimal escape '\\x' needs at least one digit." };
-        }
-        return finishNumericEscape(Number.parseInt(digits, 16), `x${digits}`);
-      }
-
-      if (/[0-7]/.test(escapeChar)) {
-        let digits = escapeChar;
-        while (digits.length < 3 && !atEnd() && /[0-7]/.test(peek())) digits += advance();
-        return finishNumericEscape(Number.parseInt(digits, 8), digits);
-      }
-
-      return decodeEscape(escapeChar, options);
-    };
-
-    while (!atEnd()) {
-      const ch = peek();
-      if (/\s/.test(ch)) {
-        advance();
-        continue;
-      }
-
-      const tokenLine = line;
-      const tokenColumn = column;
-
-      if (ch === "/" && peek(1) === "/") {
-        while (!atEnd() && peek() !== "\n") advance();
-        continue;
-      }
-
-      if (ch === "#") {
-        while (!atEnd() && peek() !== "\n") advance();
-        continue;
-      }
-
-      if (ch === "/" && peek(1) === "*") {
-        advance();
-        advance();
-        let depth = 1;
-        let terminated = false;
-        while (!atEnd() && depth > 0) {
-          if (peek() === "/" && peek(1) === "*") {
-            advance();
-            advance();
-            depth += 1;
-            continue;
-          }
-          if (peek() === "*" && peek(1) === "/") {
-            advance();
-            advance();
-            depth -= 1;
-            if (depth === 0) {
-              terminated = true;
-              break;
-            }
-            continue;
-          }
-          advance();
-        }
-        if (!terminated) diagnostics.push(createDiagnostic("Unterminated block comment.", { line: tokenLine, column: tokenColumn }));
-        continue;
-      }
-
-      if (isIdentifierStart(ch)) {
-        let value = "";
-        while (!atEnd() && isIdentifierPart(peek())) value += advance();
-        const type = KEYWORDS.has(value) ? "keyword" : "identifier";
-        addToken(type, value, tokenLine, tokenColumn);
-        continue;
-      }
-
-      if (/[0-9]/.test(ch)) {
-        let value = "";
-        if (ch === "0" && (peek(1) === "x" || peek(1) === "X")) {
-          value += advance();
-          value += advance();
-          while (!atEnd() && /[0-9a-fA-F]/.test(peek())) value += advance();
-        } else {
-          while (!atEnd() && /[0-9]/.test(peek())) value += advance();
-        }
-        addToken("number", value, tokenLine, tokenColumn);
-        continue;
-      }
-
-      if (ch === "'") {
-        advance();
-        if (atEnd() || peek() === "\n") {
-          diagnostics.push(createDiagnostic("Unterminated character literal.", { line: tokenLine, column: tokenColumn }));
-          continue;
-        }
-        const literal = readEscapedCharacter();
-        if (!literal.ok) {
-          diagnostics.push(createDiagnostic(literal.reason || "Invalid character literal.", { line: tokenLine, column: tokenColumn }));
-          continue;
-        }
-        if (!match("'")) {
-          diagnostics.push(createDiagnostic("Invalid character literal (expected closing quote).", { line: tokenLine, column: tokenColumn }));
-          while (!atEnd() && peek() !== "\n" && peek() !== "'") advance();
-          if (peek() === "'") advance();
-          continue;
-        }
-        const code = (literal.value && literal.value.length > 0) ? literal.value.charCodeAt(0) : 0;
-        addToken("char", `${code | 0}`, tokenLine, tokenColumn);
-        continue;
-      }
-
-      if (ch === "\"") {
-        advance();
-        let value = "";
-        let terminated = false;
-        let invalidReason = "";
-        while (!atEnd()) {
-          if (peek() === "\"") {
-            advance();
-            terminated = true;
-            break;
-          }
-          if (peek() === "\n") break;
-          const literal = readEscapedCharacter({ allowNull: false });
-          if (!literal.ok) {
-            invalidReason = literal.reason || "Invalid string literal.";
-            break;
-          }
-          value += literal.value;
-        }
-        if (invalidReason) {
-          diagnostics.push(createDiagnostic(invalidReason, { line: tokenLine, column: tokenColumn }));
-          while (!atEnd() && peek() !== "\n" && peek() !== "\"") advance();
-          if (peek() === "\"") advance();
-          continue;
-        }
-        if (!terminated) {
-          diagnostics.push(createDiagnostic("Unterminated string literal.", { line: tokenLine, column: tokenColumn }));
-          while (!atEnd() && peek() !== "\n" && peek() !== "\"") advance();
-          if (peek() === "\"") advance();
-          continue;
-        }
-        addToken("string", value, tokenLine, tokenColumn);
-        continue;
-      }
-
-      let matched = false;
-      for (let i = 0; i < MULTI_CHAR_PUNCT.length; i += 1) {
-        const op = MULTI_CHAR_PUNCT[i];
-        if (match(op)) {
-          addToken("punct", op, tokenLine, tokenColumn);
-          matched = true;
-          break;
-        }
-      }
-      if (matched) continue;
-
-      if (SINGLE_CHAR_PUNCT.has(ch)) {
-        advance();
-        addToken("punct", ch, tokenLine, tokenColumn);
-        continue;
-      }
-
-      diagnostics.push(createDiagnostic(translateText("Unexpected character '{ch}'.", { ch }), { line: tokenLine, column: tokenColumn }));
-      advance();
+  function walkNode(node, visitor, seen = new Set()) {
+    if (!node || typeof node !== "object" || seen.has(node)) return;
+    seen.add(node);
+    visitor(node);
+    if (Array.isArray(node)) {
+      node.forEach(entry => walkNode(entry, visitor, seen));
+      return;
     }
-
-    addToken("eof", "", line, column);
-    return { tokens, diagnostics };
+    for (const key of Object.keys(node)) {
+      if (!key.startsWith("_")) walkNode(node[key], visitor, seen);
+    }
   }
 
-  function createParser(tokens) {
-    let position = 0;
-    const diagnostics = [];
-    const typedefNames = new Set();
-    const enumTypeNames = new Set();
-    const functionTypedefNames = new Set();
-    const structNames = new Set();
-
-    const current = () => tokens[position] || tokens[tokens.length - 1];
-    const previous = () => tokens[Math.max(0, position - 1)] || tokens[0];
-    const peekToken = (offset = 0) => tokens[Math.min(tokens.length - 1, Math.max(0, position + offset))] || tokens[tokens.length - 1];
-    const atEnd = () => current().type === "eof";
-    const advance = () => {
-      if (!atEnd()) position += 1;
-      return previous();
-    };
-    const check = (type, value = null) => {
-      const token = current();
-      if (!token || token.type !== type) return false;
-      if (value == null) return true;
-      return token.value === value;
-    };
-    const match = (type, value = null) => {
-      if (!check(type, value)) return false;
-      advance();
-      return true;
-    };
-    const consume = (type, value, message) => {
-      if (check(type, value)) return advance();
-      diagnostics.push(createDiagnostic(message, current(), "parse"));
-      return null;
-    };
-
-    function synchronizeStatement() {
-      while (!atEnd()) {
-        if (previous().value === ";") return;
-        if (check("punct", "}")) return;
-        advance();
-      }
-    }
-
-    function synchronizeTopLevel() {
-      while (!atEnd()) {
-        if (previous().value === ";" || previous().value === "}") return;
-        advance();
-      }
-    }
-
-    function isTypeToken(token, allowVoid = true) {
-      if (!token) return false;
-      if (token.type === "identifier") {
-        return typedefNames.has(String(token.value || "").trim());
-      }
-      if (token.type === "keyword" && token.value === "enum") return true;
-      if (token.type === "keyword" && token.value === "struct") {
-        return peekToken(1)?.type === "identifier";
-      }
-      if (token.type !== "keyword") return false;
-      const normalized = normalizeTypeName(token.value);
-      return allowVoid ? FUNCTION_RETURN_TYPES.has(normalized) : DECLARATION_TYPES.has(normalized);
-    }
-
-    function parseTypeSpecifier(options = {}) {
-      const allowVoid = options.allowVoid !== false;
-      const allowConst = options.allowConst !== false;
-      let isConst = false;
-      let constToken = null;
-
-      if (allowConst && match("keyword", "const")) {
-        isConst = true;
-        constToken = previous();
-      }
-
-      let typeToken = null;
-      let baseTypeName = "";
-      if (check("keyword", "enum")) {
-        typeToken = advance();
-        if (check("identifier")) advance();
-        baseTypeName = "int";
-      } else if (check("keyword", "struct")) {
-        const structToken = advance();
-        const structNameToken = consume("identifier", null, "Expected struct name after 'struct'.");
-        const structName = String(structNameToken?.value || "").trim();
-        if (structName) structNames.add(structName);
-        typeToken = structToken;
-        baseTypeName = normalizeTypeName(`struct ${structName || "__error_struct"}`);
-      } else if (check("identifier") && typedefNames.has(String(current().value || "").trim())) {
-        typeToken = advance();
-        baseTypeName = normalizeTypeName(typeToken.value);
-      } else if (check("keyword") && isTypeToken(current(), allowVoid)) {
-        typeToken = advance();
-        baseTypeName = normalizeTypeName(typeToken.value);
-      }
-
-      if (typeToken) {
-        let pointerDepth = 0;
-        while (match("punct", "*")) pointerDepth += 1;
-        const functionTypedef = functionTypedefNames.has(baseTypeName);
-        const effectivePointerDepth = functionTypedef
-          ? Math.max(0, pointerDepth - 1)
-          : pointerDepth;
-        return {
-          typeName: effectivePointerDepth > 0 ? pointerTypeName(baseTypeName, effectivePointerDepth) : baseTypeName,
-          pointerDepth,
-          baseTypeName,
-          isConst,
-          typeToken,
-          constToken
-        };
-      }
-
-      diagnostics.push(createDiagnostic("Expected type specifier.", current(), "parse"));
-      if (!atEnd()) advance();
-      return {
-        typeName: "int",
-        baseTypeName: "int",
-        pointerDepth: 0,
-        isConst,
-        typeToken: constToken || previous(),
-        constToken
-      };
-    }
-
-    function parseProgram() {
-      const functions = [];
-      const prototypes = [];
-      const globals = [];
-      const structs = [];
-      const typedefs = [];
-      while (!atEnd()) {
-        if (check("eof")) break;
-        const startPos = position;
-        const topLevelItem = parseTopLevelItem();
-        const progressed = position > startPos;
-        if (progressed && topLevelItem) {
-          if (topLevelItem.type === "function") functions.push(topLevelItem);
-          else if (topLevelItem.type === "prototype") prototypes.push(topLevelItem);
-          else if (topLevelItem.type === "declaration") globals.push(topLevelItem);
-          else if (topLevelItem.type === "struct_decl") structs.push(topLevelItem);
-          else if (topLevelItem.type === "typedef_decl") typedefs.push(topLevelItem);
-        }
-        else if (!progressed) {
-          diagnostics.push(createDiagnostic("Parser stalled at top level; skipping token.", current(), "parse"));
-          if (!atEnd()) advance();
-        } else {
-          synchronizeTopLevel();
-        }
-      }
-      return { type: "program", functions, prototypes, globals, structs, typedefs };
-    }
-
-    function parsePrototypeFromHeader(returnType, nameToken, params) {
-      return {
-        type: "prototype",
-        name: nameToken?.value || "__error",
-        returnType,
-        params,
-        line: nameToken?.line || current().line,
-        column: nameToken?.column || current().column
-      };
-    }
-
-    function parseTopLevelItem() {
-      if (check("keyword", "typedef")) return parseTypedefItem();
-      if (check("keyword", "enum")) return parseEnumItem();
-      if (check("keyword", "struct")) {
-        const lookaheadName = peekToken(1);
-        const lookaheadBody = peekToken(2);
-        if (lookaheadName?.type === "identifier" && (lookaheadBody?.value === "{" || lookaheadBody?.value === ";")) {
-          return parseStructItem();
-        }
-      }
-      if (!isTypeToken(current(), true) && !check("keyword", "const")) {
-        diagnostics.push(createDiagnostic("Expected top-level declaration or function definition.", current(), "parse"));
-        if (!atEnd()) advance();
-        return null;
-      }
-
-      const typeSpec = parseTypeSpecifier({ allowVoid: true, allowConst: true });
-      const returnOrDeclType = typeSpec.typeName;
-      const nameToken = consume("identifier", null, "Expected identifier after type specifier.");
-      if (!nameToken) return null;
-
-      if (match("punct", "(")) {
-        const params = parseParameters();
-        consume("punct", ")", "Expected ')' after function parameters.");
-        if (match("punct", ";")) {
-          return parsePrototypeFromHeader(returnOrDeclType, nameToken, params);
-        }
-        const body = parseBlock();
-        return {
-          type: "function",
-          name: nameToken.value,
-          returnType: returnOrDeclType,
-          params,
-          body,
-          line: nameToken.line || current().line,
-          column: nameToken.column || current().column
-        };
-      }
-
-      return parseDeclarationFromHeader(typeSpec, nameToken, true, true);
-    }
-
-    const enumConstants = new Map();
-
-    function parseEnumItem() {
-      const enumToken = consume("keyword", "enum", "Expected 'enum'.");
-      let enumName = "";
-      if (check("identifier")) enumName = String(advance().value || "").trim();
-      consume("punct", "{", "Expected '{' to start the enumerator list.");
-      let nextValue = 0;
-      const members = [];
-      while (!atEnd() && !check("punct", "}")) {
-        const nameToken = consume("identifier", null, "Expected enumerator name.");
-        if (!nameToken) break;
-        const memberName = String(nameToken.value || "").trim();
-        if (match("punct", "=")) {
-          const valueToken = consume("number", null, "Expected a constant value after '=' in an enumerator.");
-          if (valueToken) {
-            const converted = convertIntegerLiteral(valueToken.value);
-            if (!converted.ok) diagnostics.push(createDiagnostic(converted.reason, valueToken, "parse"));
-            else nextValue = converted.value | 0;
-          }
-        }
-        if (enumConstants.has(memberName)) {
-          diagnostics.push(createDiagnostic(translateText("Duplicate enumerator '{name}'.", { name: memberName }), nameToken, "parse"));
-        }
-        enumConstants.set(memberName, nextValue | 0);
-        members.push({ name: memberName, value: nextValue | 0 });
-        nextValue = (nextValue | 0) + 1;
-        if (!match("punct", ",")) break;
-      }
-      consume("punct", "}", "Expected '}' to close the enumerator list.");
-      consume("punct", ";", "Expected ';' after an enum declaration.");
-      if (enumName) enumTypeNames.add(enumName);
-      return { type: "enum_declaration", name: enumName, members, line: enumToken.line, column: enumToken.column };
-    }
-
-    function parseStructItem() {
-      const structToken = consume("keyword", "struct", "Expected 'struct'.");
-      const nameToken = consume("identifier", null, "Expected struct name.");
-      const structName = String(nameToken?.value || "").trim() || "__error_struct";
-      if (structName) structNames.add(structName);
-      if (match("punct", ";")) {
-        return {
-          type: "struct_decl",
-          name: structName,
-          fields: [],
-          forward: true,
-          line: structToken?.line || current().line,
-          column: structToken?.column || current().column
-        };
-      }
-      consume("punct", "{", "Expected '{' to start struct body.");
-      const fields = [];
-      while (!atEnd() && !check("punct", "}")) {
-        const fieldType = parseTypeSpecifier({ allowVoid: false, allowConst: true });
-        const fieldNameToken = consume("identifier", null, "Expected struct field name.");
-        if (!fieldNameToken) break;
-        consume("punct", ";", "Expected ';' after struct field declaration.");
-        fields.push({
-          type: "field",
-          name: String(fieldNameToken.value || "__error_field"),
-          valueType: normalizeTypeName(fieldType.typeName || "int"),
-          line: fieldNameToken.line || current().line,
-          column: fieldNameToken.column || current().column
-        });
-      }
-      consume("punct", "}", "Expected '}' after struct body.");
-      consume("punct", ";", "Expected ';' after struct declaration.");
-      return {
-        type: "struct_decl",
-        name: structName,
-        fields,
-        forward: false,
-        line: structToken?.line || current().line,
-        column: structToken?.column || current().column
-      };
-    }
-
-    function parseTypedefItem() {
-      const typedefToken = consume("keyword", "typedef", "Expected 'typedef'.");
-      const aliasedType = parseTypeSpecifier({ allowVoid: false, allowConst: true });
-      let aliasToken = null;
-      let valueType = normalizeTypeName(aliasedType.typeName || "int");
-      if (check("punct", "(") && peekToken(1)?.type === "punct" && peekToken(1)?.value === "*") {
-        consume("punct", "(", "Expected '(' to start function pointer typedef.");
-        consume("punct", "*", "Expected '*' in function pointer typedef.");
-        aliasToken = consume("identifier", null, "Expected typedef alias name.");
-        consume("punct", ")", "Expected ')' after function pointer typedef name.");
-        consume("punct", "(", "Expected '(' after function pointer typedef name.");
-        const params = parseParameters();
-        consume("punct", ")", "Expected ')' after function pointer typedef parameters.");
-        valueType = functionPointerTypeName(
-          aliasedType.typeName || "int",
-          params.map((param) => (param.declarationKind === "array"
-            ? pointerTypeName(param.valueType || "int", 1)
-            : normalizeTypeName(param.valueType || "int")))
-        );
-      } else {
-        aliasToken = consume("identifier", null, "Expected typedef alias name.");
-        if (check("punct", "(")) {
-          consume("punct", "(", "Expected '(' after typedef function alias.");
-          const params = parseParameters();
-          consume("punct", ")", "Expected ')' after typedef function parameters.");
-          valueType = functionPointerTypeName(
-            aliasedType.typeName || "int",
-            params.map((param) => (param.declarationKind === "array"
-              ? pointerTypeName(param.valueType || "int", 1)
-              : normalizeTypeName(param.valueType || "int")))
-          );
-          const functionAliasName = String(aliasToken?.value || "").trim();
-          if (functionAliasName) functionTypedefNames.add(functionAliasName);
-        }
-      }
-      consume("punct", ";", "Expected ';' after typedef declaration.");
-      const aliasName = String(aliasToken?.value || "").trim();
-      if (aliasName) typedefNames.add(aliasName);
-      return {
-        type: "typedef_decl",
-        alias: aliasName || "__error_typedef",
-        valueType,
-        line: typedefToken?.line || current().line,
-        column: typedefToken?.column || current().column
-      };
-    }
-
-    function parseParameters() {
-      const params = [];
-      if (check("punct", ")")) return params;
-      if (check("keyword", "void") && peekToken(1)?.type === "punct" && peekToken(1)?.value === ")") {
-        advance();
-        return params;
-      }
-      while (!atEnd() && !check("punct", ")")) {
-        const paramTypeSpec = parseTypeSpecifier({ allowVoid: false, allowConst: true });
-        const nameToken = consume("identifier", null, "Expected parameter name.");
-        const paramName = String(nameToken?.value || "__error_param");
-        const arraySpec = parseArrayLengthSpec(paramTypeSpec?.typeToken || nameToken, paramName, {
-          allowOmittedLeading: true,
-          allowOmittedInner: false
-        });
-        const declarationKind = arraySpec ? "array" : "scalar";
-        let arrayShape = arraySpec ? normalizeArrayShape(arraySpec.arrayShape, [1]) : [1];
-        if (arraySpec) {
-          // C-style parameter decay: first dimension is pointer-like and treated as unknown.
-          if (arrayShape.length) arrayShape[0] = 0;
-          for (let i = 1; i < arrayShape.length; i += 1) {
-            if (!Number.isFinite(arrayShape[i]) || arrayShape[i] <= 0) {
-              diagnostics.push(createDiagnostic(translateText("Array parameter '{paramName}' requires positive inner dimensions.", { paramName }), nameToken || paramTypeSpec?.typeToken, "parse"));
-              arrayShape[i] = 1;
-            }
-          }
-        }
-        params.push({
-          type: "param",
-          name: nameToken?.value || "__error_param",
-          valueType: paramTypeSpec.typeName,
-          isConst: paramTypeSpec.isConst === true,
-          declarationKind,
-          arrayShape,
-          line: nameToken?.line || current().line,
-          column: nameToken?.column || current().column
-        });
-        if (!match("punct", ",")) break;
-      }
-      return params;
-    }
-
-    function parseBlock() {
-      const startToken = consume("punct", "{", "Expected '{' to start block.");
-      const statements = [];
-      while (!atEnd() && !check("punct", "}")) {
-        const startPos = position;
-        const stmt = parseStatement();
-        // A declaration list is a parser convenience, not a scope: its declarations
-        // belong to this block, one after the other.
-        if (stmt && stmt.type === "declaration_list") statements.push(...stmt.declarations);
-        else if (stmt) statements.push(stmt);
-        if (position <= startPos) {
-          diagnostics.push(createDiagnostic("Parser stalled inside block; skipping token.", current(), "parse"));
-          if (!atEnd()) advance();
-        } else if (!stmt) {
-          synchronizeStatement();
-        }
-      }
-      consume("punct", "}", "Expected '}' to close block.");
-      return {
-        type: "block",
-        statements,
-        line: startToken?.line || current().line,
-        column: startToken?.column || current().column
-      };
-    }
-
-    function parseStatement() {
-      if (match("punct", "{")) {
-        position -= 1;
-        return parseBlock();
-      }
-      if ((check("keyword") && isDeclarationTypeName(current().value))
-        || (check("identifier") && typedefNames.has(String(current().value || "").trim()))
-        || check("keyword", "const")) {
-        const typeSpec = parseTypeSpecifier({ allowVoid: false, allowConst: true });
-        return parseDeclaration(typeSpec);
-      }
-      if (match("keyword", "assert")) return parseAssert(previous());
-      if (match("keyword", "error")) return parseError(previous());
-      if (match("keyword", "requires")
-        || match("keyword", "ensures")
-        || match("keyword", "invariant")
-        || match("keyword", "loop_invariant")) {
-        return parseContractAssert(previous());
-      }
-      if (match("keyword", "return")) return parseReturn(previous());
-      if (match("keyword", "if")) return parseIf(previous());
-      if (match("keyword", "while")) return parseWhile(previous());
-      if (match("keyword", "do")) return parseDoWhile(previous());
-      if (match("keyword", "switch")) return parseSwitch(previous());
-      if (match("keyword", "goto")) {
-        const keywordToken = previous();
-        const targetToken = consume("identifier", null, "Expected a label name after 'goto'.");
-        consume("punct", ";", "Expected ';' after a goto statement.");
-        return {
-          type: "goto",
-          label: String(targetToken?.value || ""),
-          line: keywordToken.line,
-          column: keywordToken.column
-        };
-      }
-      if (check("identifier") && peekToken(1)?.type === "punct" && peekToken(1)?.value === ":") {
-        const nameToken = advance();
-        advance();
-        return {
-          type: "label",
-          name: String(nameToken.value || ""),
-          line: nameToken.line,
-          column: nameToken.column
-        };
-      }
-      if (match("keyword", "for")) return parseFor(previous());
-      if (match("keyword", "break")) return parseBreak(previous());
-      if (match("keyword", "continue")) return parseContinue(previous());
-      if (match("punct", ";")) {
-        return { type: "empty", line: previous().line, column: previous().column };
-      }
-      const expr = parseCommaExpression();
-      consume("punct", ";", "Expected ';' after expression.");
-      return { type: "expr_stmt", expression: expr, line: expr?.line || current().line, column: expr?.column || current().column };
-    }
-
-    function parseAssert(keywordToken) {
-      consume("punct", "(", "Expected '(' after 'assert'.");
-      const expression = parseExpression();
-      consume("punct", ")", "Expected ')' after assert expression.");
-      consume("punct", ";", "Expected ';' after assert statement.");
-      return {
-        type: "assert",
-        expression,
-        line: keywordToken?.line || current().line,
-        column: keywordToken?.column || current().column
-      };
-    }
-
-    function parseError(keywordToken) {
-      consume("punct", "(", "Expected '(' after 'error'.");
-      const expression = parseExpression();
-      consume("punct", ")", "Expected ')' after error expression.");
-      consume("punct", ";", "Expected ';' after error statement.");
-      return {
-        type: "error",
-        expression,
-        line: keywordToken?.line || current().line,
-        column: keywordToken?.column || current().column
-      };
-    }
-
-    function parseContractAssert(keywordToken) {
-      consume("punct", "(", translateText("Expected '(' after '{value}'.", { value: keywordToken?.value || "contract" }));
-      const expression = parseExpression();
-      consume("punct", ")", "Expected ')' after contract expression.");
-      consume("punct", ";", "Expected ';' after contract statement.");
-      return {
-        type: "assert",
-        contractKind: String(keywordToken?.value || "assert"),
-        expression,
-        line: keywordToken?.line || current().line,
-        column: keywordToken?.column || current().column
-      };
-    }
-
-    function parseArrayLengthSpec(typeToken, ownerName, options = {}) {
-      if (!match("punct", "[")) return null;
-      const allowOmittedLeading = options.allowOmittedLeading !== false;
-      const allowOmittedInner = options.allowOmittedInner === true;
-      const arrayShape = [];
-      let dimensionIndex = 0;
-
-      while (true) {
-        let lengthValue = 1;
-        if (check("punct", "]")) {
-          consume("punct", "]", "Expected ']' after array length.");
-          const allowOmittedCurrent = dimensionIndex === 0 ? allowOmittedLeading : allowOmittedInner;
-          if (!allowOmittedCurrent) {
-            diagnostics.push(createDiagnostic(translateText("Array '{value}' requires explicit length for dimension {index}.", { value: ownerName || "value", index: dimensionIndex + 1 }), typeToken, "parse"));
-          }
-          lengthValue = 0;
-        } else {
-          if (check("identifier") && enumConstants.has(String(current().value || "").trim())) {
-            const enumToken = advance();
-            const enumValue = enumConstants.get(String(enumToken.value || "").trim()) | 0;
-            if (enumValue <= 0) {
-              diagnostics.push(createDiagnostic(translateText("Array '{value}' must have a positive length in dimension {index}.", { value: ownerName || "value", index: dimensionIndex + 1 }), enumToken, "parse"));
-            } else {
-              lengthValue = enumValue;
-            }
-            consume("punct", "]", "Expected ']' after array length.");
-            arrayShape.push(lengthValue);
-            dimensionIndex += 1;
-            if (!match("punct", "[")) break;
-            continue;
-          }
-          const lengthToken = consume("number", null, "Expected constant array length inside '[...]'.");
-          if (lengthToken && typeof lengthToken.value === "string") {
-            const converted = convertIntegerLiteral(lengthToken.value);
-            if (!converted.ok) {
-              diagnostics.push(createDiagnostic(converted.reason, lengthToken, "parse"));
-            }
-            const parsed = converted.ok ? converted.value : Number.NaN;
-            if (!Number.isFinite(parsed) || parsed <= 0) {
-              diagnostics.push(createDiagnostic(translateText("Array '{value}' must have a positive length in dimension {index}.", { value: ownerName || "value", index: dimensionIndex + 1 }), lengthToken, "parse"));
-            } else {
-              lengthValue = parsed | 0;
-            }
-          }
-          consume("punct", "]", "Expected ']' after array length.");
-        }
-
-        arrayShape.push(lengthValue);
-        dimensionIndex += 1;
-        if (!match("punct", "[")) break;
-      }
-
-      return {
-        arrayShape,
-        line: typeToken?.line || current().line,
-        column: typeToken?.column || current().column
-      };
-    }
-
-    function parseArrayInitializer(typeToken) {
-      const opener = consume("punct", "{", "Expected '{' to start array initializer.");
-      const elements = [];
-      while (!atEnd() && !check("punct", "}")) {
-        if (check("punct", "{")) elements.push(parseArrayInitializer(typeToken));
-        else elements.push(parseExpression());
-        if (!match("punct", ",")) break;
-      }
-      consume("punct", "}", "Expected '}' to close array initializer.");
-      return {
-        type: "array_initializer",
-        elements,
-        line: opener?.line || typeToken?.line || current().line,
-        column: opener?.column || typeToken?.column || current().column
-      };
-    }
-
-    function parseDeclarationFromHeader(typeSpec, nameToken, requireSemicolon = true, isGlobal = false) {
-      const name = nameToken?.value || (isGlobal ? "__error_global" : "__error_local");
-      const declaredType = normalizeTypeName(typeSpec?.typeName || "int");
-      const typeToken = typeSpec?.typeToken || current();
-      const arraySpec = parseArrayLengthSpec(typeToken, name, {
-        allowOmittedLeading: true,
-        allowOmittedInner: false
-      });
-      let initializer = null;
-      if (match("punct", "=")) {
-        if (arraySpec && check("punct", "{")) initializer = parseArrayInitializer(typeToken);
-        else initializer = parseExpression();
-      }
-      let arrayShape = arraySpec ? normalizeArrayShape(arraySpec.arrayShape, [1]) : [1];
-      if (arraySpec) {
-        if (arrayShape.some((dim, index) => index > 0 && (!Number.isFinite(dim) || dim <= 0))) {
-          diagnostics.push(createDiagnostic(translateText("Array '{name}' requires positive lengths for inner dimensions.", { name }), nameToken || typeToken, "parse"));
-          arrayShape = arrayShape.map((dim, index) => {
-            if (index === 0) return dim;
-            return Number.isFinite(dim) && dim > 0 ? (dim | 0) : 1;
-          });
-        }
-        if (!Number.isFinite(arrayShape[0]) || arrayShape[0] <= 0) {
-          if (initializer?.type === "array_initializer") {
-            const flatCount = flattenArrayInitializerElements(initializer, []).length;
-            const innerStride = arrayShapeProduct(arrayShape, 1) || 1;
-            const inferredLeading = flatCount > 0 ? Math.ceil(flatCount / innerStride) : 0;
-            if (inferredLeading <= 0) {
-              diagnostics.push(createDiagnostic(translateText("Array '{name}' with omitted leading dimension requires initializer elements.", { name }), initializer, "parse"));
-              arrayShape[0] = 1;
-            } else {
-              arrayShape[0] = inferredLeading | 0;
-            }
-          } else if (declaredType === "char" && initializer?.type === "string_literal") {
-            arrayShape[0] = Math.max(1, stringToByteList(initializer.value || "").length) | 0;
-          } else {
-            diagnostics.push(createDiagnostic(translateText("Array '{name}' with omitted leading dimension requires a brace initializer list.", { name }), nameToken || typeToken, "parse"));
-            arrayShape[0] = 1;
-          }
-        }
-      }
-      if (requireSemicolon) consume("punct", ";", "Expected ';' after variable declaration.");
-      return {
-        type: "declaration",
-        storage: isGlobal ? "global" : "local",
-        valueType: declaredType,
-        isConst: typeSpec?.isConst === true,
-        declarationKind: arraySpec ? "array" : "scalar",
-        arrayShape,
-        arrayLength: arrayShape[0] || 1,
-        name,
-        initializer,
-        line: typeToken?.line || current().line,
-        column: typeToken?.column || current().column
-      };
-    }
-
-    function parseDeclarationFromKeyword(typeSpec, requireSemicolon = true) {
-      const nameToken = consume("identifier", null, "Expected variable name after type specifier.");
-      // C allows one type specifier to introduce several declarators. The first one
-      // is parsed without the terminator so the list can be continued.
-      const first = parseDeclarationFromHeader(typeSpec, nameToken, false, false);
-      const declarations = [first];
-      while (check("punct", ",")) {
-        advance();
-        // In C the pointer stars belong to the declarator, not to the type: in
-        // 'int* p, q' only p is a pointer, so each declarator counts its own.
-        let pointerDepth = 0;
-        while (match("punct", "*")) pointerDepth += 1;
-        const nextName = consume("identifier", null, "Expected variable name after ',' in declaration.");
-        if (!nextName) break;
-        const base = typeSpec?.baseTypeName || normalizeTypeName(typeSpec?.typeName || "int");
-        const declaratorSpec = {
-          ...typeSpec,
-          pointerDepth,
-          typeName: pointerDepth > 0 ? pointerTypeName(base, pointerDepth) : base
-        };
-        declarations.push(parseDeclarationFromHeader(declaratorSpec, nextName, false, false));
-      }
-      if (requireSemicolon) consume("punct", ";", "Expected ';' after variable declaration.");
-      if (declarations.length === 1) return first;
-      return {
-        type: "declaration_list",
-        declarations,
-        line: first.line,
-        column: first.column
-      };
-    }
-
-    function parseDeclaration(typeSpec) {
-      return parseDeclarationFromKeyword(typeSpec, true);
-    }
-
-    function parseReturn(keywordToken) {
-      let expression = null;
-      if (!check("punct", ";")) expression = parseExpression();
-      consume("punct", ";", "Expected ';' after return statement.");
-      return {
-        type: "return",
-        expression,
-        line: keywordToken?.line || current().line,
-        column: keywordToken?.column || current().column
-      };
-    }
-
-    function parseIf(keywordToken) {
-      consume("punct", "(", "Expected '(' after 'if'.");
-      const condition = parseExpression();
-      consume("punct", ")", "Expected ')' after if condition.");
-      const thenBranch = parseStatement();
-      const elseBranch = match("keyword", "else") ? parseStatement() : null;
-      return {
-        type: "if",
-        condition,
-        thenBranch,
-        elseBranch,
-        line: keywordToken?.line || current().line,
-        column: keywordToken?.column || current().column
-      };
-    }
-
-    function parseSwitch(keywordToken) {
-      consume("punct", "(", "Expected '(' after 'switch'.");
-      const discriminant = parseCommaExpression();
-      consume("punct", ")", "Expected ')' after switch discriminant.");
-      consume("punct", "{", "Expected '{' to start the switch body.");
-      const sections = [];
-      let current_section = null;
-      while (!atEnd() && !check("punct", "}")) {
-        if (match("keyword", "case")) {
-          const caseToken = previous();
-          const test = parseExpression();
-          consume("punct", ":", "Expected ':' after a case label.");
-          current_section = { test, isDefault: false, statements: [], line: caseToken.line, column: caseToken.column };
-          sections.push(current_section);
-          continue;
-        }
-        if (match("keyword", "default")) {
-          const defaultToken = previous();
-          consume("punct", ":", "Expected ':' after 'default'.");
-          current_section = { test: null, isDefault: true, statements: [], line: defaultToken.line, column: defaultToken.column };
-          sections.push(current_section);
-          continue;
-        }
-        const startPos = position;
-        const stmt = parseStatement();
-        if (!current_section) {
-          diagnostics.push(createDiagnostic("Statements inside a switch must follow a 'case' or 'default' label.", stmt || current(), "parse"));
-        } else if (stmt && stmt.type === "declaration_list") {
-          current_section.statements.push(...stmt.declarations);
-        } else if (stmt) {
-          current_section.statements.push(stmt);
-        }
-        if (position <= startPos && !atEnd()) advance();
-      }
-      consume("punct", "}", "Expected '}' to close the switch body.");
-      return {
-        type: "switch",
-        discriminant,
-        sections,
-        line: keywordToken?.line || current().line,
-        column: keywordToken?.column || current().column
-      };
-    }
-
-    function parseCommaExpression() {
-      let expr = parseExpression();
-      while (check("punct", ",")) {
-        const operator = advance();
-        const right = parseExpression();
-        expr = {
-          type: "comma",
-          left: expr,
-          right,
-          line: operator.line,
-          column: operator.column
-        };
-      }
-      return expr;
-    }
-
-    function parseDoWhile(keywordToken) {
-      const body = parseStatement();
-      consume("keyword", "while", "Expected 'while' after the body of 'do'.");
-      consume("punct", "(", "Expected '(' after 'while'.");
-      const condition = parseExpression();
-      consume("punct", ")", "Expected ')' after do-while condition.");
-      consume("punct", ";", "Expected ';' after do-while statement.");
-      return {
-        type: "do_while",
-        condition,
-        body,
-        line: keywordToken?.line || current().line,
-        column: keywordToken?.column || current().column
-      };
-    }
-
-    function parseWhile(keywordToken) {
-      consume("punct", "(", "Expected '(' after 'while'.");
-      const condition = parseExpression();
-      consume("punct", ")", "Expected ')' after while condition.");
-      const body = parseStatement();
-      return {
-        type: "while",
-        condition,
-        body,
-        line: keywordToken?.line || current().line,
-        column: keywordToken?.column || current().column
-      };
-    }
-
-    function parseForInitDeclaration(typeSpec) {
-      return parseDeclarationFromKeyword(typeSpec, false);
-    }
-
-    function parseFor(keywordToken) {
-      consume("punct", "(", "Expected '(' after 'for'.");
-      let init = null;
-      if (!check("punct", ";")) {
-        if ((check("keyword") && isDeclarationTypeName(current().value))
-          || check("keyword", "const")) {
-          const typeSpec = parseTypeSpecifier({ allowVoid: false, allowConst: true });
-          init = parseForInitDeclaration(typeSpec);
-        } else {
-          init = parseCommaExpression();
-        }
-      }
-      consume("punct", ";", "Expected ';' after for-init clause.");
-
-      let condition = null;
-      if (!check("punct", ";")) condition = parseExpression();
-      consume("punct", ";", "Expected ';' after for-condition clause.");
-
-      let update = null;
-      if (!check("punct", ")")) update = parseCommaExpression();
-      consume("punct", ")", "Expected ')' after for-update clause.");
-
-      const body = parseStatement();
-      return {
-        type: "for",
-        init,
-        condition,
-        update,
-        body,
-        line: keywordToken?.line || current().line,
-        column: keywordToken?.column || current().column
-      };
-    }
-
-    function parseBreak(keywordToken) {
-      consume("punct", ";", "Expected ';' after 'break'.");
-      return {
-        type: "break",
-        line: keywordToken?.line || current().line,
-        column: keywordToken?.column || current().column
-      };
-    }
-
-    function parseContinue(keywordToken) {
-      consume("punct", ";", "Expected ';' after 'continue'.");
-      return {
-        type: "continue",
-        line: keywordToken?.line || current().line,
-        column: keywordToken?.column || current().column
-      };
-    }
-
-    function parseExpression() {
-      return parseAssignment();
-    }
-
-    function parseAssignment() {
-      const expr = parseConditional();
-      if (!check("punct") || !ASSIGNMENT_OPERATORS.has(String(current().value || ""))) return expr;
-      const operatorToken = advance();
-      const valueExpr = parseAssignment();
-      return {
-        type: "assign",
-        operator: operatorToken.value || "=",
-        target: expr,
-        value: valueExpr,
-        line: operatorToken.line || expr?.line || current().line,
-        column: operatorToken.column || expr?.column || current().column
-      };
-    }
-
-    function parseConditional() {
-      const condition = parseLogicalOr();
-      if (!match("punct", "?")) return condition;
-      const questionToken = previous();
-      const whenTrue = parseExpression();
-      consume("punct", ":", "Expected ':' in conditional expression.");
-      const whenFalse = parseConditional();
-      return {
-        type: "ternary",
-        condition,
-        whenTrue,
-        whenFalse,
-        line: questionToken.line || condition?.line || current().line,
-        column: questionToken.column || condition?.column || current().column
-      };
-    }
-
-    function parseLogicalOr() {
-      let expr = parseLogicalAnd();
-      while (match("punct", "||")) {
-        const operator = previous();
-        const right = parseLogicalAnd();
-        expr = { type: "binary", operator: "||", left: expr, right, line: operator.line, column: operator.column };
-      }
-      return expr;
-    }
-
-    function parseLogicalAnd() {
-      let expr = parseBitwiseOr();
-      while (match("punct", "&&")) {
-        const operator = previous();
-        const right = parseBitwiseOr();
-        expr = { type: "binary", operator: "&&", left: expr, right, line: operator.line, column: operator.column };
-      }
-      return expr;
-    }
-
-    function parseBitwiseOr() {
-      let expr = parseBitwiseXor();
-      while (match("punct", "|")) {
-        const operator = previous();
-        const right = parseBitwiseXor();
-        expr = { type: "binary", operator: "|", left: expr, right, line: operator.line, column: operator.column };
-      }
-      return expr;
-    }
-
-    function parseBitwiseXor() {
-      let expr = parseBitwiseAnd();
-      while (match("punct", "^")) {
-        const operator = previous();
-        const right = parseBitwiseAnd();
-        expr = { type: "binary", operator: "^", left: expr, right, line: operator.line, column: operator.column };
-      }
-      return expr;
-    }
-
-    function parseBitwiseAnd() {
-      let expr = parseEquality();
-      while (match("punct", "&")) {
-        const operator = previous();
-        const right = parseEquality();
-        expr = { type: "binary", operator: "&", left: expr, right, line: operator.line, column: operator.column };
-      }
-      return expr;
-    }
-
-    function parseEquality() {
-      let expr = parseRelational();
-      while (match("punct", "==") || match("punct", "!=")) {
-        const operator = previous();
-        const right = parseRelational();
-        expr = { type: "binary", operator: operator.value, left: expr, right, line: operator.line, column: operator.column };
-      }
-      return expr;
-    }
-
-    function parseRelational() {
-      let expr = parseShift();
-      while (
-        match("punct", "<")
-        || match("punct", "<=")
-        || match("punct", ">")
-        || match("punct", ">=")
-      ) {
-        const operator = previous();
-        const right = parseShift();
-        expr = { type: "binary", operator: operator.value, left: expr, right, line: operator.line, column: operator.column };
-      }
-      return expr;
-    }
-
-    function parseShift() {
-      let expr = parseAdditive();
-      while (match("punct", "<<") || match("punct", ">>")) {
-        const operator = previous();
-        const right = parseAdditive();
-        expr = { type: "binary", operator: operator.value, left: expr, right, line: operator.line, column: operator.column };
-      }
-      return expr;
-    }
-
-    function parseAdditive() {
-      let expr = parseMultiplicative();
-      while (match("punct", "+") || match("punct", "-")) {
-        const operator = previous();
-        const right = parseMultiplicative();
-        expr = { type: "binary", operator: operator.value, left: expr, right, line: operator.line, column: operator.column };
-      }
-      return expr;
-    }
-
-    function parseMultiplicative() {
-      let expr = parseUnary();
-      while (match("punct", "*") || match("punct", "/") || match("punct", "%")) {
-        const operator = previous();
-        const right = parseUnary();
-        expr = { type: "binary", operator: operator.value, left: expr, right, line: operator.line, column: operator.column };
-      }
-      return expr;
-    }
-
-    function looksLikeCastExpression() {
-      if (!check("punct", "(")) return false;
-      let offset = 1;
-      let token = peekToken(offset);
-      if (!token) return false;
-
-      if (token.type === "keyword" && token.value === "const") {
-        offset += 1;
-        token = peekToken(offset);
-        if (!token) return false;
-      }
-
-      if (token.type === "keyword" && token.value === "struct") {
-        const structNameToken = peekToken(offset + 1);
-        if (!structNameToken || structNameToken.type !== "identifier") return false;
-        offset += 2;
-      } else if (token.type === "identifier" && typedefNames.has(String(token.value || "").trim())) {
-        offset += 1;
-      } else if (isTypeToken(token, false)) {
-        offset += 1;
-      } else {
-        return false;
-      }
-
-      while (true) {
-        const pointerToken = peekToken(offset);
-        if (!pointerToken || pointerToken.type !== "punct" || pointerToken.value !== "*") break;
-        offset += 1;
-      }
-
-      const closingToken = peekToken(offset);
-      return Boolean(closingToken && closingToken.type === "punct" && closingToken.value === ")");
-    }
-
-    function parseUnary() {
-      if (check("keyword", "sizeof")) {
-        const keywordToken = advance();
-        let operand = null;
-        let typeSpec = null;
-        if (check("punct", "(")) {
-          const save = position;
-          advance();
-          const typeStart = isTypeToken(current(), false)
-            || check("keyword", "struct")
-            || (check("identifier") && typedefNames.has(String(current().value || "").trim()));
-          if (typeStart) {
-            typeSpec = parseTypeSpecifier({ allowVoid: false });
-            consume("punct", ")", "Expected ')' after the type in 'sizeof'.");
-          } else {
-            position = save;
-          }
-        }
-        if (!typeSpec) operand = parseUnary();
-        return {
-          type: "sizeof",
-          typeName: typeSpec ? typeSpec.typeName : null,
-          operand,
-          line: keywordToken.line,
-          column: keywordToken.column
-        };
-      }
-      if (check("punct", "+") && !check("punct", "++")) {
-        advance();
-        return parseUnary();
-      }
-      if (match("punct", "++") || match("punct", "--")) {
-        const operator = previous();
-        const target = parseUnary();
-        return {
-          type: "update",
-          operator: operator.value,
-          target,
-          isPostfix: false,
-          line: operator.line,
-          column: operator.column
-        };
-      }
-      if (looksLikeCastExpression()) {
-        const openToken = consume("punct", "(", "Expected '(' before cast type.");
-        const typeSpec = parseTypeSpecifier({ allowVoid: false, allowConst: true });
-        consume("punct", ")", "Expected ')' after cast type.");
-        const expression = parseUnary();
-        return {
-          type: "cast",
-          targetType: normalizeTypeName(typeSpec?.typeName || "int"),
-          expression,
-          line: openToken?.line || current().line,
-          column: openToken?.column || current().column
-        };
-      }
-        if (match("punct", "!") || match("punct", "-") || match("punct", "+") || match("punct", "~") || match("punct", "*") || match("punct", "&")) {
-          const operator = previous();
-          const argument = parseUnary();
-          return { type: "unary", operator: operator.value, argument, line: operator.line, column: operator.column };
-        }
-      return parsePrimary();
-    }
-
-    function parsePostfixExpression(baseExpr) {
-      let expr = baseExpr;
-      while (!atEnd()) {
-        if (match("punct", "(")) {
-          const args = [];
-          if (!check("punct", ")")) {
-            while (!atEnd()) {
-              args.push(parseExpression());
-              if (!match("punct", ",")) break;
-            }
-          }
-          consume("punct", ")", "Expected ')' after function arguments.");
-          expr = expr.type === "identifier"
-            ? {
-              type: "call",
-              callee: expr.name,
-              args,
-              line: expr.line,
-              column: expr.column
-            }
-            : {
-              type: "call",
-              callee: null,
-              calleeExpr: expr,
-              args,
-              line: expr?.line || current().line,
-              column: expr?.column || current().column
-            };
-          continue;
-        }
-        if (match("punct", "[")) {
-          const indexExpr = parseExpression();
-          consume("punct", "]", "Expected ']' after index expression.");
-          expr = {
-            type: "index",
-            target: expr,
-            index: indexExpr,
-            line: expr?.line || current().line,
-            column: expr?.column || current().column
-          };
-          continue;
-        }
-        if (match("punct", ".") || match("punct", "->")) {
-          const operator = previous();
-          const fieldToken = consume("identifier", null, "Expected field name after member operator.");
-          expr = {
-            type: "member",
-            target: expr,
-            field: String(fieldToken?.value || "__error_field"),
-            viaPointer: operator.value === "->",
-            line: operator.line || expr?.line || current().line,
-            column: operator.column || expr?.column || current().column
-          };
-          continue;
-        }
-        if (match("punct", "++") || match("punct", "--")) {
-          const operator = previous();
-          expr = {
-            type: "update",
-            operator: operator.value,
-            target: expr,
-            isPostfix: true,
-            line: operator.line,
-            column: operator.column
-          };
-          continue;
-        }
-        break;
-      }
-      return expr;
-    }
-
-    function parsePrimary() {
-      if (match("keyword", "true")) {
-        const token = previous();
-        return { type: "literal", value: 1, literalType: "bool", line: token.line, column: token.column };
-      }
-      if (match("keyword", "false")) {
-        const token = previous();
-        return { type: "literal", value: 0, literalType: "bool", line: token.line, column: token.column };
-      }
-      if (match("keyword", "NULL")) {
-        const token = previous();
-        return { type: "null_literal", value: 0, literalType: "null", line: token.line, column: token.column };
-      }
-      if (match("keyword", "alloc")) {
-        const keyword = previous();
-        consume("punct", "(", "Expected '(' after alloc.");
-        const typeSpec = parseTypeSpecifier({ allowVoid: false, allowConst: false });
-        consume("punct", ")", "Expected ')' after alloc type.");
-        return {
-          type: "alloc",
-          allocType: normalizeTypeName(typeSpec.typeName || "int"),
-          line: keyword.line || current().line,
-          column: keyword.column || current().column
-        };
-      }
-      if (match("keyword", "alloc_array")) {
-        const keyword = previous();
-        consume("punct", "(", "Expected '(' after alloc_array.");
-        const typeSpec = parseTypeSpecifier({ allowVoid: false, allowConst: false });
-        consume("punct", ",", "Expected ',' after alloc_array element type.");
-        const lengthExpr = parseExpression();
-        consume("punct", ")", "Expected ')' after alloc_array arguments.");
-        return {
-          type: "alloc_array",
-          allocType: normalizeTypeName(typeSpec.typeName || "int"),
-          length: lengthExpr,
-          line: keyword.line || current().line,
-          column: keyword.column || current().column
-        };
-      }
-      if (check("identifier") && enumConstants.has(String(current().value || "").trim())) {
-        const token = advance();
-        return {
-          type: "literal",
-          value: enumConstants.get(String(token.value || "").trim()) | 0,
-          literalType: "int",
-          literalRadix: 10,
-          line: token.line,
-          column: token.column
-        };
-      }
-      if (match("number")) {
-        const token = previous();
-        const rawValue = String(token.value || "");
-        const converted = convertIntegerLiteral(rawValue);
-        const literalValue = converted.value;
-        if (!converted.ok) {
-          diagnostics.push(createDiagnostic(converted.reason, token, "parse"));
-        }
-        if (converted.ok && Number.isFinite(literalValue)) {
-          const maxC0Literal = 0x80000000;
-          if (literalValue < 0 || literalValue > maxC0Literal) {
-            diagnostics.push(createDiagnostic(
-              "Integer literal out of C0 range (expected 0..2^31).",
-              token,
-              "parse"
-            ));
-          }
-        }
-        return {
-          type: "literal",
-          value: Number.isFinite(literalValue) ? literalValue : 0,
-          literalType: "int",
-          literalRadix: converted.radix,
-          line: token.line,
-          column: token.column
-        };
-      }
-      if (match("char")) {
-        const token = previous();
-        const literalValue = Number.parseInt(token.value, 10);
-        return {
-          type: "literal",
-          value: Number.isFinite(literalValue) ? (literalValue | 0) : 0,
-          literalType: "char",
-          line: token.line,
-          column: token.column
-        };
-      }
-      if (match("string")) {
-        const token = previous();
-        return { type: "string_literal", value: String(token.value || ""), line: token.line, column: token.column };
-      }
-      if (match("identifier")) {
-        const nameToken = previous();
-        return parsePostfixExpression({ type: "identifier", name: nameToken.value, line: nameToken.line, column: nameToken.column });
-      }
-      if (match("punct", "(")) {
-        // Parentheses hold a full expression, so the comma operator is allowed here.
-        const expr = parseCommaExpression();
-        consume("punct", ")", "Expected ')' after grouped expression.");
-        return parsePostfixExpression(expr);
-      }
-      const token = current();
-      diagnostics.push(createDiagnostic("Expected expression.", token, "parse"));
-      if (!atEnd()) advance();
-      return { type: "literal", value: 0, line: token.line, column: token.column };
-    }
-
-    return {
-      parseProgram,
-      diagnostics
-    };
+  function containsRoutineCall(node) {
+    let found = false;
+    walkNode(node, entry => {
+      if (entry.type === "call" && entry.signature?.intrinsic !== true) found = true;
+    });
+    return found;
   }
 
   function estimateExprTemps(node) {
@@ -2681,27 +1108,21 @@
         return elements.reduce((peak, element, index) => Math.max(peak, index + estimateExprTemps(element)), 0);
       }
       case "assign":
-        if (node.target?.type === "index") {
-          return Math.max(
-            estimateExprTemps(node.value),
-            1 + estimateExprTemps(node.target.index),
-            estimateExprTemps(node.target.target)
-          );
+        if (COMPOUND_ASSIGN_TO_BINARY[node.operator] && containsRoutineCall(node.value)) {
+          return Math.max(estimateExprTemps(node.target), 2 + estimateExprTemps(node.value));
         }
-        return estimateExprTemps(node.value);
+        return node.target?.type === "identifier"
+          ? estimateExprTemps(node.value)
+          : Math.max(estimateExprTemps(node.target), 1 + estimateExprTemps(node.value));
       case "update":
-        if (node.target?.type === "index") {
-          return Math.max(
-            estimateExprTemps(node.target.target),
-            1 + estimateExprTemps(node.target.index)
-          );
-        }
-        return estimateExprTemps(node.target);
-      case "index":
+        return Math.max(estimateExprTemps(node.target), node.target?.type === "identifier" ? 0 : 1);
+      case "index": {
+        const savedOperands = containsRoutineCall(node.index) ? (node.pointerIndex ? 2 : 1) : 0;
         return Math.max(
           estimateExprTemps(node.target),
-          1 + estimateExprTemps(node.index)
+          savedOperands + estimateExprTemps(node.index)
         );
+      }
       case "call": {
         let peak = 0;
         const args = Array.isArray(node.args) ? node.args : [];
@@ -2790,6 +1211,15 @@
     if (node.type === "block") {
       return (node.statements || []).reduce((peak, stmt) => Math.max(peak, estimateContractTemps(stmt)), 0);
     }
+    if (node.type === "switch") {
+      return (node.sections || []).reduce(
+        (peak, section) => (section.statements || []).reduce(
+          (innerPeak, stmt) => Math.max(innerPeak, estimateContractTemps(stmt)),
+          peak
+        ),
+        0
+      );
+    }
     if (node.type === "if") {
       return Math.max(estimateContractTemps(node.thenBranch), estimateContractTemps(node.elseBranch));
     }
@@ -2799,42 +1229,44 @@
   function lowerContractAnnotations(programAst) {
     const functions = Array.isArray(programAst?.functions) ? programAst.functions : [];
 
-    const transformStatement = (stmt) => {
+    function transformStatements(statements) {
+      const transformed = [];
+      let pendingInvariants = [];
+      for (const original of statements) {
+        const stmt = transformStatement(original);
+        if (!stmt) continue;
+        if (stmt.type === "assert" && stmt.contractKind === "invariant") {
+          pendingInvariants.push(stmt);
+          continue;
+        }
+        if (pendingInvariants.length && (stmt.type === "while" || stmt.type === "for")) {
+          stmt.invariants.push(...pendingInvariants.map(annotation => annotation.expression));
+        } else {
+          transformed.push(...pendingInvariants);
+        }
+        pendingInvariants = [];
+        transformed.push(stmt);
+      }
+      return transformed.concat(pendingInvariants);
+    }
+
+    function transformStatement(stmt) {
       if (!stmt || typeof stmt !== "object") return stmt;
       if (stmt.type === "block") {
-        const sourceStatements = Array.isArray(stmt.statements) ? stmt.statements : [];
-        const transformed = [];
-        for (let index = 0; index < sourceStatements.length; index += 1) {
-          const current = transformStatement(sourceStatements[index]);
-          if (!current) continue;
-          if (current.type === "assert" && current.contractKind === "invariant") {
-            const nextOriginal = sourceStatements[index + 1];
-            const nextStmt = transformStatement(nextOriginal);
-            if (nextStmt && (nextStmt.type === "while" || nextStmt.type === "for")) {
-              if (!Array.isArray(nextStmt.invariants)) nextStmt.invariants = [];
-              nextStmt.invariants.push(current.expression);
-              transformed.push(nextStmt);
-              index += 1;
-              continue;
-            }
-          }
-          transformed.push(current);
-        }
-        stmt.statements = transformed;
-        return stmt;
-      }
-      if (stmt.type === "if") {
+        stmt.statements = transformStatements(stmt.statements || []);
+      } else if (stmt.type === "if") {
         stmt.thenBranch = transformStatement(stmt.thenBranch);
         if (stmt.elseBranch) stmt.elseBranch = transformStatement(stmt.elseBranch);
-        return stmt;
-      }
-      if (stmt.type === "while" || stmt.type === "do_while" || stmt.type === "for") {
+      } else if (stmt.type === "switch") {
+        (stmt.sections || []).forEach((section) => {
+          section.statements = transformStatements(section.statements || []);
+        });
+      } else if (stmt.type === "while" || stmt.type === "do_while" || stmt.type === "for") {
         stmt.body = transformStatement(stmt.body);
         stmt.invariants = Array.isArray(stmt.invariants) ? stmt.invariants : [];
-        return stmt;
       }
       return stmt;
-    };
+    }
 
     functions.forEach((fn) => {
       if (!fn || typeof fn !== "object" || !fn.body || fn.body.type !== "block") return;
@@ -2869,6 +1301,93 @@
     return programAst;
   }
 
+  const POINTER_RAW = 1;
+  const POINTER_NULL = 2;
+  const POINTER_HEAP = 4;
+  const POINTER_FIXED = 8;
+
+  function pointerBound(node) {
+    if (!node) return null;
+    if (node._pointerBinding) return node._pointerBinding.pointerBound;
+    if (node.type === "alloc" || node.type === "alloc_array") {
+      return Number.isFinite(node.allocationLength)
+        ? { length: node.allocationLength }
+        : { header: true };
+    }
+    if (Number.isFinite(node.boundLength)) return { length: node.boundLength };
+    if (Number.isFinite(node.boundSlot)) return { slot: node.boundSlot };
+    if (node.type === "comma") return pointerBound(node.right);
+    if (node.type === "assign" && node.operator === "=") return pointerBound(node.target);
+    if (node.type === "ternary") {
+      const left = pointerBound(node.whenTrue);
+      const right = pointerBound(node.whenFalse);
+      if (left?.header && right?.header) return left;
+      if (Number.isFinite(left?.length) && left.length === right?.length) return left;
+    }
+    return null;
+  }
+
+  function planPointerBounds(bindings) {
+    function origins(node) {
+      if (node === undefined) return POINTER_RAW;
+      if (!node || node.type === "null_literal") return POINTER_NULL;
+      if (node._pointerBinding) return node._pointerBinding.pointerOrigins;
+      if (node.type === "alloc" || node.type === "alloc_array") return POINTER_HEAP;
+      if (Number.isFinite(node.boundLength) || Number.isFinite(node.boundSlot)) return POINTER_FIXED;
+      if (node.type === "comma") return origins(node.right);
+      if (node.type === "ternary") return origins(node.whenTrue) | origins(node.whenFalse);
+      if (node.type === "assign" && node.operator === "=") return origins(node.value);
+      return POINTER_RAW;
+    }
+
+    // Alias cycles converge because every pass can only add possible origins.
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const binding of bindings) {
+        const previous = binding.pointerOrigins;
+        const next = binding.pointerAddressTaken
+          ? POINTER_RAW
+          : binding.pointerValues.reduce((mask, value) => mask | origins(value), previous);
+        if (next !== previous) {
+          binding.pointerOrigins = next;
+          changed = true;
+        }
+      }
+    }
+
+    function fixedBound(node, seen) {
+      const binding = node?._pointerBinding;
+      if (binding && binding.pointerValues.length === 1 && !binding.pointerAddressTaken && !seen.has(binding)) {
+        seen.add(binding);
+        const length = fixedBound(binding.pointerValues[0], seen);
+        seen.delete(binding);
+        return length;
+      }
+      if (!binding && Number.isFinite(node?.allocationLength)) return node.allocationLength;
+      if (!binding && Number.isFinite(node?.boundLength)) return node.boundLength;
+      return null;
+    }
+
+    for (const binding of bindings) {
+      const mask = binding.pointerOrigins;
+      if (!(mask & (POINTER_HEAP | POINTER_FIXED))) continue;
+      const length = binding.pointerValues.length === 1
+        ? fixedBound(binding.pointerValues[0], new Set([binding]))
+        : null;
+      if (length !== null) {
+        binding.pointerBound = { length };
+      } else if (!(mask & (POINTER_RAW | POINTER_FIXED))) {
+        binding.pointerBound = { header: true };
+      } else if (binding.pointerOwner) {
+        const frame = binding.pointerOwner._bind;
+        binding.pointerBound = { slot: frame.localSlotCount++, optional: true };
+      } else {
+        binding.pointerBound = { global: true, optional: true };
+      }
+    }
+  }
+
   function analyzeProgram(programAst, options = {}) {
     const diagnostics = [];
     const functions = Array.isArray(programAst?.functions) ? programAst.functions : [];
@@ -2876,6 +1395,14 @@
     const globals = Array.isArray(programAst?.globals) ? programAst.globals : [];
     const structDecls = Array.isArray(programAst?.structs) ? programAst.structs : [];
     const typedefDecls = Array.isArray(programAst?.typedefs) ? programAst.typedefs : [];
+    const pointerBindings = [];
+    function trackPointer(symbol, owner, value) {
+      symbol.pointerOwner = owner;
+      symbol.pointerValues = [value];
+      symbol.pointerOrigins = 0;
+      symbol.pointerBound = null;
+      pointerBindings.push(symbol);
+    }
     const activeSubset = normalizeSubsetName(options.subset || "C1-NATIVE");
     const activeSubsetLevel = subsetLevel(activeSubset);
     const nativeSubsetEnabled = activeSubsetLevel >= subsetLevel("C1-NATIVE");
@@ -3158,7 +1685,7 @@
 
     const globalConstTable = new Map();
 
-    function evaluateStaticExpression(expr, ownerNode) {
+    function evaluateStaticExpression(expr, ownerNode, evaluated = true) {
       if (!expr || typeof expr !== "object") {
         diagnostics.push(createDiagnostic("Global initializers must be compile-time literal expressions.", ownerNode || expr, "semantic"));
         return { ok: false, kind: "int", typeName: "int", value: 0 };
@@ -3192,7 +1719,7 @@
       }
 
       if (expr.type === "cast") {
-        const inner = evaluateStaticExpression(expr.expression, ownerNode);
+        const inner = evaluateStaticExpression(expr.expression, ownerNode, evaluated);
         if (!inner.ok) return inner;
         const targetType = resolveAliasType(expr.targetType || "int");
         if (targetType === "string") {
@@ -3213,7 +1740,7 @@
       }
 
       if (expr.type === "unary") {
-        const inner = evaluateStaticExpression(expr.argument, ownerNode);
+        const inner = evaluateStaticExpression(expr.argument, ownerNode, evaluated);
         if (!inner.ok) return inner;
         if (inner.kind !== "int") {
           diagnostics.push(createDiagnostic(translateText("Unary '{operator}' is not valid for string constant expression.", { operator: expr.operator }), expr, "semantic"));
@@ -3235,31 +1762,36 @@
       }
 
       if (expr.type === "binary") {
-        const left = evaluateStaticExpression(expr.left, ownerNode);
-        const right = evaluateStaticExpression(expr.right, ownerNode);
+        const left = evaluateStaticExpression(expr.left, ownerNode, evaluated);
+        const lv = left.value | 0;
+        const skipsRight = left.ok && left.kind === "int"
+          && ((expr.operator === "&&" && lv === 0) || (expr.operator === "||" && lv !== 0));
+        // A short-circuited operand still has to be a valid constant expression.
+        const right = evaluateStaticExpression(expr.right, ownerNode, evaluated && !skipsRight);
         if (!left.ok || !right.ok) return { ok: false, kind: "int", typeName: "int", value: 0 };
         if (left.kind !== "int" || right.kind !== "int") {
           diagnostics.push(createDiagnostic("Global initializer binary expression requires integer operands.", expr, "semantic"));
           return { ok: false, kind: "int", typeName: "int", value: 0 };
         }
-        const lv = left.value | 0;
         const rv = right.value | 0;
         switch (expr.operator) {
           case "+": return { ok: true, kind: "int", typeName: "int", value: (lv + rv) | 0 };
           case "-": return { ok: true, kind: "int", typeName: "int", value: (lv - rv) | 0 };
           case "*": return { ok: true, kind: "int", typeName: "int", value: Math.imul(lv, rv) | 0 };
           case "/":
-            if (rv === 0) {
-              diagnostics.push(createDiagnostic("Division by zero in global initializer.", expr, "semantic"));
+          case "%": {
+            const divide = expr.operator === "/";
+            const overflows = lv === -2147483648 && rv === -1;
+            if (evaluated && (rv === 0 || overflows)) {
+              const message = overflows
+                ? "Arithmetic overflow"
+                : divide ? "Division by zero in global initializer." : "Modulo by zero in global initializer.";
+              diagnostics.push(createDiagnostic(message, expr, "semantic"));
               return { ok: false, kind: "int", typeName: "int", value: 0 };
             }
-            return { ok: true, kind: "int", typeName: "int", value: (lv / rv) | 0 };
-          case "%":
-            if (rv === 0) {
-              diagnostics.push(createDiagnostic("Modulo by zero in global initializer.", expr, "semantic"));
-              return { ok: false, kind: "int", typeName: "int", value: 0 };
-            }
-            return { ok: true, kind: "int", typeName: "int", value: (lv % rv) | 0 };
+            const value = divide ? lv / rv : lv % rv;
+            return { ok: true, kind: "int", typeName: "int", value: value | 0 };
+          }
           case "&": return { ok: true, kind: "int", typeName: "int", value: (lv & rv) | 0 };
           case "|": return { ok: true, kind: "int", typeName: "int", value: (lv | rv) | 0 };
           case "^": return { ok: true, kind: "int", typeName: "int", value: (lv ^ rv) | 0 };
@@ -3346,26 +1878,25 @@
         } else if (globalDecl.initializer.type !== "array_initializer") {
           diagnostics.push(createDiagnostic("Aggregate declarations require brace-based initializer lists.", globalDecl.initializer, "semantic"));
         } else {
-          const flatElements = flattenArrayInitializerElements(globalDecl.initializer, []);
+          const { elements, used, overflow } = layoutArrayInitializer(globalDecl.initializer, normalizedShape);
           const aggregateCapacity = byteArrayStorage ? (globalDecl.arrayLength | 0) : arraySlotCount;
-          if (flatElements.length > aggregateCapacity) {
+          if (overflow || used > aggregateCapacity) {
             diagnostics.push(createDiagnostic(translateText("Initializer has more elements than array '{name}' capacity.", { name: globalDecl.name }), globalDecl.initializer, "semantic"));
           }
-          const foldedElements = [];
-          flatElements.forEach((element) => {
+          globalDecl._staticInitElements = elements.map((element) => {
             const evaluated = evaluateStaticExpression(element, globalDecl);
-            foldedElements.push(evaluated);
-            if (!evaluated.ok) return;
-            const inferredType = evaluated.kind === "string" ? "string" : normalizeTypeName(evaluated.typeName || "int");
-            if (!typeCompatibleProfile(declarationType, inferredType)) {
-              diagnostics.push(createDiagnostic(
-                translateText("Array '{name}' element initializer type '{inferredType}' is incompatible with '{declarationType}'.", { name: globalDecl.name, inferredType, declarationType }),
-                element,
-                "semantic"
-              ));
+            if (evaluated.ok) {
+              const inferredType = evaluated.kind === "string" ? "string" : normalizeTypeName(evaluated.typeName || "int");
+              if (!typeCompatibleProfile(resolvedDeclType, resolveAliasType(inferredType))) {
+                diagnostics.push(createDiagnostic(
+                  translateText("Array '{name}' element initializer type '{inferredType}' is incompatible with '{declarationType}'.", { name: globalDecl.name, inferredType, declarationType }),
+                  element,
+                  "semantic"
+                ));
+              }
             }
+            return evaluated;
           });
-          globalDecl._staticInitElements = foldedElements;
         }
       } else if (globalDecl.initializer) {
         if (globalDecl.initializer.type === "array_initializer") {
@@ -3374,7 +1905,7 @@
           const evaluated = evaluateStaticExpression(globalDecl.initializer, globalDecl);
           if (evaluated.ok) {
             const inferredType = evaluated.kind === "string" ? "string" : normalizeTypeName(evaluated.typeName || "int");
-            if (!typeCompatibleProfile(declarationType, inferredType)) {
+            if (!typeCompatibleProfile(resolvedDeclType, resolveAliasType(inferredType))) {
               diagnostics.push(createDiagnostic(
                 translateText("Cannot initialize global '{name}' of type '{declarationType}' with '{inferredType}'.", { name: globalDecl.name, declarationType, inferredType }),
                 globalDecl,
@@ -3402,6 +1933,10 @@
         byteArrayStorage
       };
       globalTable.set(globalDecl.name, info);
+      if (info.kind === "pointer") {
+        trackPointer(info, null, globalDecl.initializer || null);
+        globalDecl._pointerBinding = info;
+      }
       if (info.isConst && !isArray) {
         if (globalDecl._staticInit) {
           globalConstTable.set(globalDecl.name, { ...globalDecl._staticInit });
@@ -3427,7 +1962,18 @@
     function bindFunction(fn) {
       const scopeStack = [];
       let nextSlot = 0;
+      let unevaluatedOperandDepth = 0;
       const contractOldCaptures = [];
+
+      const checkFunctionDefinition = (signature, node) => {
+        if (signature.defined || unevaluatedOperandDepth > 0) return;
+        diagnostics.push(createDiagnostic(
+          translateText("Missing definition for declared function '{name}'.", { name: signature.name }),
+          node,
+          "semantic",
+          { code: "MC_FUNCTION_NOT_DEFINED" }
+        ));
+      };
 
       const pushScope = () => scopeStack.push(new Map());
       const popScope = () => scopeStack.pop();
@@ -3548,18 +2094,6 @@
         return null;
       };
 
-      const inferPointerBound = (exprNode) => {
-        if (!exprNode || typeof exprNode !== "object") return 0;
-        if (Number.isFinite(exprNode.boundLength) && (exprNode.boundLength | 0) > 0) {
-          return exprNode.boundLength | 0;
-        }
-        if (exprNode.type === "alloc_array") {
-          const staticLen = extractStaticInt(exprNode.length);
-          if (Number.isFinite(staticLen) && staticLen > 0) return staticLen | 0;
-        }
-        return 0;
-      };
-
       function bindExpr(expr, exprOptions = {}) {
         if (!expr || typeof expr !== "object") return "int";
         if (expr.type === "identifier") {
@@ -3582,6 +2116,7 @@
             expr.isConst = symbol.isConst === true;
             expr.byteArrayStorage = symbol.byteArrayStorage === true;
             expr.inferredType = symbol.typeName;
+            if (symbol.pointerValues) expr._pointerBinding = symbol;
             if (Number.isFinite(symbol.boundLength) && (symbol.boundLength | 0) > 0) {
               expr.boundLength = symbol.boundLength | 0;
             }
@@ -3603,6 +2138,7 @@
           }
           const functionSignature = signatureTable.get(String(expr.name || ""));
           if (nativeSubsetEnabled && functionSignature && functionSignature.intrinsic !== true) {
+            checkFunctionDefinition(functionSignature, expr);
             expr.inferredType = functionPointerTypeName(functionSignature.returnType || "int", functionSignature.paramTypes || []);
             expr.symbolKind = "function";
             expr.functionLabel = String(expr.name || "");
@@ -3694,6 +2230,7 @@
           if (pointerTarget) {
             expr.inferredType = dereferenceTypeName(targetResolvedType);
             expr.memoryAccessBytes = pointerElementAccessBytes(targetResolvedType);
+            expr.pointerIndex = true;
             expr.canLoadBoundFromHeader = nativeSubsetEnabled !== true;
             const pointerBound = Number.isFinite(expr.target?.boundLength) ? (expr.target.boundLength | 0) : 0;
             if (pointerBound > 0) expr.boundLength = pointerBound;
@@ -3725,7 +2262,9 @@
           let measuredType = expr.typeName;
           let elementCount = 1;
           if (!measuredType && expr.operand) {
+            unevaluatedOperandDepth += 1;
             measuredType = bindExpr(expr.operand, { allowArrayReference: true });
+            unevaluatedOperandDepth -= 1;
             const shape = normalizeArrayShape(expr.operand.arrayShape, []);
             if (shape.length) {
               elementCount = shape.reduce((total, dimension) => (
@@ -3800,6 +2339,9 @@
             : Math.max(1, expr.elementWordSize) * 4;
           expr.inferredType = pointerTypeName(allocType, 1);
           expr.symbolKind = "pointer";
+          if (expr.length?.type === "literal" && expr.length.value >= 0) {
+            expr.allocationLength = expr.length.value;
+          }
           return expr.inferredType;
         }
         if (expr.type === "member") {
@@ -3857,6 +2399,7 @@
                 }
                 expr.argument.symbolKind = symbol.kind;
                 expr.argument.isConst = symbol.isConst === true;
+                if (symbol.pointerValues) symbol.pointerAddressTaken = true;
                 if (symbol.kind === "array" || symbol.kind === "array_ref") {
                   diagnostics.push(createDiagnostic("Unary '&' cannot take the address of an array identifier.", expr, "semantic"));
                 }
@@ -4010,12 +2553,9 @@
             diagnostics.push(createDiagnostic("Assignment target must be an lvalue (identifier/index/member/*ptr).", expr.target || expr, "semantic"));
           }
           const valueType = bindExpr(expr.value, { allowArrayDecay: nativeSubsetEnabled === true });
-          if (assignmentOperator === "=" && targetSymbol && targetSymbol.kind === "pointer") {
-            const inferredBound = inferPointerBound(expr.value);
-            targetSymbol.boundLength = inferredBound > 0 ? inferredBound : 0;
-            targetSymbol.boundSlot = Number.isFinite(expr.value?.boundSlot) ? (expr.value.boundSlot | 0) : null;
-            expr.target.boundLength = targetSymbol.boundLength;
-            expr.target.boundSlot = targetSymbol.boundSlot;
+          if (targetSymbol?.pointerValues) {
+            targetSymbol.pointerValues.push(assignmentOperator === "=" ? expr.value : undefined);
+            expr.target._pointerBinding = targetSymbol;
           }
           if (isLargeStructTypeName(targetType) && expr.target?.type === "identifier") {
             diagnostics.push(createDiagnostic(
@@ -4053,6 +2593,7 @@
           }
           expr.operator = assignmentOperator;
           expr.inferredType = targetType;
+          expr.compoundWrapsByte = assignmentOperator !== "=" && resolveAliasType(targetType) === "char";
           return targetType;
         }
         if (expr.type === "update") {
@@ -4076,6 +2617,10 @@
               expr.target.symbolKind = symbol.kind;
               expr.target.isConst = symbol.isConst === true;
               targetType = symbol.typeName;
+              if (symbol.pointerValues) {
+                symbol.pointerValues.push(undefined);
+                expr.target._pointerBinding = symbol;
+              }
               if (symbol.kind === "array" || symbol.kind === "array_ref") {
                 diagnostics.push(createDiagnostic("Update target cannot be an array identifier.", expr.target, "semantic"));
               }
@@ -4106,6 +2651,7 @@
           expr.operator = updateOperator === "--" ? "--" : "++";
           expr.isPostfix = expr.isPostfix === true;
           expr.inferredType = targetType;
+          expr.updateWrapsByte = resolvedTargetType === "char";
           expr.updateStepBytes = pointerUpdateAllowed
             ? pointerElementAccessBytes(resolvedTargetType)
             : 1;
@@ -4377,6 +2923,7 @@
             expr.inferredType = "int";
             return "int";
           }
+          checkFunctionDefinition(signature, expr);
           expr.signature = signature;
           if (callIndirect) expr.signature.callIndirect = true;
           const requiredSubset = normalizeSubsetName(signature.minSubset || "C0-S0");
@@ -4594,6 +3141,10 @@
             stmt.isConst = symbol.isConst === true;
             stmt.boundLength = Number.isFinite(symbol.boundLength) ? (symbol.boundLength | 0) : 0;
             stmt.byteArrayStorage = symbol.byteArrayStorage === true;
+            if (symbol.kind === "pointer") {
+              trackPointer(symbol, fn, stmt.initializer || null);
+              stmt._pointerBinding = symbol;
+            }
           }
           if (stmt.initializer) {
             if (isAggregate) {
@@ -4609,12 +3160,13 @@
               } else if (stmt.initializer.type !== "array_initializer") {
                 diagnostics.push(createDiagnostic("Aggregate declarations require brace-based initializer lists.", stmt.initializer, "semantic"));
               } else {
-                const flatElements = flattenArrayInitializerElements(stmt.initializer, []);
+                const { elements, used, overflow } = layoutArrayInitializer(stmt.initializer, normalizedShape);
                 const aggregateCapacity = byteArrayStorage ? (stmt.arrayLength | 0) : slotCount;
-                if (flatElements.length > aggregateCapacity) {
+                if (overflow || used > aggregateCapacity) {
                   diagnostics.push(createDiagnostic(translateText("Initializer has more elements than array '{name}' capacity.", { name: stmt.name }), stmt.initializer, "semantic"));
                 }
-                flatElements.forEach((element) => {
+                stmt._arrayInitElements = elements;
+                elements.forEach((element) => {
                   const elementType = bindExpr(element);
                   if (!typeCompatibleProfile(stmt.valueType || declarationType, elementType)) {
                     diagnostics.push(createDiagnostic(
@@ -4637,20 +3189,8 @@
                     "semantic"
                   ));
                 }
-                if (symbol && symbol.kind === "pointer") {
-                  const inferredBound = inferPointerBound(stmt.initializer);
-                  symbol.boundLength = inferredBound > 0 ? inferredBound : 0;
-                  symbol.boundSlot = Number.isFinite(stmt.initializer?.boundSlot) ? (stmt.initializer.boundSlot | 0) : null;
-                  stmt.boundLength = symbol.boundLength;
-                  stmt.boundSlot = symbol.boundSlot;
-                }
               }
             }
-          } else if (symbol && symbol.kind === "pointer") {
-            symbol.boundLength = 0;
-            symbol.boundSlot = null;
-            stmt.boundLength = 0;
-            stmt.boundSlot = null;
           }
           if (symbol && byteArrayStorage) {
             symbol.boundLength = stmt.arrayLength | 0;
@@ -4920,6 +3460,10 @@
           param.isConst = symbol.isConst === true;
           param.symbolKind = symbol.kind;
           param.arrayShape = normalizeArrayShape(symbol.arrayShape, paramShape);
+          if (symbol.kind === "pointer") {
+            trackPointer(symbol, fn, undefined);
+            param._pointerBinding = symbol;
+          }
           if (param.declarationKind === "array") {
             symbol.boundSlot = nextSlot;
             nextSlot += 1;
@@ -5132,6 +3676,7 @@
           return intersectInitState(thenState, elseState);
         }
         if (stmt.type === "while") {
+          (stmt.invariants || []).forEach((expression) => analyzeExprInitialization(expression, state));
           analyzeExprInitialization(stmt.condition, state);
           analyzeStmtInitialization(stmt.body, cloneInitState(state));
           return state;
@@ -5147,6 +3692,7 @@
               analyzeExprInitialization(stmt.init, loopEntryState);
             }
           }
+          (stmt.invariants || []).forEach((expression) => analyzeExprInitialization(expression, loopEntryState));
           if (stmt.condition) analyzeExprInitialization(stmt.condition, loopEntryState);
           const bodyState = analyzeStmtInitialization(stmt.body, cloneInitState(loopEntryState));
           if (stmt.update) analyzeExprInitialization(stmt.update, bodyState);
@@ -5227,6 +3773,7 @@
     }
 
     functions.forEach((fn) => bindFunction(fn));
+    planPointerBounds(pointerBindings);
     programAst._globalSymbols = globalTable;
     programAst._structTable = structTable;
     programAst._typedefTable = typedefTable;
@@ -5239,2433 +3786,22 @@
     };
   }
 
-  function alignTo(value, alignment) {
-    const mod = value % alignment;
-    return mod === 0 ? value : value + (alignment - mod);
-  }
-
-  function stringToByteList(value) {
-    const text = String(value ?? "");
-    const bytes = [];
-    for (let i = 0; i < text.length; i += 1) {
-      bytes.push(text.charCodeAt(i) & 0xff);
-    }
-    bytes.push(0);
-    return bytes;
-  }
-
-  function createTypeResolver(typedefTable = null) {
-    return function resolveTypeName(typeName, depth = 0) {
-      const normalized = normalizeTypeName(typeName);
-      if (depth > 32) return normalized;
-      const pointerMatch = normalized.match(/^(.*?)(\*+)$/);
-      if (pointerMatch) {
-        const base = resolveTypeName(pointerMatch[1], depth + 1);
-        return `${base}${pointerMatch[2]}`;
-      }
-      if (typedefTable && typeof typedefTable.get === "function" && typedefTable.has(normalized)) {
-        return resolveTypeName(typedefTable.get(normalized), depth + 1);
-      }
-      return normalized;
-    };
-  }
-
-  function collectStringDefaultWordOffsets(typeName, structTable = null, resolveTypeName = createTypeResolver(), seen = new Set()) {
-    const resolved = resolveTypeName(typeName);
-    if (resolved === "string") return [0];
-    if (!isStructTypeName(resolved)) return [];
-    const structName = resolved.replace(/^struct\s+/, "");
-    if (seen.has(structName)) return [];
-    seen.add(structName);
-    const structInfo = structTable && typeof structTable.get === "function"
-      ? structTable.get(structName)
-      : null;
-    if (!structInfo || !(structInfo.fields instanceof Map)) {
-      seen.delete(structName);
-      return [];
-    }
-    const offsets = [];
-    structInfo.fields.forEach((field) => {
-      const nestedOffsets = collectStringDefaultWordOffsets(field.typeName, structTable, resolveTypeName, seen);
-      nestedOffsets.forEach((offset) => {
-        offsets.push(((field.offsetWords | 0) + (offset | 0)) | 0);
-      });
-    });
-    seen.delete(structName);
-    return Array.from(new Set(offsets)).sort((left, right) => left - right);
-  }
-
-  function defaultScalarWordForType(typeName, emitter, typedefTable = null) {
-    const resolveTypeName = createTypeResolver(typedefTable);
-    const resolved = resolveTypeName(typeName);
-    if (resolved === "string") return emitter.internStringLiteral("");
-    return 0;
-  }
-
-  function emitStoreWordLiteralAtFrame(frameOffsetBytes, wordValue, context, node) {
-    const emitter = context.emitter;
-    if (typeof wordValue === "string") {
-      const reg = allocReg(context, node);
-      emitter.emit(`  la ${reg}, ${wordValue}`);
-      emitter.emit(`  sw ${reg}, ${frameOffsetBytes}($fp)`);
-      freeReg(context, reg);
-      return;
-    }
-    if ((Number(wordValue) | 0) === 0) {
-      emitter.emit(`  sw $zero, ${frameOffsetBytes}($fp)`);
-      return;
-    }
-    const reg = allocReg(context, node);
-    emitter.emit(`  li ${reg}, ${Number(wordValue) | 0}`);
-    emitter.emit(`  sw ${reg}, ${frameOffsetBytes}($fp)`);
-    freeReg(context, reg);
-  }
-
-  function emitStoreByteLiteralAtFrame(frameOffsetBytes, byteValue, context, node) {
-    const emitter = context.emitter;
-    const normalized = Number(byteValue) & 0xff;
-    if (normalized === 0) {
-      emitter.emit(`  sb $zero, ${frameOffsetBytes}($fp)`);
-      return;
-    }
-    const reg = allocReg(context, node);
-    emitter.emit(`  li ${reg}, ${normalized}`);
-    emitter.emit(`  sb ${reg}, ${frameOffsetBytes}($fp)`);
-    freeReg(context, reg);
-  }
-
-  function emitStoreWordLiteralAtAddress(addressReg, offsetBytes, wordValue, context, node) {
-    const emitter = context.emitter;
-    if (typeof wordValue === "string") {
-      const reg = allocReg(context, node);
-      emitter.emit(`  la ${reg}, ${wordValue}`);
-      emitter.emit(`  sw ${reg}, ${offsetBytes}(${addressReg})`);
-      freeReg(context, reg);
-      return;
-    }
-    if ((Number(wordValue) | 0) === 0) {
-      emitter.emit(`  sw $zero, ${offsetBytes}(${addressReg})`);
-      return;
-    }
-    const reg = allocReg(context, node);
-    emitter.emit(`  li ${reg}, ${Number(wordValue) | 0}`);
-    emitter.emit(`  sw ${reg}, ${offsetBytes}(${addressReg})`);
-    freeReg(context, reg);
-  }
-
-  function emitStringDefaultWordsAtFrame(baseOffsetBytes, slotCountWords, elementWordSize, stringOffsets, context, node) {
-    if (!Array.isArray(stringOffsets) || stringOffsets.length === 0) return;
-    const elementWords = Math.max(1, Number(elementWordSize || 1) | 0);
-    const slotCount = Math.max(1, Number(slotCountWords || 1) | 0);
-    const elementCount = Math.max(1, Math.floor(slotCount / elementWords));
-    const emptyStringLabel = context.emitter.internStringLiteral("");
-    for (let elementIndex = 0; elementIndex < elementCount; elementIndex += 1) {
-      for (let i = 0; i < stringOffsets.length; i += 1) {
-        const slotOffset = ((elementIndex * elementWords) + (stringOffsets[i] | 0)) | 0;
-        emitStoreWordLiteralAtFrame(baseOffsetBytes + (slotOffset * 4), emptyStringLabel, context, node);
-      }
-    }
-  }
-
-  function emitStringDefaultWordsAtAddress(baseAddressReg, stringOffsets, context, node) {
-    if (!Array.isArray(stringOffsets) || stringOffsets.length === 0) return;
-    const emptyStringLabel = context.emitter.internStringLiteral("");
-    for (let i = 0; i < stringOffsets.length; i += 1) {
-      emitStoreWordLiteralAtAddress(baseAddressReg, (stringOffsets[i] | 0) * 4, emptyStringLabel, context, node);
-    }
-  }
-
-  function emitStringDefaultWordsInArray(baseAddressReg, lengthReg, elementWordSize, stringOffsets, context, node, labelPrefix = "string_defaults") {
-    if (!Array.isArray(stringOffsets) || stringOffsets.length === 0) return;
-    const emitter = context.emitter;
-    const cursorReg = allocReg(context, node);
-    const remainingReg = allocReg(context, node);
-    const emptyStringReg = allocReg(context, node);
-    const loopLabel = emitter.createLabel(`${labelPrefix}_loop`);
-    const endLabel = emitter.createLabel(`${labelPrefix}_end`);
-    emitter.emit(`  move ${cursorReg}, ${baseAddressReg}`);
-    emitter.emit(`  move ${remainingReg}, ${lengthReg}`);
-    emitter.emit(`  la ${emptyStringReg}, ${emitter.internStringLiteral("")}`);
-    emitter.emit(`${loopLabel}:`);
-    emitter.emit(`  beq ${remainingReg}, $zero, ${endLabel}`);
-    emitter.emit("  nop");
-    for (let i = 0; i < stringOffsets.length; i += 1) {
-      emitter.emit(`  sw ${emptyStringReg}, ${(stringOffsets[i] | 0) * 4}(${cursorReg})`);
-    }
-    emitter.emit(`  addiu ${cursorReg}, ${cursorReg}, ${(Math.max(1, Number(elementWordSize || 1) | 0) * 4) | 0}`);
-    emitter.emit(`  addiu ${remainingReg}, ${remainingReg}, -1`);
-    emitter.emit(`  b ${loopLabel}`);
-    emitter.emit("  nop");
-    emitter.emit(`${endLabel}:`);
-    freeReg(context, emptyStringReg);
-    freeReg(context, remainingReg);
-    freeReg(context, cursorReg);
-  }
-
-  function foldStaticInitializerToWord(node, emitter, fallback = 0) {
-    if (!node || typeof node !== "object") return fallback | 0;
-    if (node.type === "literal") return Number(node.value) | 0;
-    if (node.type === "null_literal") return 0;
-    if (node.type === "string_literal") return emitter.internStringLiteral(node.value || "");
-    if (node.type === "cast") {
-      const raw = foldStaticInitializerToWord(node.expression, emitter, fallback);
-      if (typeof raw === "string") return raw;
-      const targetType = normalizeTypeName(node.targetType || "int");
-      if (targetType === "bool") return (raw | 0) === 0 ? 0 : 1;
-      if (targetType === "char") return (raw | 0) & 0xff;
-      return raw | 0;
-    }
-    if (node.type === "unary") {
-      const raw = foldStaticInitializerToWord(node.argument, emitter, fallback);
-      if (typeof raw === "string") return fallback | 0;
-      if (node.operator === "-") return (-(raw | 0)) | 0;
-      if (node.operator === "+") return raw | 0;
-      if (node.operator === "~") return (~(raw | 0)) | 0;
-      if (node.operator === "!") return ((raw | 0) === 0) ? 1 : 0;
-      return raw | 0;
-    }
-    return fallback | 0;
-  }
-
-  function staticInitValueToWord(staticInit, emitter, fallback = 0) {
-    if (!staticInit || typeof staticInit !== "object") return fallback | 0;
-    if (staticInit.kind === "string") return emitter.internStringLiteral(staticInit.value || "");
-    return Number(staticInit.value) | 0;
-  }
-
-  function emitGlobalDeclaration(globalDecl, emitter) {
-    if (!globalDecl || typeof globalDecl !== "object") return;
-    const label = String(globalDecl.globalLabel || globalDecl.name || "__global");
-    const shape = normalizeArrayShape(globalDecl.arrayShape, [Number(globalDecl.arrayLength || globalDecl.slotCount || 1) | 0]);
-    const slotCount = Math.max(1, Number(globalDecl.slotCount || arrayShapeProduct(shape) || globalDecl.arrayLength || 1) | 0);
-    const isArray = globalDecl.declarationKind === "array" || globalDecl.symbolKind === "array";
-    const typedefTable = globalDecl._typedefTable || null;
-    const structTable = globalDecl._structTable || null;
-    const resolveTypeName = createTypeResolver(typedefTable);
-    const declarationType = resolveTypeName(globalDecl.valueType || "int");
-    const elementWordSize = Math.max(1, Number(globalDecl.elementWordSize || 1) | 0);
-    const stringOffsets = collectStringDefaultWordOffsets(declarationType, structTable, resolveTypeName);
-    const stringOffsetSet = new Set(stringOffsets);
-    const emptyStringLabel = stringOffsets.length > 0 ? emitter.internStringLiteral("") : null;
-    const initializer = globalDecl.initializer;
-    const staticInit = globalDecl._staticInit;
-    const staticInitElements = Array.isArray(globalDecl._staticInitElements) ? globalDecl._staticInitElements : null;
-
-    if (globalDecl.byteArrayStorage === true) {
-      const byteCapacity = Math.max(1, Number(shape[0] || globalDecl.arrayLength || 1) | 0);
-      const bytes = [];
-      if (typeof globalDecl._byteArrayStringInit === "string") {
-        stringToByteList(globalDecl._byteArrayStringInit).forEach((entry) => bytes.push(Number(entry) & 0xff));
-      } else if ((initializer && initializer.type === "array_initializer") || staticInitElements) {
-        const elements = staticInitElements || flattenArrayInitializerElements(initializer, []);
-        for (let i = 0; i < elements.length; i += 1) {
-          const value = staticInitElements
-            ? staticInitValueToWord(elements[i], emitter, 0)
-            : foldStaticInitializerToWord(elements[i], emitter, 0);
-          bytes.push(Number(value) & 0xff);
-        }
-      }
-      const writeCount = Math.min(byteCapacity, bytes.length);
-      emitter.emit(`${label}:`);
-      if (writeCount > 0) {
-        emitter.emit(`  .byte ${bytes.slice(0, writeCount).join(", ")}`);
-      }
-      if (byteCapacity > writeCount) {
-        emitter.emit(`  .space ${byteCapacity - writeCount}`);
-      }
-      return;
-    }
-
-    if (!isArray) {
-      if (slotCount > 1) {
-        emitter.emit(`${label}:`);
-        if (initializer && initializer.type === "array_initializer") {
-          const elements = flattenArrayInitializerElements(initializer, []);
-          const writeCount = Math.min(slotCount, elements.length);
-          for (let i = 0; i < writeCount; i += 1) {
-            const folded = foldStaticInitializerToWord(elements[i], emitter, 0);
-            emitter.emit(`  .word ${folded}`);
-          }
-          for (let i = writeCount; i < slotCount; i += 1) {
-            emitter.emit(`  .word ${stringOffsetSet.has(i) ? emptyStringLabel : 0}`);
-          }
-        } else {
-          for (let i = 0; i < slotCount; i += 1) {
-            emitter.emit(`  .word ${stringOffsetSet.has(i) ? emptyStringLabel : 0}`);
-          }
-        }
-        return;
-      }
-      const folded = staticInit
-        ? staticInitValueToWord(staticInit, emitter, 0)
-        : (initializer ? foldStaticInitializerToWord(initializer, emitter, 0) : defaultScalarWordForType(declarationType, emitter, typedefTable));
-      emitter.emit(`${label}: .word ${folded}`);
-      return;
-    }
-
-    emitter.emit(`${label}:`);
-    if ((initializer && initializer.type === "array_initializer") || staticInitElements) {
-      const elements = (initializer && initializer.type === "array_initializer")
-        ? flattenArrayInitializerElements(initializer, [])
-        : [];
-      const foldedElements = staticInitElements || elements.map((entry) => ({
-        kind: typeof entry === "string" ? "string" : "int",
-        value: entry
-      }));
-      const writeCount = Math.min(slotCount, foldedElements.length);
-      for (let i = 0; i < writeCount; i += 1) {
-        const folded = staticInitElements
-          ? staticInitValueToWord(foldedElements[i], emitter, 0)
-          : foldStaticInitializerToWord(elements[i], emitter, 0);
-        emitter.emit(`  .word ${folded}`);
-      }
-      for (let i = writeCount; i < slotCount; i += 1) {
-        emitter.emit(`  .word ${stringOffsetSet.has(i % elementWordSize) ? emptyStringLabel : 0}`);
-      }
-      return;
-    }
-
-    if (initializer) {
-      const folded = foldStaticInitializerToWord(initializer, emitter, 0);
-      emitter.emit(`  .word ${folded}`);
-      for (let i = 1; i < slotCount; i += 1) {
-        emitter.emit(`  .word ${stringOffsetSet.has(i % elementWordSize) ? emptyStringLabel : 0}`);
-      }
-      return;
-    }
-
-    if (stringOffsets.length > 0) {
-      for (let i = 0; i < slotCount; i += 1) {
-        emitter.emit(`  .word ${stringOffsetSet.has(i % elementWordSize) ? emptyStringLabel : 0}`);
-      }
-      return;
-    }
-
-    emitter.emit(`  .space ${slotCount * 4}`);
-  }
-
-  function createEmitter() {
-    const lines = [];
-    const stringPool = new Map();
-    let labelCounter = 0;
-    let stringCounter = 0;
-    return {
-      emit(line = "") {
-        lines.push(String(line));
-      },
-      internStringLiteral(value = "") {
-        const key = String(value ?? "");
-        if (stringPool.has(key)) return stringPool.get(key);
-        const label = `__str_${stringCounter}`;
-        stringCounter += 1;
-        stringPool.set(key, label);
-        return label;
-      },
-      createLabel(prefix = "L") {
-        const safePrefix = String(prefix || "L").replace(/[^A-Za-z0-9_]/g, "_");
-        const label = `${safePrefix}_${labelCounter}`;
-        labelCounter += 1;
-        return label;
-      },
-      toString() {
-        const out = [...lines];
-        if (stringPool.size > 0) {
-          out.push("");
-          out.push(".data");
-          stringPool.forEach((label, value) => {
-            out.push("  .align 2");
-            out.push(`${label}: .byte ${stringToByteList(value).join(", ")}`);
-          });
-        }
-        return `${out.join("\n")}\n`;
-      }
-    };
-  }
-
-  function collectReachableFunctions(programAst) {
-    const functions = Array.isArray(programAst?.functions) ? [...programAst.functions] : [];
-    const globals = Array.isArray(programAst?.globals) ? [...programAst.globals] : [];
-    const functionMap = new Map();
-    const functionNames = new Set();
-    functions.forEach((fn) => {
-      const name = String(fn?.name || "");
-      if (!name) return;
-      functionMap.set(name, fn);
-      functionNames.add(name);
-    });
-    if (functions.length === 0) return functions;
-
-    const addressTakenNames = new Set();
-
-    function walkNode(node, visitor, seen = new Set()) {
-      if (!node || typeof node !== "object") return;
-      if (seen.has(node)) return;
-      seen.add(node);
-      visitor(node);
-      if (Array.isArray(node)) {
-        node.forEach((entry) => walkNode(entry, visitor, seen));
-        return;
-      }
-      Object.keys(node).forEach((key) => {
-        if (key.startsWith("_")) return;
-        const value = node[key];
-        if (!value || typeof value !== "object") return;
-        walkNode(value, visitor, seen);
-      });
-    }
-
-    function analyzeReferences(rootNode) {
-      const directRefs = new Set();
-      let hasIndirectCall = false;
-      walkNode(rootNode, (node) => {
-        if (!node || typeof node !== "object") return;
-        if (node.type === "call") {
-          if (typeof node.callee === "string" && functionNames.has(node.callee)) {
-            directRefs.add(node.callee);
-          }
-          if (node.callIndirect === true || node.indirectCallee || node.calleeExpr) {
-            hasIndirectCall = true;
-          }
-        }
-        if (node.type === "identifier" && node.symbolKind === "function" && functionNames.has(node.name)) {
-          directRefs.add(node.name);
-          addressTakenNames.add(node.name);
-        }
-      });
-      return { directRefs, hasIndirectCall };
-    }
-
-    const rootRefs = analyzeReferences(globals);
-    const rootNames = new Set();
-    if (functionMap.has("main")) rootNames.add("main");
-    rootRefs.directRefs.forEach((name) => rootNames.add(name));
-
-    const analysisByName = new Map();
-    functions.forEach((fn) => {
-      analysisByName.set(fn.name, analyzeReferences(fn));
-    });
-
-    const reachable = new Set(rootNames);
-    const queue = [...rootNames];
-    while (queue.length > 0) {
-      const name = queue.shift();
-      const analysis = analysisByName.get(name);
-      if (!analysis) continue;
-      analysis.directRefs.forEach((refName) => {
-        if (reachable.has(refName)) return;
-        reachable.add(refName);
-        queue.push(refName);
-      });
-      if (analysis.hasIndirectCall) {
-        functions.forEach((fn) => {
-          if (reachable.has(fn.name)) return;
-          reachable.add(fn.name);
-          queue.push(fn.name);
-        });
-      }
-    }
-
-    if (rootRefs.hasIndirectCall) {
-      functions.forEach((fn) => reachable.add(fn.name));
-    } else {
-      addressTakenNames.forEach((name) => {
-        if (reachable.has(name)) return;
-        reachable.add(name);
-      });
-    }
-
-    return functions.filter((fn) => reachable.has(fn.name));
-  }
-
-  function generateProgram(programAst, options = {}) {
-    const emitter = createEmitter();
-    const functions = collectReachableFunctions(programAst);
-    const globals = Array.isArray(programAst?.globals) ? [...programAst.globals] : [];
-    const structTable = programAst?._structTable || null;
-    const typedefTable = programAst?._typedefTable || null;
-    const emitComments = options.emitComments !== false;
-    const orderedFunctions = functions.sort((left, right) => {
-      if (left?.name === "main") return -1;
-      if (right?.name === "main") return 1;
-      return String(left?.name || "").localeCompare(String(right?.name || ""));
-    });
-
-    if (emitComments) {
-      emitter.emit("# Mini-C C0 phase 5 generated MIPS");
-      emitter.emit(`# source: ${String(options.sourceName || "program.c")}`);
-      emitter.emit(`# subset: ${String(options.subset || "C0-S4")}`);
-      emitter.emit(`# abi: ${String(options.targetAbi || "o32").toLowerCase()}`);
-    }
-    if (globals.length > 0) {
-      emitter.emit(".data");
-      globals.forEach((globalDecl) => {
-        globalDecl._structTable = structTable;
-        globalDecl._typedefTable = typedefTable;
-        emitGlobalDeclaration(globalDecl, emitter);
-      });
-      emitter.emit("");
-    }
-    emitter.emit(".text");
-    emitter.emit(".globl main");
-    emitter.emit("");
-
-    orderedFunctions.forEach((fn) => {
-      fn._structTable = structTable;
-      fn._typedefTable = typedefTable;
-      emitFunction(fn, emitter);
-    });
-    return emitter.toString();
-  }
-
-  function emitFunction(fn, emitter) {
-    if (!fn || typeof fn !== "object" || !fn._bind) return;
-    const bind = fn._bind;
-    const localBytes = (bind.localSlotCount || 0) * 4;
-    const tempWords = Math.max(1, bind.maxTempWords || 0);
-    const tempBytes = tempWords * 4;
-    const savedFpOffset = localBytes + tempBytes;
-    const savedRaOffset = savedFpOffset + 4;
-    const frameBytes = alignTo(savedRaOffset + 4, 8);
-    const returnLabel = `__ret_${String(fn.name || "fn").replace(/[^A-Za-z0-9_]/g, "_")}`;
-
-    const context = {
-      emitter,
-      fn,
-      bind,
-      frameBytes,
-      tempBaseOffset: localBytes,
-      tempWords,
-      tempDepth: 0,
-      usedRegs: new Set(),
-      loopStack: [],
-      returnLabel,
-      contractResultSlot: Number.isFinite(bind.contractResultSlot) ? (bind.contractResultSlot | 0) : null,
-      structTable: fn._structTable || null,
-      typedefTable: fn._typedefTable || null
-    };
-
-    emitter.emit(`${fn.name}:`);
-    emitter.emit(`  addiu $sp, $sp, -${frameBytes}`);
-    emitter.emit(`  sw $fp, ${savedFpOffset}($sp)`);
-    emitter.emit(`  sw $ra, ${savedRaOffset}($sp)`);
-    emitter.emit("  move $fp, $sp");
-
-    const incomingEntries = [];
-    (fn.params || []).forEach((param) => {
-      incomingEntries.push({ slot: param.slot || 0 });
-      if (Number.isFinite(param.boundSlot)) incomingEntries.push({ slot: param.boundSlot | 0 });
-    });
-
-    incomingEntries.forEach((entry, index) => {
-      const slotOffset = (entry.slot || 0) * 4;
-      if (index < 4) {
-        emitter.emit(`  sw $a${index}, ${slotOffset}($fp)`);
-        return;
-      }
-      const incomingOffset = frameBytes + ((index - 4) * 4);
-      emitter.emit(`  lw $t0, ${incomingOffset}($sp)`);
-      emitter.emit(`  sw $t0, ${slotOffset}($fp)`);
-    });
-
-    (bind.contractOldCaptures || []).forEach((capture) => {
-      if (!capture || !Number.isFinite(capture.slot)) return;
-      const reg = emitExpression(capture.expr, context);
-      emitter.emit(`  sw ${reg}, ${(capture.slot | 0) * 4}($fp)`);
-      freeReg(context, reg);
-    });
-
-    (fn.contracts?.requires || []).forEach((expr) => emitContractCheck(expr, context, "require_ok"));
-
-    emitStatement(fn.body, context);
-
-    if (fn.name !== "main" && bind.returnType === "int") {
-      emitter.emit("  move $v0, $zero");
-    }
-    emitter.emit(`  b ${returnLabel}`);
-    emitter.emit("  nop");
-
-    emitter.emit(`${returnLabel}:`);
-    if (context.contractResultSlot != null) {
-      emitter.emit(`  sw $v0, ${(context.contractResultSlot | 0) * 4}($fp)`);
-    }
-    (fn.contracts?.ensures || []).forEach((expr) => emitContractCheck(expr, context, "ensure_ok"));
-    if (context.contractResultSlot != null) {
-      emitter.emit(`  lw $v0, ${(context.contractResultSlot | 0) * 4}($fp)`);
-    }
-    if (fn.name === "main") {
-      emitter.emit("  li $v0, 10");
-      emitter.emit("  syscall");
-    } else {
-      emitter.emit("  move $sp, $fp");
-      emitter.emit(`  lw $fp, ${savedFpOffset}($sp)`);
-      emitter.emit(`  lw $ra, ${savedRaOffset}($sp)`);
-      emitter.emit(`  addiu $sp, $sp, ${frameBytes}`);
-      emitter.emit("  jr $ra");
-      emitter.emit("  nop");
-    }
-    emitter.emit("");
-  }
-
-  function allocReg(context, nodeForError = null) {
-    for (let i = 0; i < TEMP_REGS.length; i += 1) {
-      const reg = TEMP_REGS[i];
-      if (!context.usedRegs.has(reg)) {
-        context.usedRegs.add(reg);
-        return reg;
-      }
-    }
-    throw createDiagnostic("Out of temporary registers during code generation.", nodeForError, "codegen");
-  }
-
-  function freeReg(context, reg) {
-    if (!reg) return;
-    context.usedRegs.delete(reg);
-  }
-
-  function acquireTempSlot(context, nodeForError = null) {
-    if (context.tempDepth >= context.tempWords) {
-      throw createDiagnostic("Temporary expression stack overflow in code generator.", nodeForError, "codegen");
-    }
-    const slot = context.tempDepth;
-    context.tempDepth += 1;
-    return slot;
-  }
-
-  function releaseTempSlot(context) {
-    if (context.tempDepth > 0) context.tempDepth -= 1;
-  }
-
-  function tempSlotOffset(context, slot) {
-    return context.tempBaseOffset + (slot * 4);
-  }
-
-  function userLabelName(context, name) {
-    const functionName = String(context?.fn?.name || "fn").replace(/[^A-Za-z0-9_]/g, "_");
-    return `user_${functionName}_${String(name).replace(/[^A-Za-z0-9_]/g, "_")}`;
-  }
-
-  function emitStatement(node, context) {
-    if (!node || typeof node !== "object") return;
-    const emitter = context.emitter;
-    if (node.type === "block") {
-      (node.statements || []).forEach((stmt) => emitStatement(stmt, context));
-      return;
-    }
-    if (node.type === "empty") {
-      return;
-    }
-    if (node.type === "declaration") {
-      const offset = (node.slot || 0) * 4;
-      const slotCount = Math.max(1, (node.slotCount || 1) | 0);
-      const resolveTypeName = createTypeResolver(context.typedefTable);
-      const declarationType = resolveTypeName(node.valueType || "int");
-      const elementWordSize = Math.max(1, Number(node.elementWordSize || 1) | 0);
-      const stringOffsets = collectStringDefaultWordOffsets(declarationType, context.structTable, resolveTypeName);
-      if (node.symbolKind === "array" || node.declarationKind === "array" || slotCount > 1) {
-        for (let i = 0; i < slotCount; i += 1) {
-          emitter.emit(`  sw $zero, ${offset + (i * 4)}($fp)`);
-        }
-        emitStringDefaultWordsAtFrame(offset, slotCount, elementWordSize, stringOffsets, context, node);
-        if (node.initializer) {
-          if (node.byteArrayStorage === true && node.initializer.type === "string_literal") {
-            const bytes = stringToByteList(node.initializer.value || "");
-            const writeCount = Math.min(bytes.length, Math.max(1, node.arrayLength | 0));
-            for (let i = 0; i < writeCount; i += 1) {
-              emitStoreByteLiteralAtFrame(offset + i, bytes[i], context, node);
-            }
-          } else if (node.byteArrayStorage === true && node.initializer.type === "array_initializer") {
-            const elements = flattenArrayInitializerElements(node.initializer, []);
-            const writeCount = Math.min(elements.length, Math.max(1, node.arrayLength | 0));
-            for (let i = 0; i < writeCount; i += 1) {
-              const initReg = emitExpression(elements[i], context);
-              emitter.emit(`  sb ${initReg}, ${offset + i}($fp)`);
-              freeReg(context, initReg);
-            }
-          } else if (node.initializer.type === "array_initializer") {
-            const elements = flattenArrayInitializerElements(node.initializer, []);
-            const writeCount = Math.min(elements.length, slotCount);
-            for (let i = 0; i < writeCount; i += 1) {
-              const initReg = emitExpression(elements[i], context);
-              emitter.emit(`  sw ${initReg}, ${offset + (i * 4)}($fp)`);
-              freeReg(context, initReg);
-            }
-          } else {
-            const initReg = emitExpression(node.initializer, context);
-            emitter.emit(`  sw ${initReg}, ${offset}($fp)`);
-            freeReg(context, initReg);
-          }
-        }
-      } else if (node.initializer) {
-        const reg = emitExpression(node.initializer, context);
-        emitter.emit(`  sw ${reg}, ${offset}($fp)`);
-        freeReg(context, reg);
-      } else {
-        emitStoreWordLiteralAtFrame(offset, defaultScalarWordForType(declarationType, emitter, context.typedefTable), context, node);
-      }
-      return;
-    }
-    if (node.type === "expr_stmt") {
-      const reg = emitExpression(node.expression, context);
-      freeReg(context, reg);
-      return;
-    }
-    if (node.type === "assert") {
-      const condReg = emitExpression(node.expression, context);
-      const okLabel = emitter.createLabel("assert_ok");
-      emitter.emit(`  bne ${condReg}, $zero, ${okLabel}`);
-      emitter.emit("  nop");
-      emitAbortProgram(emitter, 1);
-      emitter.emit(`${okLabel}:`);
-      freeReg(context, condReg);
-      return;
-    }
-    if (node.type === "error") {
-      const messageReg = emitExpression(node.expression, context);
-      emitter.emit(`  move $a0, ${messageReg}`);
-      emitter.emit("  li $v0, 4");
-      emitter.emit("  syscall");
-      emitAbortProgram(emitter, 10);
-      freeReg(context, messageReg);
-      return;
-    }
-    if (node.type === "return") {
-      if (node.expression) {
-        const reg = emitExpression(node.expression, context);
-        if (context.contractResultSlot != null) {
-          emitter.emit(`  sw ${reg}, ${(context.contractResultSlot | 0) * 4}($fp)`);
-        }
-        emitter.emit(`  move $v0, ${reg}`);
-        freeReg(context, reg);
-      } else {
-        if (context.contractResultSlot != null) {
-          emitter.emit(`  sw $zero, ${(context.contractResultSlot | 0) * 4}($fp)`);
-        }
-        emitter.emit("  move $v0, $zero");
-      }
-      emitter.emit(`  b ${context.returnLabel}`);
-      emitter.emit("  nop");
-      return;
-    }
-    if (node.type === "if") {
-      const elseLabel = emitter.createLabel("if_else");
-      const endLabel = emitter.createLabel("if_end");
-      const condReg = emitExpression(node.condition, context);
-      emitter.emit(`  beq ${condReg}, $zero, ${elseLabel}`);
-      emitter.emit("  nop");
-      freeReg(context, condReg);
-      emitStatement(node.thenBranch, context);
-      emitter.emit(`  b ${endLabel}`);
-      emitter.emit("  nop");
-      emitter.emit(`${elseLabel}:`);
-      if (node.elseBranch) emitStatement(node.elseBranch, context);
-      emitter.emit(`${endLabel}:`);
-      return;
-    }
-    if (node.type === "label") {
-      emitter.emit(`${userLabelName(context, node.name)}:`);
-      return;
-    }
-    if (node.type === "goto") {
-      emitter.emit(`  b ${userLabelName(context, node.label)}`);
-      emitter.emit("  nop");
-      return;
-    }
-    if (node.type === "switch") {
-      const endLabel = emitter.createLabel("switch_end");
-      const sections = Array.isArray(node.sections) ? node.sections : [];
-      const sectionLabels = sections.map((unused, index) => emitter.createLabel(`switch_section_${index}`));
-      const discriminantReg = emitExpression(node.discriminant, context);
-      const compareReg = allocReg(context, node);
-      sections.forEach((section, index) => {
-        if (section.isDefault) return;
-        emitter.emit(`  li ${compareReg}, ${Number(section.caseValue) | 0}`);
-        emitter.emit(`  beq ${discriminantReg}, ${compareReg}, ${sectionLabels[index]}`);
-        emitter.emit("  nop");
-      });
-      freeReg(context, compareReg);
-      freeReg(context, discriminantReg);
-      const defaultIndex = sections.findIndex((section) => section.isDefault);
-      emitter.emit(`  b ${defaultIndex >= 0 ? sectionLabels[defaultIndex] : endLabel}`);
-      emitter.emit("  nop");
-      const enclosing = context.loopStack[context.loopStack.length - 1] || null;
-      context.loopStack.push({ breakLabel: endLabel, continueLabel: enclosing?.continueLabel ?? null });
-      sections.forEach((section, index) => {
-        emitter.emit(`${sectionLabels[index]}:`);
-        (section.statements || []).forEach((inner) => emitStatement(inner, context));
-      });
-      context.loopStack.pop();
-      emitter.emit(`${endLabel}:`);
-      return;
-    }
-    if (node.type === "do_while") {
-      const bodyLabel = emitter.createLabel("do_body");
-      const continueLabel = emitter.createLabel("do_cond");
-      const endLabel = emitter.createLabel("do_end");
-      emitter.emit(`${bodyLabel}:`);
-      context.loopStack.push({ breakLabel: endLabel, continueLabel });
-      emitStatement(node.body, context);
-      context.loopStack.pop();
-      emitter.emit(`${continueLabel}:`);
-      const doCondReg = emitExpression(node.condition, context);
-      emitter.emit(`  bne ${doCondReg}, $zero, ${bodyLabel}`);
-      emitter.emit("  nop");
-      freeReg(context, doCondReg);
-      emitter.emit(`${endLabel}:`);
-      return;
-    }
-    if (node.type === "while") {
-      const startLabel = emitter.createLabel("while_start");
-      const endLabel = emitter.createLabel("while_end");
-      emitter.emit(`${startLabel}:`);
-      (node.invariants || []).forEach((expr) => emitContractCheck(expr, context, "loop_inv_ok"));
-      const condReg = emitExpression(node.condition, context);
-      emitter.emit(`  beq ${condReg}, $zero, ${endLabel}`);
-      emitter.emit("  nop");
-      freeReg(context, condReg);
-      context.loopStack.push({ breakLabel: endLabel, continueLabel: startLabel });
-      emitStatement(node.body, context);
-      context.loopStack.pop();
-      emitter.emit(`  b ${startLabel}`);
-      emitter.emit("  nop");
-      emitter.emit(`${endLabel}:`);
-      return;
-    }
-    if (node.type === "for") {
-      const startLabel = emitter.createLabel("for_start");
-      const updateLabel = emitter.createLabel("for_update");
-      const endLabel = emitter.createLabel("for_end");
-      if (node.init) {
-        if (node.init.type === "declaration_list") {
-          (node.init.declarations || []).forEach((declaration) => emitStatement(declaration, context));
-        } else if (node.init.type === "declaration") {
-          emitStatement(node.init, context);
-        } else {
-          const initReg = emitExpression(node.init, context);
-          freeReg(context, initReg);
-        }
-      }
-      emitter.emit(`${startLabel}:`);
-      (node.invariants || []).forEach((expr) => emitContractCheck(expr, context, "loop_inv_ok"));
-      if (node.condition) {
-        const condReg = emitExpression(node.condition, context);
-        emitter.emit(`  beq ${condReg}, $zero, ${endLabel}`);
-        emitter.emit("  nop");
-        freeReg(context, condReg);
-      }
-      context.loopStack.push({ breakLabel: endLabel, continueLabel: updateLabel });
-      emitStatement(node.body, context);
-      context.loopStack.pop();
-      emitter.emit(`${updateLabel}:`);
-      if (node.update) {
-        const updateReg = emitExpression(node.update, context);
-        freeReg(context, updateReg);
-      }
-      emitter.emit(`  b ${startLabel}`);
-      emitter.emit("  nop");
-      emitter.emit(`${endLabel}:`);
-      return;
-    }
-    if (node.type === "break") {
-      const loop = context.loopStack[context.loopStack.length - 1];
-      if (!loop || !loop.breakLabel) throw createDiagnostic("'break' used outside loop.", node, "codegen");
-      emitter.emit(`  b ${loop.breakLabel}`);
-      emitter.emit("  nop");
-      return;
-    }
-    if (node.type === "continue") {
-      const loop = context.loopStack[context.loopStack.length - 1];
-      if (!loop || !loop.continueLabel) throw createDiagnostic("'continue' used outside loop.", node, "codegen");
-      emitter.emit(`  b ${loop.continueLabel}`);
-      emitter.emit("  nop");
-      return;
-    }
-  }
-
-  function emitAbortProgram(emitter, breakCode = 1) {
-    emitter.emit(`  break ${Math.max(0, Math.min(0xfffff, Number(breakCode) | 0))}`);
-  }
-
-  function emitAbortIfNull(pointerReg, context, node, labelPrefix = "ptr_ok") {
-    const emitter = context.emitter;
-    const okLabel = emitter.createLabel(labelPrefix);
-    emitter.emit(`  bne ${pointerReg}, $zero, ${okLabel}`);
-    emitter.emit("  nop");
-    emitAbortProgram(emitter, 3);
-    emitter.emit(`${okLabel}:`);
-  }
-
-  function emitAbortIfNegative(valueReg, context, node, labelPrefix = "nonneg_ok") {
-    const emitter = context.emitter;
-    const checkReg = allocReg(context, node);
-    const okLabel = emitter.createLabel(labelPrefix);
-    emitter.emit(`  slt ${checkReg}, ${valueReg}, $zero`);
-    emitter.emit(`  beq ${checkReg}, $zero, ${okLabel}`);
-    emitter.emit("  nop");
-    emitAbortProgram(emitter, 4);
-    emitter.emit(`${okLabel}:`);
-    freeReg(context, checkReg);
-  }
-
-  function emitZeroFill(addressReg, sizeBytesReg, context, node, labelPrefix = "memclr") {
-    const emitter = context.emitter;
-    const cursorReg = allocReg(context, node);
-    const remainingReg = allocReg(context, node);
-    const loopLabel = emitter.createLabel(`${labelPrefix}_loop`);
-    const endLabel = emitter.createLabel(`${labelPrefix}_end`);
-    emitter.emit(`  move ${cursorReg}, ${addressReg}`);
-    emitter.emit(`  move ${remainingReg}, ${sizeBytesReg}`);
-    emitter.emit(`${loopLabel}:`);
-    emitter.emit(`  beq ${remainingReg}, $zero, ${endLabel}`);
-    emitter.emit("  nop");
-    emitter.emit(`  sb $zero, 0(${cursorReg})`);
-    emitter.emit(`  addiu ${cursorReg}, ${cursorReg}, 1`);
-    emitter.emit(`  addiu ${remainingReg}, ${remainingReg}, -1`);
-    emitter.emit(`  b ${loopLabel}`);
-    emitter.emit("  nop");
-    emitter.emit(`${endLabel}:`);
-    freeReg(context, remainingReg);
-    freeReg(context, cursorReg);
-  }
-
-  function emitLoadFromAddress(targetReg, addressReg, accessBytes, emitter) {
-    if ((accessBytes | 0) === 1) {
-      emitter.emit(`  lbu ${targetReg}, 0(${addressReg})`);
-      return;
-    }
-    emitter.emit(`  lw ${targetReg}, 0(${addressReg})`);
-  }
-
-  function emitStoreToAddress(sourceReg, addressReg, accessBytes, emitter) {
-    if ((accessBytes | 0) === 1) {
-      emitter.emit(`  sb ${sourceReg}, 0(${addressReg})`);
-      return;
-    }
-    emitter.emit(`  sw ${sourceReg}, 0(${addressReg})`);
-  }
-
-  function emitBoxVoidPointer(sourceReg, tagId, context, node) {
-    const emitter = context.emitter;
-    const resultReg = allocReg(context, node);
-    const zeroLabel = emitter.createLabel("void_box_zero");
-    const endLabel = emitter.createLabel("void_box_end");
-    const baseReg = allocReg(context, node);
-    const tagReg = allocReg(context, node);
-    emitter.emit(`  beq ${sourceReg}, $zero, ${zeroLabel}`);
-    emitter.emit("  nop");
-    emitter.emit("  li $a0, 12");
-    emitter.emit("  li $v0, 9");
-    emitter.emit("  syscall");
-    emitter.emit(`  move ${baseReg}, $v0`);
-    emitter.emit(`  li ${tagReg}, ${VOID_PTR_TAG_MAGIC | 0}`);
-    emitter.emit(`  sw ${tagReg}, 0(${baseReg})`);
-    emitter.emit(`  li ${tagReg}, ${tagId | 0}`);
-    emitter.emit(`  sw ${tagReg}, 4(${baseReg})`);
-    emitter.emit(`  sw ${sourceReg}, 8(${baseReg})`);
-    emitter.emit(`  move ${resultReg}, ${baseReg}`);
-    emitter.emit(`  b ${endLabel}`);
-    emitter.emit("  nop");
-    emitter.emit(`${zeroLabel}:`);
-    emitter.emit(`  move ${resultReg}, $zero`);
-    emitter.emit(`${endLabel}:`);
-    freeReg(context, tagReg);
-    freeReg(context, baseReg);
-    freeReg(context, sourceReg);
-    return resultReg;
-  }
-
-  function emitUnboxVoidPointer(sourceReg, tagId, context, node) {
-    const emitter = context.emitter;
-    const resultReg = allocReg(context, node);
-    const zeroLabel = emitter.createLabel("void_unbox_zero");
-    const rawLabel = emitter.createLabel("void_unbox_raw");
-    const okLabel = emitter.createLabel("void_unbox_ok");
-    const endLabel = emitter.createLabel("void_unbox_end");
-    const magicReg = allocReg(context, node);
-    const tagReg = allocReg(context, node);
-    emitter.emit(`  beq ${sourceReg}, $zero, ${zeroLabel}`);
-    emitter.emit("  nop");
-    emitter.emit(`  lw ${magicReg}, 0(${sourceReg})`);
-    emitter.emit(`  li ${tagReg}, ${VOID_PTR_TAG_MAGIC | 0}`);
-    emitter.emit(`  bne ${magicReg}, ${tagReg}, ${rawLabel}`);
-    emitter.emit("  nop");
-    emitter.emit(`  lw ${tagReg}, 4(${sourceReg})`);
-    emitter.emit(`  li ${magicReg}, ${tagId | 0}`);
-    emitter.emit(`  beq ${tagReg}, ${magicReg}, ${okLabel}`);
-    emitter.emit("  nop");
-    emitAbortProgram(emitter, 9);
-    emitter.emit(`${okLabel}:`);
-    emitter.emit(`  lw ${resultReg}, 8(${sourceReg})`);
-    emitter.emit(`  b ${endLabel}`);
-    emitter.emit("  nop");
-    emitter.emit(`${rawLabel}:`);
-    emitter.emit(`  move ${resultReg}, ${sourceReg}`);
-    emitter.emit(`  b ${endLabel}`);
-    emitter.emit("  nop");
-    emitter.emit(`${zeroLabel}:`);
-    emitter.emit(`  move ${resultReg}, $zero`);
-    emitter.emit(`${endLabel}:`);
-    freeReg(context, tagReg);
-    freeReg(context, magicReg);
-    freeReg(context, sourceReg);
-    return resultReg;
-  }
-
-  function emitHasTagVoidPointer(sourceReg, tagId, context, node) {
-    const emitter = context.emitter;
-    const resultReg = allocReg(context, node);
-    const zeroLabel = emitter.createLabel("void_hastag_zero");
-    const falseLabel = emitter.createLabel("void_hastag_false");
-    const endLabel = emitter.createLabel("void_hastag_end");
-    const magicReg = allocReg(context, node);
-    const tagReg = allocReg(context, node);
-    emitter.emit(`  beq ${sourceReg}, $zero, ${zeroLabel}`);
-    emitter.emit("  nop");
-    emitter.emit(`  lw ${magicReg}, 0(${sourceReg})`);
-    emitter.emit(`  li ${tagReg}, ${VOID_PTR_TAG_MAGIC | 0}`);
-    emitter.emit(`  bne ${magicReg}, ${tagReg}, ${falseLabel}`);
-    emitter.emit("  nop");
-    emitter.emit(`  lw ${tagReg}, 4(${sourceReg})`);
-    emitter.emit(`  li ${magicReg}, ${tagId | 0}`);
-    emitter.emit(`  xor ${resultReg}, ${tagReg}, ${magicReg}`);
-    emitter.emit(`  sltiu ${resultReg}, ${resultReg}, 1`);
-    emitter.emit(`  b ${endLabel}`);
-    emitter.emit("  nop");
-    emitter.emit(`${zeroLabel}:`);
-    emitter.emit(`  li ${resultReg}, 1`);
-    emitter.emit(`  b ${endLabel}`);
-    emitter.emit("  nop");
-    emitter.emit(`${falseLabel}:`);
-    emitter.emit(`  move ${resultReg}, $zero`);
-    emitter.emit(`${endLabel}:`);
-    freeReg(context, tagReg);
-    freeReg(context, magicReg);
-    freeReg(context, sourceReg);
-    return resultReg;
-  }
-
-  function emitContractCheck(expression, context, labelPrefix = "contract_ok") {
-    const emitter = context.emitter;
-    const condReg = emitExpression(expression, context);
-    const okLabel = emitter.createLabel(labelPrefix);
-    emitter.emit(`  bne ${condReg}, $zero, ${okLabel}`);
-    emitter.emit("  nop");
-    emitAbortProgram(emitter, 2);
-    emitter.emit(`${okLabel}:`);
-    freeReg(context, condReg);
-  }
-
-  function emitIndexAddress(node, context) {
-    const emitter = context.emitter;
-    if (!node || node.type !== "index") {
-      throw createDiagnostic("Internal compiler error: expected index node.", node, "codegen");
-    }
-    let addressReg = null;
-    if (node.target?.type === "index") {
-      const targetIsPointerValue = isPointerTypeName(node.target.inferredType || "int")
-        && node.target.symbolKind !== "array_ref"
-        && node.target.asArrayReference !== true;
-      if (targetIsPointerValue || node.baseStorage === "computed_pointer") {
-        addressReg = emitExpression(node.target, context);
-        emitAbortIfNull(addressReg, context, node, "idx_ptr_ok");
-      } else {
-        addressReg = emitIndexAddress(node.target, context);
-      }
-    } else if (node.target?.type === "identifier") {
-      const isGlobalBase = node.baseStorage === "global";
-      const isGlobalPointerBase = node.baseStorage === "global_pointer";
-      const isPointerBase = node.baseStorage === "pointer_slot";
-      const baseSlot = Number.isFinite(node.baseSlot)
-        ? (node.baseSlot | 0)
-        : (Number.isFinite(node.target.slot) ? (node.target.slot | 0) : null);
-      if (!isGlobalBase && !isGlobalPointerBase && baseSlot == null) {
-        throw createDiagnostic(translateText("Unknown array base slot for '{name}'.", { name: node.target.name }), node, "codegen");
-      }
-      addressReg = allocReg(context, node);
-      if (isGlobalPointerBase) {
-        if (!node.baseLabel) throw createDiagnostic("Missing global pointer label.", node, "codegen");
-        emitter.emit(`  la ${addressReg}, ${node.baseLabel}`);
-        emitter.emit(`  lw ${addressReg}, 0(${addressReg})`);
-        emitAbortIfNull(addressReg, context, node, "idx_ptr_ok");
-      } else if (isGlobalBase) {
-        if (!node.baseLabel) throw createDiagnostic("Missing global array label.", node, "codegen");
-        emitter.emit(`  la ${addressReg}, ${node.baseLabel}`);
-      } else if (isPointerBase) {
-        emitter.emit(`  lw ${addressReg}, ${baseSlot * 4}($fp)`);
-        emitAbortIfNull(addressReg, context, node, "idx_ptr_ok");
-      } else {
-        emitter.emit(`  addiu ${addressReg}, $fp, ${baseSlot * 4}`);
-      }
-    } else if (node.baseStorage === "computed_pointer") {
-      addressReg = emitExpression(node.target, context);
-      emitAbortIfNull(addressReg, context, node, "idx_ptr_ok");
-    } else {
-      throw createDiagnostic("Array index target must be an addressable array or pointer expression.", node.target || node, "codegen");
-    }
-
-    const indexReg = emitExpression(node.index, context);
-    const hasStaticBound = Number.isFinite(node.boundLength) && (node.boundLength | 0) > 0;
-    const hasDynamicBoundSlot = Number.isFinite(node.boundSlot);
-    const canLoadBoundFromHeader = node.canLoadBoundFromHeader === true
-      && (node.baseStorage === "pointer_slot"
-        || node.baseStorage === "global_pointer"
-        || node.baseStorage === "computed_pointer");
-    if (hasStaticBound || hasDynamicBoundSlot || canLoadBoundFromHeader) {
-      const boundReg = allocReg(context, node);
-      const checkReg = allocReg(context, node);
-      const okLabel = emitter.createLabel("idx_ok");
-      // Lower bound: index >= 0
-      emitter.emit(`  slt ${checkReg}, ${indexReg}, $zero`);
-      emitter.emit(`  beq ${checkReg}, $zero, ${okLabel}`);
-      emitter.emit("  nop");
-      emitAbortProgram(emitter, 5);
-      emitter.emit(`${okLabel}:`);
-      const upperOkLabel = emitter.createLabel("idx_upper_ok");
-      if (hasStaticBound) {
-        emitter.emit(`  li ${boundReg}, ${node.boundLength | 0}`);
-      } else if (hasDynamicBoundSlot) {
-        emitter.emit(`  lw ${boundReg}, ${(node.boundSlot | 0) * 4}($fp)`);
-      } else {
-        emitter.emit(`  lw ${boundReg}, -4(${addressReg})`);
-      }
-      emitter.emit(`  slt ${checkReg}, ${indexReg}, ${boundReg}`);
-      emitter.emit(`  bne ${checkReg}, $zero, ${upperOkLabel}`);
-      emitter.emit("  nop");
-      emitAbortProgram(emitter, 5);
-      emitter.emit(`${upperOkLabel}:`);
-      freeReg(context, checkReg);
-      freeReg(context, boundReg);
-    }
-    const strideBytes = Number.isFinite(node.indexStrideBytes) && node.indexStrideBytes > 0
-      ? (node.indexStrideBytes | 0)
-      : 4;
-    if (strideBytes === 1) {
-      // Byte-addressed char* in C1/native.
-    } else if (strideBytes === 4) {
-      emitter.emit(`  sll ${indexReg}, ${indexReg}, 2`);
-    } else {
-      const strideReg = allocReg(context, node);
-      emitter.emit(`  li ${strideReg}, ${strideBytes | 0}`);
-      emitter.emit(`  mul ${indexReg}, ${indexReg}, ${strideReg}`);
-      freeReg(context, strideReg);
-    }
-    emitter.emit(`  addu ${addressReg}, ${addressReg}, ${indexReg}`);
-    freeReg(context, indexReg);
-    return addressReg;
-  }
-
-  function emitMemberAddress(node, context) {
-    const emitter = context.emitter;
-    if (!node || node.type !== "member") {
-      throw createDiagnostic("Internal compiler error: expected member node.", node, "codegen");
-    }
-    let baseAddressReg = null;
-    if (node.viaPointer === true) {
-      baseAddressReg = emitExpression(node.target, context);
-      emitAbortIfNull(baseAddressReg, context, node, "member_ptr_ok");
-    } else if (node.target?.type === "identifier") {
-      baseAddressReg = allocReg(context, node);
-      if (node.target.storage === "global") {
-        emitter.emit(`  la ${baseAddressReg}, ${node.target.globalLabel}`);
-      } else {
-        const offset = (node.target.slot || 0) * 4;
-        emitter.emit(`  addiu ${baseAddressReg}, $fp, ${offset}`);
-      }
-    } else if (node.target?.type === "member") {
-      baseAddressReg = emitMemberAddress(node.target, context);
-    } else if (node.target?.type === "index") {
-      // An indexed element is an lvalue: take its address so the element index is
-      // kept. Falling through to the value path used to drop it, which made every
-      // 'a[i].field' alias 'a[0].field'.
-      baseAddressReg = emitIndexAddress(node.target, context);
-    } else if (node.target?.type === "unary" && node.target.operator === "*") {
-      baseAddressReg = emitExpression(node.target.argument, context);
-      emitAbortIfNull(baseAddressReg, context, node, "member_ptr_ok");
-    } else {
-      // Fallback: evaluate expression as address-like value.
-      baseAddressReg = emitExpression(node.target, context);
-    }
-    const fieldOffsetWords = Number.isFinite(node.fieldOffsetWords) ? (node.fieldOffsetWords | 0) : 0;
-    if (fieldOffsetWords !== 0) {
-      emitter.emit(`  addiu ${baseAddressReg}, ${baseAddressReg}, ${(fieldOffsetWords * 4) | 0}`);
-    }
-    return baseAddressReg;
-  }
-
-  function emitLValueAddress(node, context) {
-    const emitter = context.emitter;
-    if (!node || typeof node !== "object") {
-      throw createDiagnostic("Internal compiler error: expected lvalue node.", node, "codegen");
-    }
-    if (node.type === "identifier") {
-      const reg = allocReg(context, node);
-      if (node.storage === "global") {
-        if (!node.globalLabel) throw createDiagnostic(translateText("Missing global label for '{name}'.", { name: node.name }), node, "codegen");
-        emitter.emit(`  la ${reg}, ${node.globalLabel}`);
-      } else {
-        const offset = (node.slot || 0) * 4;
-        emitter.emit(`  addiu ${reg}, $fp, ${offset}`);
-      }
-      return reg;
-    }
-    if (node.type === "index") return emitIndexAddress(node, context);
-    if (node.type === "member") return emitMemberAddress(node, context);
-    if (node.type === "unary" && node.operator === "*") {
-      return emitExpression(node.argument, context);
-    }
-    throw createDiagnostic("Unsupported lvalue address expression.", node, "codegen");
-  }
-
-  function emitExpression(node, context) {
-    if (!node || typeof node !== "object") return allocReg(context, node);
-    if (node.type === "comma") {
-      // The left operand runs for its side effects; the value is the right one.
-      const discarded = emitExpression(node.left, context);
-      freeReg(context, discarded);
-      return emitExpression(node.right, context);
-    }
-    if (node.type === "sizeof") {
-      const sizeReg = allocReg(context, node);
-      context.emitter.emit(`  li ${sizeReg}, ${Number(node.sizeofBytes) | 0}`);
-      return sizeReg;
-    }
-    const emitter = context.emitter;
-
-    if (node.type === "literal") {
-      const reg = allocReg(context, node);
-      emitter.emit(`  li ${reg}, ${Number(node.value) | 0}`);
-      return reg;
-    }
-
-    if (node.type === "null_literal") {
-      const reg = allocReg(context, node);
-      emitter.emit(`  move ${reg}, $zero`);
-      return reg;
-    }
-
-    if (node.type === "string_literal") {
-      const reg = allocReg(context, node);
-      const label = emitter.internStringLiteral(node.value || "");
-      emitter.emit(`  la ${reg}, ${label}`);
-      return reg;
-    }
-
-    if (node.type === "alloc") {
-      const sizeReg = allocReg(context, node);
-      const baseReg = allocReg(context, node);
-      const reg = allocReg(context, node);
-      const headerReg = allocReg(context, node);
-      const resolveTypeName = createTypeResolver(context.typedefTable);
-      const allocType = resolveTypeName(node.allocType || "int");
-      const stringOffsets = collectStringDefaultWordOffsets(allocType, context.structTable, resolveTypeName);
-      const sizeBytes = Math.max(1, Number(node.storageByteSize || ((Number(node.elementWordSize || 1) | 0) * 4)) | 0);
-      emitter.emit(`  li ${sizeReg}, ${sizeBytes + 4}`);
-      emitter.emit(`  move $a0, ${sizeReg}`);
-      emitter.emit("  li $v0, 9");
-      emitter.emit("  syscall");
-      emitter.emit(`  move ${baseReg}, $v0`);
-      emitter.emit(`  li ${headerReg}, 1`);
-      emitter.emit(`  sw ${headerReg}, 0(${baseReg})`);
-      emitter.emit(`  addiu ${reg}, ${baseReg}, 4`);
-      emitter.emit(`  addiu ${sizeReg}, ${sizeReg}, -4`);
-      emitZeroFill(reg, sizeReg, context, node, "alloc_zero");
-      emitStringDefaultWordsAtAddress(reg, stringOffsets, context, node);
-      freeReg(context, headerReg);
-      freeReg(context, baseReg);
-      freeReg(context, sizeReg);
-      return reg;
-    }
-
-    if (node.type === "alloc_array") {
-      const lenReg = emitExpression(node.length, context);
-      emitAbortIfNegative(lenReg, context, node, "alloc_array_nonneg");
-      const sizeReg = allocReg(context, node);
-      const baseReg = allocReg(context, node);
-      const headerReg = allocReg(context, node);
-      const resolveTypeName = createTypeResolver(context.typedefTable);
-      const allocType = resolveTypeName(node.allocType || "int");
-      const stringOffsets = collectStringDefaultWordOffsets(allocType, context.structTable, resolveTypeName);
-      const elementBytes = Math.max(1, Number(node.storageByteSize || ((Number(node.elementWordSize || 1) | 0) * 4)) | 0);
-      const maxElements = Math.floor((0x7fffffff - 4) / elementBytes);
-      const sizeOkLabel = emitter.createLabel("alloc_array_size_ok");
-      emitter.emit(`  li ${sizeReg}, ${maxElements}`);
-      emitter.emit(`  sltu ${baseReg}, ${sizeReg}, ${lenReg}`);
-      emitter.emit(`  beq ${baseReg}, $zero, ${sizeOkLabel}`);
-      emitter.emit("  nop");
-      emitAbortProgram(emitter, 8);
-      emitter.emit(`${sizeOkLabel}:`);
-      if (elementBytes === 4) {
-        emitter.emit(`  sll ${sizeReg}, ${lenReg}, 2`);
-      } else {
-        emitter.emit(`  li ${sizeReg}, ${elementBytes}`);
-        emitter.emit(`  mul ${sizeReg}, ${lenReg}, ${sizeReg}`);
-      }
-      emitter.emit(`  move ${headerReg}, ${lenReg}`);
-      emitter.emit(`  addiu ${sizeReg}, ${sizeReg}, 4`);
-      emitter.emit(`  move $a0, ${sizeReg}`);
-      emitter.emit("  li $v0, 9");
-      emitter.emit("  syscall");
-      emitter.emit(`  move ${baseReg}, $v0`);
-      emitter.emit(`  sw ${headerReg}, 0(${baseReg})`);
-      const resultReg = allocReg(context, node);
-      emitter.emit(`  addiu ${resultReg}, ${baseReg}, 4`);
-      emitter.emit(`  addiu ${sizeReg}, ${sizeReg}, -4`);
-      emitZeroFill(resultReg, sizeReg, context, node, "alloc_array_zero");
-      emitStringDefaultWordsInArray(resultReg, lenReg, node.elementWordSize || 1, stringOffsets, context, node, "alloc_array_string_defaults");
-      freeReg(context, headerReg);
-      freeReg(context, lenReg);
-      freeReg(context, baseReg);
-      freeReg(context, sizeReg);
-      return resultReg;
-    }
-
-    if (node.type === "identifier") {
-      const reg = allocReg(context, node);
-      if (node.symbolKind === "function") {
-        emitter.emit(`  la ${reg}, ${node.functionLabel || node.name}`);
-      } else if (node.asArrayReference === true) {
-        if (node.storage === "global") {
-          if (!node.globalLabel) throw createDiagnostic(translateText("Missing global label for '{name}'.", { name: node.name }), node, "codegen");
-          emitter.emit(`  la ${reg}, ${node.globalLabel}`);
-        } else if (node.symbolKind === "array_ref") {
-          const offset = (node.slot || 0) * 4;
-          emitter.emit(`  lw ${reg}, ${offset}($fp)`);
-        } else {
-          const offset = (node.slot || 0) * 4;
-          emitter.emit(`  addiu ${reg}, $fp, ${offset}`);
-        }
-      } else if (node.storage === "global") {
-        if (!node.globalLabel) throw createDiagnostic(translateText("Missing global label for '{name}'.", { name: node.name }), node, "codegen");
-        emitter.emit(`  la ${reg}, ${node.globalLabel}`);
-        emitter.emit(`  lw ${reg}, 0(${reg})`);
-      } else {
-        const offset = (node.slot || 0) * 4;
-        emitter.emit(`  lw ${reg}, ${offset}($fp)`);
-      }
-      return reg;
-    }
-
-    if (node.type === "index") {
-      const addressReg = emitIndexAddress(node, context);
-      if (node.asArrayReference === true || node.symbolKind === "array_ref") {
-        return addressReg;
-      }
-      const valueReg = allocReg(context, node);
-      emitLoadFromAddress(valueReg, addressReg, node.memoryAccessBytes || 4, emitter);
-      freeReg(context, addressReg);
-      return valueReg;
-    }
-
-    if (node.type === "member") {
-      const addressReg = emitMemberAddress(node, context);
-      const valueReg = allocReg(context, node);
-      emitter.emit(`  lw ${valueReg}, 0(${addressReg})`);
-      freeReg(context, addressReg);
-      return valueReg;
-    }
-
-    if (node.type === "unary") {
-      if (node.operator === "&") {
-        if (node.argument?.type === "identifier" && node.argument.symbolKind === "function") {
-          const reg = allocReg(context, node);
-          emitter.emit(`  la ${reg}, ${node.argument.functionLabel || node.argument.name}`);
-          return reg;
-        }
-        return emitLValueAddress(node.argument, context);
-      }
-      if (node.operator === "*") {
-        if (isFunctionPointerTypeName(node.inferredType || node.argument?.inferredType || "")) {
-          return emitExpression(node.argument, context);
-        }
-        const addressReg = emitExpression(node.argument, context);
-        emitAbortIfNull(addressReg, context, node, "deref_ok");
-        const valueReg = allocReg(context, node);
-        emitLoadFromAddress(valueReg, addressReg, node.memoryAccessBytes || 4, emitter);
-        freeReg(context, addressReg);
-        return valueReg;
-      }
-      const reg = emitExpression(node.argument, context);
-      if (node.operator === "-") {
-        emitter.emit(`  subu ${reg}, $zero, ${reg}`);
-      } else if (node.operator === "~") {
-        emitter.emit(`  nor ${reg}, ${reg}, $zero`);
-      } else if (node.operator === "!") {
-        emitter.emit(`  sltu ${reg}, $zero, ${reg}`);
-        emitter.emit(`  xori ${reg}, ${reg}, 1`);
-      }
-      return reg;
-    }
-
-    if (node.type === "ternary") {
-      const resultReg = allocReg(context, node);
-      const falseLabel = emitter.createLabel("ternary_false");
-      const endLabel = emitter.createLabel("ternary_end");
-      const condReg = emitExpression(node.condition, context);
-      emitter.emit(`  beq ${condReg}, $zero, ${falseLabel}`);
-      emitter.emit("  nop");
-      freeReg(context, condReg);
-      const trueReg = emitExpression(node.whenTrue, context);
-      emitter.emit(`  move ${resultReg}, ${trueReg}`);
-      freeReg(context, trueReg);
-      emitter.emit(`  b ${endLabel}`);
-      emitter.emit("  nop");
-      emitter.emit(`${falseLabel}:`);
-      const falseReg = emitExpression(node.whenFalse, context);
-      emitter.emit(`  move ${resultReg}, ${falseReg}`);
-      freeReg(context, falseReg);
-      emitter.emit(`${endLabel}:`);
-      return resultReg;
-    }
-
-    if (node.type === "cast") {
-      const reg = emitExpression(node.expression, context);
-      if (node.voidPointerCast?.mode === "box") {
-        return emitBoxVoidPointer(reg, node.voidPointerCast.tagId | 0, context, node);
-      }
-      if (node.voidPointerCast?.mode === "unwrap") {
-        return emitUnboxVoidPointer(reg, node.voidPointerCast.tagId | 0, context, node);
-      }
-      const targetType = normalizeTypeName(node.targetType || "int");
-      if (targetType === "bool") {
-        emitter.emit(`  sltu ${reg}, $zero, ${reg}`);
-      } else if (targetType === "char") {
-        emitter.emit(`  andi ${reg}, ${reg}, 0xff`);
-      }
-      return reg;
-    }
-
-    if (node.type === "update") {
-      const stepBytes = Math.max(1, Number(node.updateStepBytes || 1) | 0);
-      const delta = (node.operator === "--" ? -1 : 1) * stepBytes;
-      if (node.target?.type === "identifier") {
-        const resultReg = allocReg(context, node);
-        let valueReg = allocReg(context, node);
-        if (node.target.storage === "global") {
-          const addressReg = allocReg(context, node);
-          emitter.emit(`  la ${addressReg}, ${node.target.globalLabel}`);
-          emitter.emit(`  lw ${valueReg}, 0(${addressReg})`);
-          if (node.isPostfix) emitter.emit(`  move ${resultReg}, ${valueReg}`);
-          emitter.emit(`  addiu ${valueReg}, ${valueReg}, ${delta}`);
-          emitter.emit(`  sw ${valueReg}, 0(${addressReg})`);
-          if (!node.isPostfix) emitter.emit(`  move ${resultReg}, ${valueReg}`);
-          freeReg(context, addressReg);
-          freeReg(context, valueReg);
-          return resultReg;
-        }
-        const offset = (node.target.slot || 0) * 4;
-        emitter.emit(`  lw ${valueReg}, ${offset}($fp)`);
-        if (node.isPostfix) emitter.emit(`  move ${resultReg}, ${valueReg}`);
-        emitter.emit(`  addiu ${valueReg}, ${valueReg}, ${delta}`);
-        emitter.emit(`  sw ${valueReg}, ${offset}($fp)`);
-        if (!node.isPostfix) emitter.emit(`  move ${resultReg}, ${valueReg}`);
-        freeReg(context, valueReg);
-        return resultReg;
-      }
-      if (node.target?.type === "index") {
-        const addressReg = emitIndexAddress(node.target, context);
-        const tempSlot = acquireTempSlot(context, node);
-        emitter.emit(`  sw ${addressReg}, ${tempSlotOffset(context, tempSlot)}($fp)`);
-        freeReg(context, addressReg);
-
-        const resultReg = allocReg(context, node);
-        const valueReg = allocReg(context, node);
-        const loadAddressReg = allocReg(context, node);
-        emitter.emit(`  lw ${loadAddressReg}, ${tempSlotOffset(context, tempSlot)}($fp)`);
-        emitLoadFromAddress(valueReg, loadAddressReg, node.target.memoryAccessBytes || 4, emitter);
-        freeReg(context, loadAddressReg);
-
-        if (node.isPostfix) emitter.emit(`  move ${resultReg}, ${valueReg}`);
-        emitter.emit(`  addiu ${valueReg}, ${valueReg}, ${delta}`);
-        const storeAddressReg = allocReg(context, node);
-        emitter.emit(`  lw ${storeAddressReg}, ${tempSlotOffset(context, tempSlot)}($fp)`);
-        emitStoreToAddress(valueReg, storeAddressReg, node.target.memoryAccessBytes || 4, emitter);
-        freeReg(context, storeAddressReg);
-        releaseTempSlot(context);
-        if (!node.isPostfix) emitter.emit(`  move ${resultReg}, ${valueReg}`);
-        freeReg(context, valueReg);
-        return resultReg;
-      }
-      if (node.target?.type === "member" || (node.target?.type === "unary" && node.target.operator === "*")) {
-        const addressReg = node.target.type === "member"
-          ? emitMemberAddress(node.target, context)
-          : emitExpression(node.target.argument, context);
-        if (node.target.type !== "member") emitAbortIfNull(addressReg, context, node, "upd_ptr_ok");
-        const tempSlot = acquireTempSlot(context, node);
-        emitter.emit(`  sw ${addressReg}, ${tempSlotOffset(context, tempSlot)}($fp)`);
-        freeReg(context, addressReg);
-
-        const resultReg = allocReg(context, node);
-        const valueReg = allocReg(context, node);
-        const loadAddressReg = allocReg(context, node);
-        emitter.emit(`  lw ${loadAddressReg}, ${tempSlotOffset(context, tempSlot)}($fp)`);
-        emitLoadFromAddress(valueReg, loadAddressReg, node.target.memoryAccessBytes || 4, emitter);
-        freeReg(context, loadAddressReg);
-
-        if (node.isPostfix) emitter.emit(`  move ${resultReg}, ${valueReg}`);
-        emitter.emit(`  addiu ${valueReg}, ${valueReg}, ${delta}`);
-        const storeAddressReg = allocReg(context, node);
-        emitter.emit(`  lw ${storeAddressReg}, ${tempSlotOffset(context, tempSlot)}($fp)`);
-        emitStoreToAddress(valueReg, storeAddressReg, node.target.memoryAccessBytes || 4, emitter);
-        freeReg(context, storeAddressReg);
-        releaseTempSlot(context);
-        if (!node.isPostfix) emitter.emit(`  move ${resultReg}, ${valueReg}`);
-        freeReg(context, valueReg);
-        return resultReg;
-      }
-      throw createDiagnostic("Unsupported update target.", node, "codegen");
-    }
-
-    if (node.type === "assign") {
-      const assignmentOperator = String(node.operator || "=");
-      const compoundBinaryOperator = COMPOUND_ASSIGN_TO_BINARY[assignmentOperator];
-      if (node.target?.type === "identifier") {
-        let resultReg = null;
-        if (assignmentOperator === "=") {
-          resultReg = emitExpression(node.value, context);
-        } else {
-          if (!compoundBinaryOperator) {
-            throw createDiagnostic(translateText("Unsupported assignment operator '{assignmentOperator}'.", { assignmentOperator }), node, "codegen");
-          }
-          if (node.target.storage === "global") {
-            const addressReg = allocReg(context, node);
-            emitter.emit(`  la ${addressReg}, ${node.target.globalLabel}`);
-            resultReg = allocReg(context, node);
-            emitter.emit(`  lw ${resultReg}, 0(${addressReg})`);
-            const rightReg = emitExpression(node.value, context);
-            emitBinaryOperation(compoundBinaryOperator, resultReg, rightReg, emitter, node);
-            freeReg(context, rightReg);
-            emitter.emit(`  sw ${resultReg}, 0(${addressReg})`);
-            freeReg(context, addressReg);
-            return resultReg;
-          }
-          const offset = (node.target.slot || 0) * 4;
-          resultReg = allocReg(context, node);
-          emitter.emit(`  lw ${resultReg}, ${offset}($fp)`);
-          const rightReg = emitExpression(node.value, context);
-          emitBinaryOperation(compoundBinaryOperator, resultReg, rightReg, emitter, node);
-          freeReg(context, rightReg);
-        }
-
-        if (node.target.storage === "global") {
-          const addressReg = allocReg(context, node);
-          emitter.emit(`  la ${addressReg}, ${node.target.globalLabel}`);
-          emitter.emit(`  sw ${resultReg}, 0(${addressReg})`);
-          freeReg(context, addressReg);
-        } else {
-          const offset = (node.target.slot || 0) * 4;
-          emitter.emit(`  sw ${resultReg}, ${offset}($fp)`);
-        }
-        return resultReg;
-      }
-      if (node.target?.type === "index") {
-        const addressReg = emitIndexAddress(node.target, context);
-        const tempSlot = acquireTempSlot(context, node);
-        emitter.emit(`  sw ${addressReg}, ${tempSlotOffset(context, tempSlot)}($fp)`);
-        freeReg(context, addressReg);
-        let valueReg = null;
-        if (assignmentOperator === "=") {
-          valueReg = emitExpression(node.value, context);
-        } else {
-          if (!compoundBinaryOperator) {
-            throw createDiagnostic(translateText("Unsupported assignment operator '{assignmentOperator}'.", { assignmentOperator }), node, "codegen");
-          }
-          const currentReg = allocReg(context, node);
-          emitter.emit(`  lw ${currentReg}, ${tempSlotOffset(context, tempSlot)}($fp)`);
-          emitLoadFromAddress(currentReg, currentReg, node.target.memoryAccessBytes || 4, emitter);
-          const rightReg = emitExpression(node.value, context);
-          emitBinaryOperation(compoundBinaryOperator, currentReg, rightReg, emitter, node);
-          freeReg(context, rightReg);
-          valueReg = currentReg;
-        }
-        const restoredAddressReg = allocReg(context, node);
-        emitter.emit(`  lw ${restoredAddressReg}, ${tempSlotOffset(context, tempSlot)}($fp)`);
-        releaseTempSlot(context);
-        emitStoreToAddress(valueReg, restoredAddressReg, node.target.memoryAccessBytes || 4, emitter);
-        freeReg(context, restoredAddressReg);
-        return valueReg;
-      }
-      if (node.target?.type === "member" || (node.target?.type === "unary" && node.target.operator === "*")) {
-        const addressReg = node.target.type === "member"
-          ? emitMemberAddress(node.target, context)
-          : emitExpression(node.target.argument, context);
-        if (node.target.type !== "member") emitAbortIfNull(addressReg, context, node, "assign_ptr_ok");
-        const tempSlot = acquireTempSlot(context, node);
-        emitter.emit(`  sw ${addressReg}, ${tempSlotOffset(context, tempSlot)}($fp)`);
-        freeReg(context, addressReg);
-        let valueReg = null;
-        if (assignmentOperator === "=") {
-          valueReg = emitExpression(node.value, context);
-        } else {
-          if (!compoundBinaryOperator) {
-            throw createDiagnostic(translateText("Unsupported assignment operator '{assignmentOperator}'.", { assignmentOperator }), node, "codegen");
-          }
-          const currentReg = allocReg(context, node);
-          emitter.emit(`  lw ${currentReg}, ${tempSlotOffset(context, tempSlot)}($fp)`);
-          emitLoadFromAddress(currentReg, currentReg, node.target.memoryAccessBytes || 4, emitter);
-          const rightReg = emitExpression(node.value, context);
-          emitBinaryOperation(compoundBinaryOperator, currentReg, rightReg, emitter, node);
-          freeReg(context, rightReg);
-          valueReg = currentReg;
-        }
-        const restoredAddressReg = allocReg(context, node);
-        emitter.emit(`  lw ${restoredAddressReg}, ${tempSlotOffset(context, tempSlot)}($fp)`);
-        releaseTempSlot(context);
-        emitStoreToAddress(valueReg, restoredAddressReg, node.target.memoryAccessBytes || 4, emitter);
-        freeReg(context, restoredAddressReg);
-        return valueReg;
-      }
-      throw createDiagnostic("Unsupported assignment target.", node, "codegen");
-    }
-
-    if (node.type === "call") {
-      return emitCallExpression(node, context);
-    }
-
-    if (node.type === "binary") {
-      if (node.operator === "&&" || node.operator === "||") {
-        return emitLogicalBinary(node, context);
-      }
-      return emitArithmeticBinary(node, context);
-    }
-
-    throw createDiagnostic(translateText("Unsupported expression node '{type}'.", { type: node.type }), node, "codegen");
-  }
-
-  function emitLogicalBinary(node, context) {
-    const emitter = context.emitter;
-    const resultReg = emitExpression(node.left, context);
-    const trueLabel = emitter.createLabel(node.operator === "&&" ? "and_true" : "or_true");
-    const falseLabel = emitter.createLabel(node.operator === "&&" ? "and_false" : "or_false");
-    const endLabel = emitter.createLabel(node.operator === "&&" ? "and_end" : "or_end");
-
-    if (node.operator === "&&") {
-      emitter.emit(`  beq ${resultReg}, $zero, ${falseLabel}`);
-      emitter.emit("  nop");
-      const rightReg = emitExpression(node.right, context);
-      emitter.emit(`  beq ${rightReg}, $zero, ${falseLabel}`);
-      emitter.emit("  nop");
-      emitter.emit(`${trueLabel}:`);
-      emitter.emit(`  li ${resultReg}, 1`);
-      emitter.emit(`  b ${endLabel}`);
-      emitter.emit("  nop");
-      emitter.emit(`${falseLabel}:`);
-      emitter.emit(`  move ${resultReg}, $zero`);
-      emitter.emit(`${endLabel}:`);
-      freeReg(context, rightReg);
-    } else {
-      emitter.emit(`  bne ${resultReg}, $zero, ${trueLabel}`);
-      emitter.emit("  nop");
-      const rightReg = emitExpression(node.right, context);
-      emitter.emit(`  bne ${rightReg}, $zero, ${trueLabel}`);
-      emitter.emit("  nop");
-      emitter.emit(`  move ${resultReg}, $zero`);
-      emitter.emit(`  b ${endLabel}`);
-      emitter.emit("  nop");
-      emitter.emit(`${trueLabel}:`);
-      emitter.emit(`  li ${resultReg}, 1`);
-      emitter.emit(`${endLabel}:`);
-      freeReg(context, rightReg);
-    }
-
-    return resultReg;
-  }
-
-  function emitBinaryOperation(operator, resultReg, rightReg, emitter, nodeForError = null) {
-    switch (operator) {
-      case "+":
-        emitter.emit(`  addu ${resultReg}, ${resultReg}, ${rightReg}`);
-        break;
-      case "-":
-        emitter.emit(`  subu ${resultReg}, ${resultReg}, ${rightReg}`);
-        break;
-      case "*":
-        emitter.emit(`  mul ${resultReg}, ${resultReg}, ${rightReg}`);
-        break;
-      case "/":
-        {
-          const divSafeLabel = emitter.createLabel("div_safe");
-          const divOverflowSafeLabel = emitter.createLabel("div_overflow_safe");
-          emitter.emit(`  bne ${rightReg}, $zero, ${divSafeLabel}`);
-          emitter.emit("  nop");
-          emitter.emit("  break 7");
-          emitter.emit(`${divSafeLabel}:`);
-          emitter.emit("  li $t8, -1");
-          emitter.emit(`  bne ${rightReg}, $t8, ${divOverflowSafeLabel}`);
-          emitter.emit("  nop");
-          emitter.emit("  li $t8, -2147483648");
-          emitter.emit(`  bne ${resultReg}, $t8, ${divOverflowSafeLabel}`);
-          emitter.emit("  nop");
-          emitter.emit("  break 6");
-          emitter.emit(`${divOverflowSafeLabel}:`);
-        }
-        emitter.emit(`  div ${resultReg}, ${rightReg}`);
-        emitter.emit(`  mflo ${resultReg}`);
-        break;
-      case "%":
-        {
-          const modSafeLabel = emitter.createLabel("mod_safe");
-          const modOverflowSafeLabel = emitter.createLabel("mod_overflow_safe");
-          emitter.emit(`  bne ${rightReg}, $zero, ${modSafeLabel}`);
-          emitter.emit("  nop");
-          emitter.emit("  break 7");
-          emitter.emit(`${modSafeLabel}:`);
-          emitter.emit("  li $t8, -1");
-          emitter.emit(`  bne ${rightReg}, $t8, ${modOverflowSafeLabel}`);
-          emitter.emit("  nop");
-          emitter.emit("  li $t8, -2147483648");
-          emitter.emit(`  bne ${resultReg}, $t8, ${modOverflowSafeLabel}`);
-          emitter.emit("  nop");
-          emitter.emit("  break 6");
-          emitter.emit(`${modOverflowSafeLabel}:`);
-        }
-        emitter.emit(`  div ${resultReg}, ${rightReg}`);
-        emitter.emit(`  mfhi ${resultReg}`);
-        break;
-      case "&":
-        emitter.emit(`  and ${resultReg}, ${resultReg}, ${rightReg}`);
-        break;
-      case "|":
-        emitter.emit(`  or ${resultReg}, ${resultReg}, ${rightReg}`);
-        break;
-      case "^":
-        emitter.emit(`  xor ${resultReg}, ${resultReg}, ${rightReg}`);
-        break;
-      case "<<":
-        {
-          const shiftOkLabel = emitter.createLabel("shift_count_ok");
-          emitter.emit(`  sltiu $t8, ${rightReg}, 32`);
-          emitter.emit(`  bne $t8, $zero, ${shiftOkLabel}`);
-          emitter.emit("  nop");
-          emitAbortProgram(emitter, 11);
-          emitter.emit(`${shiftOkLabel}:`);
-        }
-        emitter.emit(`  sllv ${resultReg}, ${resultReg}, ${rightReg}`);
-        break;
-      case ">>":
-        {
-          const shiftOkLabel = emitter.createLabel("shift_count_ok");
-          emitter.emit(`  sltiu $t8, ${rightReg}, 32`);
-          emitter.emit(`  bne $t8, $zero, ${shiftOkLabel}`);
-          emitter.emit("  nop");
-          emitAbortProgram(emitter, 11);
-          emitter.emit(`${shiftOkLabel}:`);
-        }
-        emitter.emit(`  srav ${resultReg}, ${resultReg}, ${rightReg}`);
-        break;
-      case "==":
-        emitter.emit(`  xor ${resultReg}, ${resultReg}, ${rightReg}`);
-        emitter.emit(`  sltiu ${resultReg}, ${resultReg}, 1`);
-        break;
-      case "!=":
-        emitter.emit(`  xor ${resultReg}, ${resultReg}, ${rightReg}`);
-        emitter.emit(`  sltu ${resultReg}, $zero, ${resultReg}`);
-        break;
-      case "<":
-        emitter.emit(`  slt ${resultReg}, ${resultReg}, ${rightReg}`);
-        break;
-      case "<=":
-        emitter.emit(`  slt ${resultReg}, ${rightReg}, ${resultReg}`);
-        emitter.emit(`  xori ${resultReg}, ${resultReg}, 1`);
-        break;
-      case ">":
-        emitter.emit(`  slt ${resultReg}, ${rightReg}, ${resultReg}`);
-        break;
-      case ">=":
-        emitter.emit(`  slt ${resultReg}, ${resultReg}, ${rightReg}`);
-        emitter.emit(`  xori ${resultReg}, ${resultReg}, 1`);
-        break;
-      default:
-        throw createDiagnostic(translateText("Unsupported binary operator '{operator}'.", { operator }), nodeForError, "codegen");
-    }
-  }
-
-  function emitArithmeticBinary(node, context) {
-    const emitter = context.emitter;
-    const leftReg = emitExpression(node.left, context);
-    const slot = acquireTempSlot(context, node);
-    emitter.emit(`  sw ${leftReg}, ${tempSlotOffset(context, slot)}($fp)`);
-    freeReg(context, leftReg);
-    const rightReg = emitExpression(node.right, context);
-    const resultReg = allocReg(context, node);
-    emitter.emit(`  lw ${resultReg}, ${tempSlotOffset(context, slot)}($fp)`);
-    releaseTempSlot(context);
-
-    if (Number.isFinite(node.pointerArithmeticBytes) && (node.pointerArithmeticBytes | 0) > 0) {
-      const strideBytes = Math.max(1, Number(node.pointerArithmeticBytes) | 0);
-      const scaleReg = node.pointerArithmeticBase === "right" ? resultReg : rightReg;
-      if (strideBytes === 4) {
-        emitter.emit(`  sll ${scaleReg}, ${scaleReg}, 2`);
-      } else if (strideBytes !== 1) {
-        emitter.emit(`  li $t8, ${strideBytes}`);
-        emitter.emit(`  mul ${scaleReg}, ${scaleReg}, $t8`);
-      }
-      if (node.pointerArithmeticBase === "right") {
-        if (node.operator === "+") emitter.emit(`  addu ${resultReg}, ${rightReg}, ${resultReg}`);
-        else emitter.emit(`  subu ${resultReg}, ${rightReg}, ${resultReg}`);
-      } else {
-        emitBinaryOperation(node.operator, resultReg, rightReg, emitter, node);
-      }
-      freeReg(context, rightReg);
-      return resultReg;
-    }
-
-    emitBinaryOperation(node.operator, resultReg, rightReg, emitter, node);
-
-    freeReg(context, rightReg);
-    return resultReg;
-  }
-
-  function emitCallExpression(node, context) {
-    const emitter = context.emitter;
-    const signature = node.signature || null;
-    if (!signature) throw createDiagnostic(translateText("Unknown call target '{value}'.", { value: node.callee || "__indirect_call" }), node, "codegen");
-
-    if (signature.intrinsic) {
-      return emitIntrinsicCall(node, context);
-    }
-
-    const args = Array.isArray(node.args) ? node.args : [];
-    const argSlots = [];
-
-    const emitRuntimeArrayBoundReg = (argNode, explicitReg) => {
-      if (Number.isFinite(argNode?.boundLength) && (argNode.boundLength | 0) >= 0) {
-        const reg = allocReg(context, node);
-        emitter.emit(`  li ${reg}, ${argNode.boundLength | 0}`);
-        return reg;
-      }
-      if (Number.isFinite(argNode?.boundSlot)) {
-        const reg = allocReg(context, node);
-        emitter.emit(`  lw ${reg}, ${(argNode.boundSlot | 0) * 4}($fp)`);
-        return reg;
-      }
-      const shape = normalizeArrayShape(argNode?.arrayShape || argNode?.remainingShape, []);
-      if (shape.length && Number.isFinite(shape[0]) && shape[0] >= 0) {
-        const reg = allocReg(context, node);
-        emitter.emit(`  li ${reg}, ${shape[0] | 0}`);
-        return reg;
-      }
-      const reg = allocReg(context, node);
-      emitter.emit(`  lw ${reg}, -4(${explicitReg})`);
-      return reg;
-    };
-
-    for (let i = 0; i < args.length; i += 1) {
-      const argReg = emitExpression(args[i], context);
-      const paramKind = normalizeParamKind(signature.paramKinds?.[i]);
-      const boundReg = (paramKind === "array" || paramKind === "address")
-        ? emitRuntimeArrayBoundReg(args[i], argReg)
-        : null;
-
-      const valueSlot = acquireTempSlot(context, node);
-      emitter.emit(`  sw ${argReg}, ${tempSlotOffset(context, valueSlot)}($fp)`);
-      freeReg(context, argReg);
-      argSlots.push(valueSlot);
-
-      if (boundReg) {
-        const boundSlot = acquireTempSlot(context, node);
-        emitter.emit(`  sw ${boundReg}, ${tempSlotOffset(context, boundSlot)}($fp)`);
-        freeReg(context, boundReg);
-        argSlots.push(boundSlot);
-      }
-    }
-
-    let calleeSlot = null;
-    if (node.callIndirect === true) {
-      const calleeNode = node.indirectCallee || node.calleeExpr || null;
-      if (!calleeNode) throw createDiagnostic("Missing indirect call target.", node, "codegen");
-      const calleeReg = emitExpression(calleeNode, context);
-      calleeSlot = acquireTempSlot(context, node);
-      emitter.emit(`  sw ${calleeReg}, ${tempSlotOffset(context, calleeSlot)}($fp)`);
-      freeReg(context, calleeReg);
-    }
-
-    const registerArgCount = Math.min(argSlots.length, 4);
-    for (let i = 0; i < registerArgCount; i += 1) {
-      emitter.emit(`  lw $a${i}, ${tempSlotOffset(context, argSlots[i])}($fp)`);
-    }
-
-    const stackArgCount = Math.max(0, argSlots.length - 4);
-    const stackArgBytes = stackArgCount * 4;
-    if (stackArgBytes > 0) {
-      emitter.emit(`  addiu $sp, $sp, -${stackArgBytes}`);
-      for (let i = 4; i < argSlots.length; i += 1) {
-        const stackOffset = (i - 4) * 4;
-        emitter.emit(`  lw $t0, ${tempSlotOffset(context, argSlots[i])}($fp)`);
-        emitter.emit(`  sw $t0, ${stackOffset}($sp)`);
-      }
-    }
-    if (node.callIndirect === true) {
-      emitter.emit(`  lw $t0, ${tempSlotOffset(context, calleeSlot)}($fp)`);
-      emitter.emit("  jalr $t0");
-      emitter.emit("  nop");
-    } else {
-      emitter.emit(`  jal ${node.callee}`);
-      emitter.emit("  nop");
-    }
-    if (stackArgBytes > 0) {
-      emitter.emit(`  addiu $sp, $sp, ${stackArgBytes}`);
-    }
-
-    for (let i = argSlots.length - 1; i >= 0; i -= 1) {
-      releaseTempSlot(context);
-    }
-    if (calleeSlot != null) {
-      releaseTempSlot(context);
-    }
-
-    const resultReg = allocReg(context, node);
-    emitter.emit(`  move ${resultReg}, $v0`);
-    return resultReg;
-  }
-
-  function emitIntrinsicCall(node, context) {
-    const emitter = context.emitter;
-    const args = Array.isArray(node.args) ? node.args : [];
-    const stashArgs = () => {
-      const slots = [];
-      for (let i = 0; i < args.length; i += 1) {
-        const argReg = emitExpression(args[i], context);
-        const slot = acquireTempSlot(context, node);
-        emitter.emit(`  sw ${argReg}, ${tempSlotOffset(context, slot)}($fp)`);
-        freeReg(context, argReg);
-        slots.push(slot);
-      }
-      return slots;
-    };
-    const loadStashedArgs = (slots, registers) => {
-      for (let i = 0; i < Math.min(slots.length, registers.length); i += 1) {
-        emitter.emit(`  lw ${registers[i]}, ${tempSlotOffset(context, slots[i])}($fp)`);
-      }
-    };
-    const releaseStashedArgs = (slots) => {
-      for (let i = slots.length - 1; i >= 0; i -= 1) releaseTempSlot(context);
-    };
-    const emitVoidResult = () => {
-      const resultReg = allocReg(context, node);
-      emitter.emit(`  move ${resultReg}, $zero`);
-      return resultReg;
-    };
-    const storeWordToAddress = (valueReg, addressReg) => {
-      emitter.emit(`  sw ${valueReg}, 0(${addressReg})`);
-    };
-    const emitGenericSyscallIntrinsic = (serviceNumber, options = {}) => {
-      const slots = stashArgs();
-      loadStashedArgs(slots, ["$a0", "$a1", "$a2", "$a3"]);
-      const stackArgCount = Math.max(0, slots.length - 4);
-      const stackArgBytes = stackArgCount * 4;
-      if (stackArgBytes > 0) {
-        emitter.emit(`  addiu $sp, $sp, -${stackArgBytes}`);
-        for (let i = 4; i < slots.length; i += 1) {
-          emitter.emit(`  lw $t0, ${tempSlotOffset(context, slots[i])}($fp)`);
-          emitter.emit(`  sw $t0, ${(i - 4) * 4}($sp)`);
-        }
-      }
-      emitter.emit(`  li $v0, ${serviceNumber | 0}`);
-      emitter.emit("  syscall");
-      if (stackArgBytes > 0) {
-        emitter.emit(`  addiu $sp, $sp, ${stackArgBytes}`);
-      }
-      releaseStashedArgs(slots);
-      if (options.returnKind === "void") return emitVoidResult();
-      const resultReg = allocReg(context, node);
-      emitter.emit(`  move ${resultReg}, ${options.resultRegister || "$v0"}`);
-      return resultReg;
-    };
-    if (node.callee === "print_int") {
-      const argReg = emitExpression(args[0], context);
-      emitter.emit(`  move $a0, ${argReg}`);
-      emitter.emit("  li $v0, 1");
-      emitter.emit("  syscall");
-      freeReg(context, argReg);
-      return emitVoidResult();
-    }
-    if (node.callee === "print_char") {
-      const argReg = emitExpression(args[0], context);
-      emitter.emit(`  move $a0, ${argReg}`);
-      emitter.emit("  li $v0, 11");
-      emitter.emit("  syscall");
-      freeReg(context, argReg);
-      return emitVoidResult();
-    }
-    if (node.callee === "print_string") {
-      const argReg = emitExpression(args[0], context);
-      emitter.emit(`  move $a0, ${argReg}`);
-      emitter.emit("  li $v0, 4");
-      emitter.emit("  syscall");
-      freeReg(context, argReg);
-      return emitVoidResult();
-    }
-    if (node.callee === "read_int") {
-      emitter.emit("  li $v0, 5");
-      emitter.emit("  syscall");
-      const resultReg = allocReg(context, node);
-      emitter.emit(`  move ${resultReg}, $v0`);
-      return resultReg;
-    }
-    if (node.callee === "read_char" || node.callee === "getchar") {
-      emitter.emit("  li $v0, 12");
-      emitter.emit("  syscall");
-      const resultReg = allocReg(context, node);
-      emitter.emit(`  move ${resultReg}, $v0`);
-      return resultReg;
-    }
-    if (node.callee === "print_bool") {
-      const argReg = emitExpression(args[0], context);
-      const trueLabel = emitter.createLabel("print_bool_true");
-      const endLabel = emitter.createLabel("print_bool_end");
-      const falseStringLabel = emitter.internStringLiteral("false");
-      const trueStringLabel = emitter.internStringLiteral("true");
-      emitter.emit(`  bne ${argReg}, $zero, ${trueLabel}`);
-      emitter.emit("  nop");
-      emitter.emit(`  la $a0, ${falseStringLabel}`);
-      emitter.emit("  li $v0, 4");
-      emitter.emit("  syscall");
-      emitter.emit(`  b ${endLabel}`);
-      emitter.emit("  nop");
-      emitter.emit(`${trueLabel}:`);
-      emitter.emit(`  la $a0, ${trueStringLabel}`);
-      emitter.emit("  li $v0, 4");
-      emitter.emit("  syscall");
-      emitter.emit(`${endLabel}:`);
-      freeReg(context, argReg);
-      return emitVoidResult();
-    }
-    if (node.callee === "print_hex" || node.callee === "print_binary" || node.callee === "print_unsigned") {
-      const argReg = emitExpression(args[0], context);
-      emitter.emit(`  move $a0, ${argReg}`);
-      if (node.callee === "print_hex") emitter.emit("  li $v0, 34");
-      else if (node.callee === "print_binary") emitter.emit("  li $v0, 35");
-      else emitter.emit("  li $v0, 36");
-      emitter.emit("  syscall");
-      freeReg(context, argReg);
-      return emitVoidResult();
-    }
-    if (node.callee === "print_float_bits") {
-      const argReg = emitExpression(args[0], context);
-      emitter.emit(`  mtc1 ${argReg}, $f12`);
-      emitter.emit("  li $v0, 2");
-      emitter.emit("  syscall");
-      freeReg(context, argReg);
-      return emitVoidResult();
-    }
-    if (node.callee === "print_double_bits") {
-      const slots = stashArgs();
-      loadStashedArgs(slots, ["$a0", "$a1"]);
-      emitter.emit("  mtc1 $a0, $f12");
-      emitter.emit("  mtc1 $a1, $f13");
-      emitter.emit("  li $v0, 3");
-      emitter.emit("  syscall");
-      releaseStashedArgs(slots);
-      return emitVoidResult();
-    }
-    if (node.callee === "read_string") {
-      const slots = stashArgs();
-      loadStashedArgs(slots, ["$a0", "$a1"]);
-      emitter.emit("  li $v0, 8");
-      emitter.emit("  syscall");
-      releaseStashedArgs(slots);
-      return emitVoidResult();
-    }
-    if (node.callee === "read_float_bits") {
-      emitter.emit("  li $v0, 6");
-      emitter.emit("  syscall");
-      const resultReg = allocReg(context, node);
-      emitter.emit(`  mfc1 ${resultReg}, $f0`);
-      return resultReg;
-    }
-    if (node.callee === "read_double_bits") {
-      const lowAddressReg = emitExpression(args[0], context);
-      const highAddressReg = emitExpression(args[1], context);
-      const scratchReg = allocReg(context, node);
-      emitter.emit("  li $v0, 7");
-      emitter.emit("  syscall");
-      emitter.emit(`  mfc1 ${scratchReg}, $f0`);
-      storeWordToAddress(scratchReg, lowAddressReg);
-      emitter.emit(`  mfc1 ${scratchReg}, $f1`);
-      storeWordToAddress(scratchReg, highAddressReg);
-      freeReg(context, scratchReg);
-      freeReg(context, highAddressReg);
-      freeReg(context, lowAddressReg);
-      return emitVoidResult();
-    }
-    if (node.callee === "sbrk") {
-      const argReg = emitExpression(args[0], context);
-      emitter.emit(`  move $a0, ${argReg}`);
-      emitter.emit("  li $v0, 9");
-      emitter.emit("  syscall");
-      freeReg(context, argReg);
-      const resultReg = allocReg(context, node);
-      emitter.emit(`  move ${resultReg}, $v0`);
-      return resultReg;
-    }
-    if (node.callee === "exit0") {
-      emitter.emit("  li $v0, 10");
-      emitter.emit("  syscall");
-      return emitVoidResult();
-    }
-    if (node.callee === "exit") {
-      const argReg = emitExpression(args[0], context);
-      emitter.emit(`  move $a0, ${argReg}`);
-      emitter.emit("  li $v0, 17");
-      emitter.emit("  syscall");
-      freeReg(context, argReg);
-      return emitVoidResult();
-    }
-    if (node.callee === "sleep_ms") {
-      const argReg = emitExpression(args[0], context);
-      emitter.emit(`  move $a0, ${argReg}`);
-      emitter.emit("  li $v0, 32");
-      emitter.emit("  syscall");
-      freeReg(context, argReg);
-      return emitVoidResult();
-    }
-    if (node.callee === "time_low" || node.callee === "time_high") {
-      emitter.emit("  li $v0, 30");
-      emitter.emit("  syscall");
-      const resultReg = allocReg(context, node);
-      if (node.callee === "time_low") emitter.emit(`  move ${resultReg}, $a0`);
-      else emitter.emit(`  move ${resultReg}, $a1`);
-      return resultReg;
-    }
-    if (node.callee === "time_now") {
-      const lowAddressReg = emitExpression(args[0], context);
-      const highAddressReg = emitExpression(args[1], context);
-      emitter.emit("  li $v0, 30");
-      emitter.emit("  syscall");
-      storeWordToAddress("$a0", lowAddressReg);
-      storeWordToAddress("$a1", highAddressReg);
-      freeReg(context, highAddressReg);
-      freeReg(context, lowAddressReg);
-      return emitVoidResult();
-    }
-    if (node.callee === "midi_out" || node.callee === "midi_out_sync") {
-      const slots = stashArgs();
-      loadStashedArgs(slots, ["$a0", "$a1", "$a2", "$a3"]);
-      if (node.callee === "midi_out") emitter.emit("  li $v0, 31");
-      else emitter.emit("  li $v0, 33");
-      emitter.emit("  syscall");
-      releaseStashedArgs(slots);
-      return emitVoidResult();
-    }
-    if (node.callee === "rand_seed") {
-      const slots = stashArgs();
-      loadStashedArgs(slots, ["$a0", "$a1"]);
-      emitter.emit("  li $v0, 40");
-      emitter.emit("  syscall");
-      releaseStashedArgs(slots);
-      return emitVoidResult();
-    }
-    if (node.callee === "rand_int") {
-      const argReg = emitExpression(args[0], context);
-      emitter.emit(`  move $a0, ${argReg}`);
-      emitter.emit("  li $v0, 41");
-      emitter.emit("  syscall");
-      freeReg(context, argReg);
-      const resultReg = allocReg(context, node);
-      emitter.emit(`  move ${resultReg}, $a0`);
-      return resultReg;
-    }
-    if (node.callee === "rand_int_range") {
-      const slots = stashArgs();
-      loadStashedArgs(slots, ["$a0", "$a1"]);
-      emitter.emit("  li $v0, 42");
-      emitter.emit("  syscall");
-      releaseStashedArgs(slots);
-      const resultReg = allocReg(context, node);
-      emitter.emit(`  move ${resultReg}, $a0`);
-      return resultReg;
-    }
-    if (node.callee === "rand_float_bits") {
-      const argReg = emitExpression(args[0], context);
-      emitter.emit(`  move $a0, ${argReg}`);
-      emitter.emit("  li $v0, 43");
-      emitter.emit("  syscall");
-      freeReg(context, argReg);
-      const resultReg = allocReg(context, node);
-      emitter.emit(`  mfc1 ${resultReg}, $f0`);
-      return resultReg;
-    }
-    if (node.callee === "rand_double_bits") {
-      const streamReg = emitExpression(args[0], context);
-      const lowAddressReg = emitExpression(args[1], context);
-      const highAddressReg = emitExpression(args[2], context);
-      const scratchReg = allocReg(context, node);
-      emitter.emit(`  move $a0, ${streamReg}`);
-      emitter.emit("  li $v0, 44");
-      emitter.emit("  syscall");
-      emitter.emit(`  mfc1 ${scratchReg}, $f0`);
-      storeWordToAddress(scratchReg, lowAddressReg);
-      emitter.emit(`  mfc1 ${scratchReg}, $f1`);
-      storeWordToAddress(scratchReg, highAddressReg);
-      freeReg(context, scratchReg);
-      freeReg(context, highAddressReg);
-      freeReg(context, lowAddressReg);
-      freeReg(context, streamReg);
-      return emitVoidResult();
-    }
-    if (node.callee === "fd_open" || node.callee === "fd_read" || node.callee === "fd_write") {
-      const slots = stashArgs();
-      loadStashedArgs(slots, ["$a0", "$a1", "$a2"]);
-      if (node.callee === "fd_open") emitter.emit("  li $v0, 13");
-      else if (node.callee === "fd_read") emitter.emit("  li $v0, 14");
-      else emitter.emit("  li $v0, 15");
-      emitter.emit("  syscall");
-      releaseStashedArgs(slots);
-      const resultReg = allocReg(context, node);
-      emitter.emit(`  move ${resultReg}, $v0`);
-      return resultReg;
-    }
-    if (node.callee === "fd_close") {
-      const argReg = emitExpression(args[0], context);
-      emitter.emit(`  move $a0, ${argReg}`);
-      emitter.emit("  li $v0, 16");
-      emitter.emit("  syscall");
-      freeReg(context, argReg);
-      return emitVoidResult();
-    }
-    if (node.callee === "confirm_dialog") {
-      const argReg = emitExpression(args[0], context);
-      emitter.emit(`  move $a0, ${argReg}`);
-      emitter.emit("  li $v0, 50");
-      emitter.emit("  syscall");
-      freeReg(context, argReg);
-      const resultReg = allocReg(context, node);
-      emitter.emit(`  move ${resultReg}, $a0`);
-      return resultReg;
-    }
-    if (node.callee === "input_dialog_int") {
-      const messageReg = emitExpression(args[0], context);
-      const statusAddressReg = emitExpression(args[1], context);
-      emitter.emit(`  move $a0, ${messageReg}`);
-      emitter.emit("  li $v0, 51");
-      emitter.emit("  syscall");
-      storeWordToAddress("$a1", statusAddressReg);
-      freeReg(context, statusAddressReg);
-      freeReg(context, messageReg);
-      const resultReg = allocReg(context, node);
-      emitter.emit(`  move ${resultReg}, $a0`);
-      return resultReg;
-    }
-    if (node.callee === "input_dialog_float_bits") {
-      const messageReg = emitExpression(args[0], context);
-      const statusAddressReg = emitExpression(args[1], context);
-      emitter.emit(`  move $a0, ${messageReg}`);
-      emitter.emit("  li $v0, 52");
-      emitter.emit("  syscall");
-      storeWordToAddress("$a1", statusAddressReg);
-      freeReg(context, statusAddressReg);
-      freeReg(context, messageReg);
-      const resultReg = allocReg(context, node);
-      emitter.emit(`  mfc1 ${resultReg}, $f0`);
-      return resultReg;
-    }
-    if (node.callee === "input_dialog_double_bits") {
-      const messageReg = emitExpression(args[0], context);
-      const lowAddressReg = emitExpression(args[1], context);
-      const highAddressReg = emitExpression(args[2], context);
-      const statusAddressReg = emitExpression(args[3], context);
-      const scratchReg = allocReg(context, node);
-      emitter.emit(`  move $a0, ${messageReg}`);
-      emitter.emit("  li $v0, 53");
-      emitter.emit("  syscall");
-      storeWordToAddress("$a1", statusAddressReg);
-      emitter.emit(`  mfc1 ${scratchReg}, $f0`);
-      storeWordToAddress(scratchReg, lowAddressReg);
-      emitter.emit(`  mfc1 ${scratchReg}, $f1`);
-      storeWordToAddress(scratchReg, highAddressReg);
-      freeReg(context, scratchReg);
-      freeReg(context, statusAddressReg);
-      freeReg(context, highAddressReg);
-      freeReg(context, lowAddressReg);
-      freeReg(context, messageReg);
-      return emitVoidResult();
-    }
-    if (node.callee === "input_dialog_string") {
-      const messageReg = emitExpression(args[0], context);
-      const bufferAddressReg = emitExpression(args[1], context);
-      const maxLengthReg = emitExpression(args[2], context);
-      const statusAddressReg = emitExpression(args[3], context);
-      emitter.emit(`  move $a0, ${messageReg}`);
-      emitter.emit(`  move $a1, ${bufferAddressReg}`);
-      emitter.emit(`  move $a2, ${maxLengthReg}`);
-      emitter.emit("  li $v0, 54");
-      emitter.emit("  syscall");
-      storeWordToAddress("$a1", statusAddressReg);
-      freeReg(context, statusAddressReg);
-      freeReg(context, maxLengthReg);
-      freeReg(context, bufferAddressReg);
-      freeReg(context, messageReg);
-      return emitVoidResult();
-    }
-    if (node.callee === "message_dialog") {
-      const slots = stashArgs();
-      loadStashedArgs(slots, ["$a0", "$a1"]);
-      emitter.emit("  li $v0, 55");
-      emitter.emit("  syscall");
-      releaseStashedArgs(slots);
-      return emitVoidResult();
-    }
-    if (node.callee === "message_dialog_int") {
-      const slots = stashArgs();
-      loadStashedArgs(slots, ["$a0", "$a1"]);
-      emitter.emit("  li $v0, 56");
-      emitter.emit("  syscall");
-      releaseStashedArgs(slots);
-      return emitVoidResult();
-    }
-    if (node.callee === "message_dialog_float_bits") {
-      const messageReg = emitExpression(args[0], context);
-      const bitsReg = emitExpression(args[1], context);
-      emitter.emit(`  move $a0, ${messageReg}`);
-      emitter.emit(`  mtc1 ${bitsReg}, $f12`);
-      emitter.emit("  li $v0, 57");
-      emitter.emit("  syscall");
-      freeReg(context, bitsReg);
-      freeReg(context, messageReg);
-      return emitVoidResult();
-    }
-    if (node.callee === "message_dialog_double_bits") {
-      const messageReg = emitExpression(args[0], context);
-      const lowBitsReg = emitExpression(args[1], context);
-      const highBitsReg = emitExpression(args[2], context);
-      emitter.emit(`  move $a0, ${messageReg}`);
-      emitter.emit(`  mtc1 ${lowBitsReg}, $f12`);
-      emitter.emit(`  mtc1 ${highBitsReg}, $f13`);
-      emitter.emit("  li $v0, 58");
-      emitter.emit("  syscall");
-      freeReg(context, highBitsReg);
-      freeReg(context, lowBitsReg);
-      freeReg(context, messageReg);
-      return emitVoidResult();
-    }
-    if (node.callee === "message_dialog_string") {
-      const slots = stashArgs();
-      loadStashedArgs(slots, ["$a0", "$a1"]);
-      emitter.emit("  li $v0, 59");
-      emitter.emit("  syscall");
-      releaseStashedArgs(slots);
-      return emitVoidResult();
-    }
-    if (node.callee === "__wm_flush") return emitGenericSyscallIntrinsic(60, { returnKind: "void" });
-    if (node.callee === "__wm_eof") return emitGenericSyscallIntrinsic(61);
-    if (node.callee === "__wm_readline") return emitGenericSyscallIntrinsic(62);
-    if (node.callee === "printf" || node.callee === "format") {
-      const formatReg = emitExpression(args[0], context);
-      const formatSlot = acquireTempSlot(context, node);
-      emitter.emit(`  sw ${formatReg}, ${tempSlotOffset(context, formatSlot)}($fp)`);
-      const varargCount = Math.max(0, args.length - 1);
-      const varargSlots = [];
-      for (let i = 1; i < args.length; i += 1) {
-        const argReg = emitExpression(args[i], context);
-        const slot = acquireTempSlot(context, node);
-        emitter.emit(`  sw ${argReg}, ${tempSlotOffset(context, slot)}($fp)`);
-        freeReg(context, argReg);
-        varargSlots.push(slot);
-      }
-      const varargBytes = varargCount * 4;
-      if (varargBytes > 0) {
-        emitter.emit(`  addiu $sp, $sp, -${varargBytes}`);
-        for (let i = 0; i < varargSlots.length; i += 1) {
-          emitter.emit(`  lw $t0, ${tempSlotOffset(context, varargSlots[i])}($fp)`);
-          emitter.emit(`  sw $t0, ${i * 4}($sp)`);
-        }
-        emitter.emit(`  move $a1, $sp`);
-      } else {
-        emitter.emit("  move $a1, $zero");
-      }
-      emitter.emit(`  lw $t9, ${tempSlotOffset(context, formatSlot)}($fp)`);
-      emitter.emit("  move $a0, $t9");
-      emitter.emit(`  li $a2, ${varargCount | 0}`);
-      emitter.emit(`  li $v0, ${node.callee === "printf" ? 63 : 64}`);
-      emitter.emit("  syscall");
-      if (varargBytes > 0) {
-        emitter.emit(`  addiu $sp, $sp, ${varargBytes}`);
-      }
-      for (let i = varargSlots.length - 1; i >= 0; i -= 1) releaseTempSlot(context);
-      releaseTempSlot(context);
-      freeReg(context, formatReg);
-      if (node.callee === "printf") return emitVoidResult();
-      const resultReg = allocReg(context, node);
-      emitter.emit(`  move ${resultReg}, $v0`);
-      return resultReg;
-    }
-    if (node.callee === "__wm_file_read") return emitGenericSyscallIntrinsic(65);
-    if (node.callee === "__wm_file_closed") return emitGenericSyscallIntrinsic(66);
-    if (node.callee === "__wm_file_close") return emitGenericSyscallIntrinsic(67, { returnKind: "void" });
-    if (node.callee === "__wm_file_eof") return emitGenericSyscallIntrinsic(68);
-    if (node.callee === "__wm_file_readline") return emitGenericSyscallIntrinsic(69);
-    if (node.callee === "__wm_args_flag") return emitGenericSyscallIntrinsic(70, { returnKind: "void" });
-    if (node.callee === "__wm_args_int") return emitGenericSyscallIntrinsic(71, { returnKind: "void" });
-    if (node.callee === "__wm_args_string") return emitGenericSyscallIntrinsic(72, { returnKind: "void" });
-    if (node.callee === "__wm_args_parse") return emitGenericSyscallIntrinsic(73);
-    if (node.callee === "__wm_string_length") return emitGenericSyscallIntrinsic(74);
-    if (node.callee === "__wm_string_charat") return emitGenericSyscallIntrinsic(75);
-    if (node.callee === "__wm_string_join") return emitGenericSyscallIntrinsic(76);
-    if (node.callee === "__wm_string_sub") return emitGenericSyscallIntrinsic(77);
-    if (node.callee === "__wm_string_compare") return emitGenericSyscallIntrinsic(78);
-    if (node.callee === "__wm_string_fromint") return emitGenericSyscallIntrinsic(79);
-    if (node.callee === "__wm_string_fromchar") return emitGenericSyscallIntrinsic(80);
-    if (node.callee === "__wm_string_tolower") return emitGenericSyscallIntrinsic(81);
-    if (node.callee === "__wm_string_terminated") return emitGenericSyscallIntrinsic(82);
-    if (node.callee === "__wm_string_to_chararray") return emitGenericSyscallIntrinsic(83);
-    if (node.callee === "__wm_string_from_chararray") return emitGenericSyscallIntrinsic(84);
-    if (node.callee === "__wm_char_chr") return emitGenericSyscallIntrinsic(85);
-    if (node.callee === "__wm_parse_bool") return emitGenericSyscallIntrinsic(86);
-    if (node.callee === "__wm_parse_int") return emitGenericSyscallIntrinsic(87);
-    if (node.callee === "__wm_num_tokens") return emitGenericSyscallIntrinsic(88);
-    if (node.callee === "__wm_int_tokens") return emitGenericSyscallIntrinsic(89);
-    if (node.callee === "__wm_parse_tokens") return emitGenericSyscallIntrinsic(90);
-    if (node.callee === "__wm_parse_ints") return emitGenericSyscallIntrinsic(91);
-    if (node.callee === "__wm_int2hex") return emitGenericSyscallIntrinsic(92);
-    if (node.callee === "__wm_image_width") return emitGenericSyscallIntrinsic(93);
-    if (node.callee === "__wm_image_height") return emitGenericSyscallIntrinsic(94);
-    if (node.callee === "__wm_image_create") return emitGenericSyscallIntrinsic(95);
-    if (node.callee === "__wm_image_clone") return emitGenericSyscallIntrinsic(96);
-    if (node.callee === "__wm_image_subimage") return emitGenericSyscallIntrinsic(97);
-    if (node.callee === "__wm_image_load") return emitGenericSyscallIntrinsic(98);
-    if (node.callee === "__wm_image_save") return emitGenericSyscallIntrinsic(99, { returnKind: "void" });
-    if (node.callee === "__wm_image_data") return emitGenericSyscallIntrinsic(100);
-    if (node.callee === "__wm_cstr_terminated") return emitGenericSyscallIntrinsic(101);
-    if (node.callee === "__wm_cstr_from_string") return emitGenericSyscallIntrinsic(102);
-    if (node.callee === "__wm_string_from_cstr") return emitGenericSyscallIntrinsic(103);
-    if (node.callee === "contract_old") {
-      const resultReg = allocReg(context, node);
-      if (Number.isFinite(node.contractOldCapture?.slot)) {
-        emitter.emit(`  lw ${resultReg}, ${(node.contractOldCapture.slot | 0) * 4}($fp)`);
-      } else {
-        emitter.emit(`  move ${resultReg}, $zero`);
-      }
-      return resultReg;
-    }
-    if (node.callee === "contract_result") {
-      const resultReg = allocReg(context, node);
-      if (context.contractResultSlot != null) {
-        emitter.emit(`  lw ${resultReg}, ${(context.contractResultSlot | 0) * 4}($fp)`);
-      } else {
-        emitter.emit(`  move ${resultReg}, $v0`);
-      }
-      return resultReg;
-    }
-    if (node.callee === "contract_hastag") {
-      const valueReg = emitExpression(args[1], context);
-      return emitHasTagVoidPointer(valueReg, Number(node.contractHasTagId || 0) | 0, context, node);
-    }
-    if (node.callee === "contract_length") {
-      const resultReg = allocReg(context, node);
-      if (Number.isFinite(node.contractLength) && (node.contractLength | 0) >= 0) {
-        emitter.emit(`  li ${resultReg}, ${node.contractLength | 0}`);
-      } else if (Number.isFinite(node.contractLengthSlot)) {
-        emitter.emit(`  lw ${resultReg}, ${(node.contractLengthSlot | 0) * 4}($fp)`);
-      } else if (node.contractLengthFromHeader === true && args[0]) {
-        const addressReg = emitExpression(args[0], context);
-        emitter.emit(`  lw ${resultReg}, -4(${addressReg})`);
-        freeReg(context, addressReg);
-      } else {
-        emitter.emit(`  move ${resultReg}, $zero`);
-      }
-      return resultReg;
-    }
-    throw createDiagnostic(translateText("Unsupported intrinsic '{callee}'.", { callee: node.callee }), node, "codegen");
-  }
+  // Parsing and emission share the same source diagnostics and type representation.
+  const phaseContext = {
+    translateText, createDiagnostic, normalizeTypeName, normalizeArrayShape,
+    arrayShapeProduct, flattenArrayInitializerElements, stringToByteList
+  };
+  const { tokenize, createParser } = registry.createMiniCSyntax({
+    ...phaseContext,
+    FUNCTION_RETURN_TYPES, DECLARATION_TYPES, pointerTypeName, functionPointerTypeName, isDeclarationTypeName,
+    layoutArrayInitializer
+  });
+  const generateProgram = registry.createMiniCCodegen({
+    ...phaseContext,
+    COMPOUND_ASSIGN_TO_BINARY, VOID_PTR_TAG_MAGIC, isPointerTypeName,
+    isFunctionPointerTypeName, isStructTypeName, normalizeParamKind, pointerBound,
+    walkNode, containsRoutineCall
+  });
 
   function compile(sourceText, options = {}) {
     const rawSource = String(sourceText ?? "");
@@ -7704,12 +3840,16 @@
         errors: preprocessed.diagnostics
       };
     }
-    const contractPreprocessed = preprocessContractAnnotations(preprocessed.source ?? "");
-    contractPreprocessed.warnings.forEach((warning) => warnings.push(warning));
-    const source = String(contractPreprocessed.source ?? "");
-    setDiagnosticSourceContext(sourceName, source);
-
-    const tokenized = tokenize(source);
+    const withSourceContext = diagnostic => {
+      const origin = preprocessed.origins[diagnostic.line - 1];
+      if (!origin) return diagnostic;
+      return withDiagnosticContext(
+        { ...diagnostic, line: origin.line },
+        origin.unit.sourceName,
+        origin.unit.lines
+      );
+    };
+    const tokenized = tokenize(preprocessed.source);
     if (tokenized.diagnostics.length) {
       return {
         ok: false,
@@ -7721,12 +3861,13 @@
         logs,
         warnings,
         failureStage: "lexical",
-        errors: tokenized.diagnostics
+        errors: tokenized.diagnostics.map(withSourceContext)
       };
     }
 
     const parser = createParser(tokenized.tokens);
     const ast = parser.parseProgram();
+    parser.warnings.forEach(warning => warnings.push(withSourceContext(warning)));
     lowerContractAnnotations(ast);
     if (parser.diagnostics.length) {
       return {
@@ -7739,7 +3880,7 @@
         logs,
         warnings,
         failureStage: "syntax",
-        errors: parser.diagnostics
+        errors: parser.diagnostics.map(withSourceContext)
       };
     }
 
@@ -7756,20 +3897,18 @@
         logs,
         warnings,
         failureStage: "semantic",
-        errors: semanticErrors
+        errors: semanticErrors.map(withSourceContext)
       };
     }
 
     try {
       const loadedFunctionCount = Array.isArray(ast.functions) ? ast.functions.length : 0;
-      const emittedFunctions = collectReachableFunctions(ast);
-      const asm = generateProgram(ast, {
+      const { asm, emittedFunctionCount } = generateProgram(ast, {
         sourceName,
         subset: subsetLabel,
         targetAbi,
         emitComments: options.emitComments !== false
       });
-      const emittedFunctionCount = emittedFunctions.length;
       logs.push(`Mini-C phase 5 compile succeeded (${sourceName}).`);
       logs.push(`Functions loaded: ${loadedFunctionCount}`);
       logs.push(`Functions emitted: ${emittedFunctionCount}`);
@@ -7800,7 +3939,7 @@
         logs,
         warnings,
         failureStage: "codegen",
-        errors: [diagnostic]
+        errors: [withSourceContext(diagnostic)]
       };
     }
   }

@@ -85,7 +85,7 @@ test("the manifest declares exactly the localizations that exist on disk", async
     const specs = Array.isArray(entry.files) ? entry.files : [{ path: entry.path, main: true }];
     const main = specs.find((file) => file.main === true) || specs[0];
     const actual = languages.filter((language) => present[language].has(main.path));
-    const declared = Array.isArray(entry.languages) ? entry.languages : [];
+    const declared = entry.languages === "*" ? languages : (entry.languages ?? []);
 
     if (main.shared === true) {
       await access(resolve(examplesRoot, main.path));
@@ -133,7 +133,7 @@ test("every lesson halts on its own and prints its result", async () => {
   };
 
   for (const entry of lessons) {
-    for (const language of entry.languages) {
+    for (const language of entry.languages === "*" ? manifest.languages : entry.languages) {
       const output = await runLesson(language, entry.path);
       assert.match(output, expected[entry.path], `${language}/${entry.path} printed:\n${output}`);
     }

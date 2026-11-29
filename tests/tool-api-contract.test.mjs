@@ -147,6 +147,21 @@ test("the example core observes register changes without a DOM", () => {
   assert.equal(core.readRegister({ registers: { $t0: 7 } }, "$t0"), 7);
   assert.equal(core.readRegister({ registers: [{ name: "$t0", value: 7 }] }, "$t0"), 7);
   assert.equal(core.readRegister({}, "$t0"), null);
+
+  // Older register tables use label instead of name and can omit execution metadata.
+  const legacy = { registers: [null, { label: "$s0", value: 9 }, { label: "$t0", value: "0" }] };
+  const reading = core.nextObservation(null, legacy, "$t0");
+  assert.equal(reading.value, 0);
+  assert.equal(reading.step, 0);
+  assert.equal(reading.pcHex, "");
+
+  // A partial snapshot must leave the last real observation in the history.
+  const history = [reading];
+  for (const incomplete of [null, { registers: [] }, { registers: {} }, { registers: { $t0: "unavailable" } }]) {
+    const observation = core.nextObservation(reading, incomplete, "$t0");
+    assert.equal(observation, null);
+    assert.equal(core.appendObservation(history, observation), history);
+  }
 });
 
 test("the example core bounds its history instead of growing without limit", () => {

@@ -14,7 +14,6 @@ language as it exists in webMARS today.
 Reference documents:
 - docs/c0-reference.txt
 - docs/c0-libraries.txt
-- docs/c0-status-report-2026-03-14.md
 
 
 2. Current language scope
@@ -60,6 +59,8 @@ webMARS organizes Mini-C in cumulative internal profiles:
 Important note:
 These are project profiles. They are useful for pedagogy, testing, and staged
 compiler work, but they are not identical to the academic CMU layering.
+For example, webMARS includes break and continue in S2. The academic
+reference places them in C1.
 
 Quick summary:
 - S0: core control flow, expressions, arrays, pointers, structs, contracts base
@@ -174,6 +175,8 @@ Use error when execution should stop immediately with a message.
   xs[0] = 42;
 
 webMARS tracks array length metadata for runtime checking and for \length.
+Direct pointer assignments keep the tracked length with the selected array,
+including assignments inside branches and loops.
 
 
 8. Pointers
@@ -239,6 +242,10 @@ Contract vocabulary currently supported by the webMARS C0 layer includes:
 - \result
 - requires / ensures / loop_invariant
 
+Function annotations apply to the following function definition. Comments
+and line breaks before the opening brace preserve the annotation. Diagnostics
+for the annotation point to its original line and column.
+
 
 11. Libraries and #use
 
@@ -261,6 +268,17 @@ webMARS resolves #use / #include directives from:
 - global libs/ shipped with webMARS
 
 Cycle detection and duplicate handling are part of the import pipeline.
+
+Quoted includes search beside the file containing the directive first. An
+unqualified path can also resolve from the project root. Explicit relative
+paths such as "../shared/types.h" must stay within the logical source root.
+Shipped libraries try their own directory before a project-root fallback
+for ordinary quoted includes.
+
+Angle includes retain the shipped and profile-specific library aliases.
+When an angle include resolves to a project file, an explicit extension
+must match. An ambiguous library name reports the matching paths so the
+source can qualify the intended file.
 
 11.3 Currently documented libraries
 

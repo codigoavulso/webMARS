@@ -14,14 +14,17 @@
 //   node scripts/audit-accessibility.mjs             audit and write the report
 //   node scripts/audit-accessibility.mjs --no-write
 
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { writeDocumentationReport } from "./write-documentation-report.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const stylesPath = resolve(projectRoot, "assets/css/styles.css");
 const indexPath = resolve(projectRoot, "index.html");
-const reportPath = resolve(projectRoot, "docs/accessibility.md");
+export async function writeAccessibilityReport(root, contents) {
+  return writeDocumentationReport(root, "accessibility.md", contents);
+}
 
 // The criteria this script evaluates, and how. Anything not listed here is
 // reported as unchecked.
@@ -403,7 +406,7 @@ async function main() {
   const write = !process.argv.includes("--no-write");
   const result = await audit();
   const version = JSON.parse(await readFile(resolve(projectRoot, "package.json"), "utf8")).version;
-  if (write) await writeFile(reportPath, buildReport(result, version), "utf8");
+  if (write) await writeAccessibilityReport(projectRoot, buildReport(result, version));
 
   result.findings.forEach((entry) => {
     process.stdout.write(`${entry.severity === "fail" ? "FAIL" : "warn"} ${entry.criterion}: ${entry.detail}\n`);

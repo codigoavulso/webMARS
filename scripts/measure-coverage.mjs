@@ -28,15 +28,18 @@
 //   node scripts/measure-coverage.mjs --no-write leave docs/coverage-report.md alone
 
 import { execFile } from "node:child_process";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { dirname, relative, resolve } from "node:path";
+import { readdir } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { normalizeCoveragePath } from "./coverage-path.mjs";
+import { readCoverageSource, readRawCoverageFiles } from "./coverage-input.mjs";
+import { testFiles } from "./run-tests.mjs";
+import { resetCoverageOutput, writeCoverageReport } from "./coverage-output.mjs";
 
 const run = promisify(execFile);
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const rawDirectory = resolve(projectRoot, "coverage/raw");
-const reportPath = resolve(projectRoot, "docs/coverage-report.md");
 
 // Only files that ship to the browser are measured. Test helpers and build
 // scripts are excluded: covering them says nothing about the product.
@@ -79,6 +82,8 @@ function measurableFunctions(functions, limit) {
 // rises; never lower one to make a run pass.
 const THRESHOLDS = {
   "assets/js/app-modules/00-core.js": { lines: 60, branches: 48, functions: 72 },
+  "assets/js/app-modules/00-mips-runtime-state.js": { lines: 98, branches: 68, functions: 90 },
+  "assets/js/app-modules/00-mips-syscalls.js": { lines: 42, branches: 39, functions: 53 },
   "assets/js/app-modules/00-core-store.js": { lines: 34, branches: 0, functions: 66 },
   "assets/js/app-modules/00-i18n.js": { lines: 55, branches: 12, functions: 53 },
   // Raised with the 0.5.6 measurement change: the denominator is now the half
@@ -87,15 +92,6 @@ const THRESHOLDS = {
   "tools/pipeline-lab.js": { lines: 85, branches: 71, functions: 86 },
   "tools/example-register-watch.js": { lines: 22, branches: 50, functions: 65 }
 };
-
-function normalizeUrl(url) {
-  let path = String(url || "");
-  if (path.startsWith("file://")) path = new URL(path).pathname.replace(/^\/(?=[A-Za-z]:)/, "");
-  path = path.replace(/\\/g, "/");
-  const rootPrefix = projectRoot.replace(/\\/g, "/") + "/";
-  if (path.startsWith(rootPrefix)) path = path.slice(rootPrefix.length);
-  return path;
-}
 
 function isMeasured(path) {
   if (!path.endsWith(".js")) return false;
@@ -202,9 +198,9 @@ function measureFile(source, functions) {
   };
 }
 
-// Several test processes may write several files; a file can also appear more
-// than once when a module is instantiated in more than one vm context. Counts
-// are summed per range so repeated instantiation does not erase coverage.
+// V8 can report different sets of functions as it compiles a module lazily.
+// Compatible profiles contribute counts by index. For different function
+// counts the retained profile can omit paths covered only by another suite.
 function mergeFunctions(existing, incoming) {
   if (!existing) return incoming.map((fn) => ({ ...fn, ranges: fn.ranges.map((range) => ({ ...range })) }));
   if (existing.length !== incoming.length) {
@@ -221,29 +217,24 @@ function mergeFunctions(existing, incoming) {
 }
 
 async function collectRawCoverage() {
-  const files = await readdir(rawDirectory);
+  const files = await readRawCoverageFiles(projectRoot);
   const byPath = new Map();
-  for (const name of files) {
-    if (!name.endsWith(".json")) continue;
+  for (const { content } of files) {
     let parsed;
     try {
-      parsed = JSON.parse(await readFile(resolve(rawDirectory, name), "utf8"));
+      parsed = JSON.parse(content);
     } catch {
       continue;
     }
-    for (const script of parsed.result || []) {
-      const path = normalizeUrl(script.url);
+    if (!Array.isArray(parsed?.result)) continue;
+    for (const script of parsed.result) {
+      if (!script || typeof script.url !== "string" || !Array.isArray(script.functions)) continue;
+      const path = normalizeCoveragePath(script.url, projectRoot);
       if (!isMeasured(path)) continue;
       byPath.set(path, mergeFunctions(byPath.get(path), script.functions));
     }
   }
   return byPath;
-}
-
-async function testCommand() {
-  const packageJson = JSON.parse(await readFile(resolve(projectRoot, "package.json"), "utf8"));
-  const script = packageJson.scripts.test;
-  return script.replace(/^node --test /, "").trim().split(/\s+/);
 }
 
 function formatPercent(value) {
@@ -316,6 +307,9 @@ This report states exactly what it measured:
 The application modules run through \`vm.runInContext\` in the test harness, so
 \`node --test --experimental-test-coverage\` reports nothing for them. These
 numbers come from raw V8 coverage instead, which does observe vm scripts.
+When V8 reports different function counts for the same file, the measurement
+keeps the profile with the most executed ranges. A path exercised only in a
+discarded profile can therefore appear uncovered.
 
 Files not measured: generated reference data, translation catalogs, the loader
 bundle, build scripts and the tests themselves.
@@ -386,9 +380,7 @@ async function main() {
   const write = !process.argv.includes("--no-write");
 
   if (!reuse) {
-    await rm(resolve(projectRoot, "coverage"), { recursive: true, force: true });
-    await mkdir(rawDirectory, { recursive: true });
-    const testFiles = await testCommand();
+    await resetCoverageOutput(projectRoot);
     process.stdout.write(`Running ${testFiles.length} test files with V8 coverage...\n`);
     try {
       await run(process.execPath, ["--test", ...testFiles], {
@@ -414,7 +406,7 @@ async function main() {
     // ships, so an absent one is skipped rather than crashing the report.
     let source;
     try {
-      source = await readFile(resolve(projectRoot, path), "utf8");
+      source = await readCoverageSource(projectRoot, path);
     } catch (error) {
       if (error?.code !== "ENOENT") throw error;
       continue;
@@ -438,8 +430,8 @@ async function main() {
     }
   }
 
-  const version = JSON.parse(await readFile(resolve(projectRoot, "package.json"), "utf8")).version;
-  if (write) await writeFile(reportPath, await buildReport(measurements, failures, version), "utf8");
+  const version = JSON.parse(await readCoverageSource(projectRoot, "package.json")).version;
+  if (write) await writeCoverageReport(projectRoot, await buildReport(measurements, failures, version));
 
   process.stdout.write(`Measured ${measurements.size} files. `);
   if (failures.length) {

@@ -477,9 +477,10 @@ export const operationChapters = [
             "Confirme que abriu por HTTP(S), não <code>file:</code>.",
             "Recarregue uma vez sem preservar uma versão parcial do cache/proxy.",
             "Se for local, confirme que o servidor anuncia a raiz completa e Node 20+.",
-            "Verifique se scripts, exemplos, libs, tools, help e vendor foram publicados — não apenas index.html.",
+            "Se administra a instalação, confirme que o servidor entrega o pacote da release, incluindo os recursos pedidos pela página. Consulte os pedidos que falharam no separador Rede do browser.",
             "Não limpe projetos antes de descarregar/inspecionar o armazenamento num perfil que ainda abra."
           ])}
+          <p>Na versão empacotada, cada página verifica a build publicada uma vez, depois do arranque e quando estiver visível e com ligação. Se detetar uma nova build, aguarda que a execução, compilação e sincronização terminem e que a sessão possa ser guardada antes de recarregar. Se a publicação ocorrer depois dessa consulta, guarde o trabalho e recarregue a página para abrir a nova versão.</p>
         `
       },
       {
@@ -489,6 +490,7 @@ export const operationChapters = [
           <ul>
             <li>Confirme extensão suportada e ausência de bytes NUL/conteúdo binário.</li>
             <li>Um <code>.p</code> deve ser selecionado sozinho para importação de projeto.</li>
+            <li>Para repor um <code>.webmars.json</code>, use <strong>Abrir do disco...</strong> na vista <strong>Neste dispositivo</strong> da janela Projetos.</li>
             <li>Limpe o filtro/pesquisa da árvore e verifique ordenação.</li>
             <li>Ficheiros de outro projeto ou biblioteca global podem abrir <code>[RO]</code>.</li>
             <li>O Browser Storage é uma lista separada da árvore de projetos.</li>
@@ -596,7 +598,7 @@ export const operationChapters = [
         content: html`
           <p>Inclua versão, browser/OS, passos mínimos, fonte pequena, input, opções relevantes, mensagem completa e resultado esperado/real. Para pipeline/tool, anexe export/configuração; para Cloud, não envie password, cookie, token ou projeto privado.</p>
           ${table(["Incluir", "Evitar"], [
-            ["webMARS 0.7.4 e URL/local", "“Não funciona” sem fase"],
+            [`webMARS ${MANUAL.webmarsVersion} e URL/local`, "“Não funciona” sem fase"],
             ["Exemplo ou fonte mínima", "Projeto inteiro com dados pessoais"],
             ["Primeiro diagnóstico completo", "Screenshot ilegível sem texto"],
             ["Mapa, delayed branch, strict, backsteps", "Credenciais, IPs, cookies ou tokens"],
@@ -843,7 +845,7 @@ export const operationChapters = [
         content: html`
           ${table(["Item", "Valor"], [
             ["Fontes", "<code>.s .asm .mips .c .c0 .h .h0 .txt</code>"],
-            ["Projeto importável", "<code>.p</code> JSON, selecionado sozinho"],
+            ["Projeto importável", "Descritor <code>.p</code> selecionado sozinho ou <code>.webmars.json</code> importado pelo gestor de projetos"],
             ["VFS descriptors", "32 incluindo 0/1/2"],
             ["String terminada em zero", "Até 1 MiB no scan do runtime"],
             ["Data view", "16 linhas por página; range navegável limitado"],
@@ -928,7 +930,7 @@ export const operationChapters = [
             <li><code>$sp</code> inicial Default é <code>0x7fffeffc</code>.</li>
             <li>Backstep usa deltas inversos, não snapshots integrais.</li>
             <li>Online → Projeto → Guardar projeto envia o projeto ativo; Sync compara a coleção completa.</li>
-            <li>Importação <code>.p</code> existe sem exportação de projeto equivalente identificada.</li>
+            <li>O gestor de projetos transfere e reimporta cópias em <a href="#/projetos-ficheiros/importar"><code>.webmars.json</code></a>. A abertura de descritores <code>.p</code> continua disponível.</li>
             <li>Biblioteca pública em tabela, com pesquisa no servidor e páginas de 25 resultados.</li>
             <li>Estatísticas públicas em Ajuda, com seis indicadores imediatos e 12 medições disponíveis.</li>
             <li>Sessões de utilização não equivalem a pessoas únicas nem a contas Cloud.</li>
@@ -967,9 +969,14 @@ export const operationChapters = [
     intro: "A versão do manual muda quando o conteúdo, cobertura ou formato editorial muda — não apenas quando o webMARS lança uma versão.",
     level: "Meta",
     readingMinutes: 4,
-    keywords: ["changelog", "histórico", "versão 0.2"],
+    keywords: ["changelog", "histórico", "versão"],
     sources: ["manual/CHANGELOG.md"],
     sections: [
+      {
+        id: "v0-3-1",
+        title: "0.3.1 — 29 de novembro de 2026",
+        content: html`<p>Edição para webMARS 0.8.1. Consulte <a href="#/aceder/recuperacao">Recuperar uma sessão</a> para distinguir o rascunho recuperado da revisão guardada noutro separador. A secção de <a href="#/resolucao-problemas/carregamento">resolução de problemas de carregamento</a> explica quando a aplicação verifica uma nova build e em que condições recarrega a página.</p>`
+      },
       {
         id: "v0-3-0",
         title: "0.3.0 — 13 de novembro de 2026",

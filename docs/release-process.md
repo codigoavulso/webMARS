@@ -29,7 +29,8 @@ application version is.
 
 - **Patch** - fixes and documentation. Existing projects, saved sessions and
   exported state load unchanged.
-- **Minor** - new capability. Existing projects, saved sessions and exported
+- **Minor** - new capability or a change in how the application is packaged.
+  Existing projects, saved sessions and exported
   state still load. Published measurements taken on an earlier minor may no
   longer be reproducible: check the profile and model versions in the report.
 - **Major** - not yet used.
@@ -47,18 +48,11 @@ npm run version:set -- 0.6.0
 npm run version:set -- 0.6.0 --check   # verify without writing
 ```
 
-The version is declared in eleven places: `package.json`, `package-lock.json`
-(twice), `assets/js/app-version.js` (`APP_VERSION`), the two cache-busting
-query strings in `index.html`, the title and highlights heading in `README.md`,
-`CITATION.cff`, `tests/release-readiness.test.mjs`, and the three hand-written
-documents that state which build they describe (`docs/code-architecture.md`,
-`docs/portability.md`, `docs/technical-summary.md`).
-
-A browser cannot read `package.json`, so `app-version.js` cannot import it and
-the duplication cannot be removed outright — but it is written by one command
-with one argument, and a file whose declaration stops matching is reported
-rather than skipped. `tests/release-readiness.test.mjs` still checks the
-coherence, so the step is verified as well as automated.
+The command updates `package.json`, `package-lock.json`, the browser version in
+`assets/js/app-version.js`, the cache-busting URLs in `index.html`, `CITATION.cff`
+and the current-version text in `README.md`, the architecture guide, the
+portability matrix and the technical summary. Release tests compare the
+runtime, lock file, README and changelogs against `package.json`.
 
 Everything else derives from these rather than repeating them:
 
@@ -134,10 +128,20 @@ regeneration.
 npm test
 npm run build
 npm run validate
+npx --no-install playwright install chromium
+npm run test:browser
 ```
 
 `npm run build` validates the static source and produces the deployment
-package. `npm run validate` runs the broader project checks. All three must pass.
+package. `npm run validate` runs the broader project checks.
+`npm run test:browser` serves the checkout and the built directory locally
+and exercises both in Chromium. The test opens a pinned public project from
+a simulated BackMars service, steps and rewinds MIPS, runs the lazy Mini-C
+compiler, stops a pending input, and switches to the Arabic mobile layout.
+Project manager checks exercise case-sensitive file selection, cancellation
+of hidden previews and consistent Cloud requests with two simulated
+BackMars endpoints. Set
+`WEBMARS_BROWSER_EXECUTABLE` to use an installed Chromium-based browser.
 
 ### 5. Verify by hand what tests cannot
 
@@ -165,16 +169,17 @@ citation artefact; the deployment ZIP is intentionally only the runnable site.
 
 Verify reproducibility by running it twice from a clean tree and comparing the
 checksums. A difference means something non-deterministic reached the package.
-The packager derives the artifact ID from the deployed payload, independently
-of the displayed build stamp. It writes `build.json` and embeds the ID in the
-HTML and its asset URLs. Two packages with different contents get distinct
-IDs even when they share a displayed stamp.
+The packager reads one snapshot of the public inputs. It generates the startup
+assets, derives the artifact ID, stamps the HTML and writes the checksums from
+that snapshot. The staging directory is checked against those same bytes
+before the directory, ZIP and checksum are published together. Two packages
+with different contents get distinct IDs even when they share a build stamp.
 
 To build and serve a local candidate in a different output directory:
 
 ```bash
 npm run build -- --out-dir tmp/startup-candidate
-npm start -- --root tmp/startup-candidate/webmars-0.7.5
+npm start -- --root tmp/startup-candidate/webmars-0.8.0
 ```
 
 The build includes Brotli and gzip representations of the startup packages,
@@ -208,6 +213,7 @@ continue to resolve to their own release.
 - [ ] Lab set version bumped if any lab program or expected result changed
 - [ ] Changelog updated in every supported language
 - [ ] `npm test`, `npm run build` and `npm run validate` all pass
+- [ ] `npm run test:browser` passes against the checkout and the final package
 - [ ] Desktop, mobile and one RTL language checked by hand
 - [ ] `npm run package:release` produces a reproducible archive and checksum
 - [ ] Tag pushed and the archive published

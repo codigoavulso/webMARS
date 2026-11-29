@@ -1,12 +1,14 @@
-import { createReadStream } from "node:fs";
-import { lstat, readFile, stat, realpath } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, stat, realpath } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, resolve, sep, relative } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { BUILD_ID_PATTERN, BUILD_MANIFEST, isPublicReleasePath } from "./package-release.mjs";
 import { isStartupCompressiblePath, isStartupSidecar, startupEncodingSuffixes } from "./startup-packages.mjs";
 
 const projectRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
+export const MAX_BUILD_MANIFEST_BYTES = 64 * 1024;
 const host = process.env.HOST || "127.0.0.1";
 const portArgumentIndex = process.argv.indexOf("--port");
 const rawPort = portArgumentIndex >= 0 ? process.argv[portArgumentIndex + 1] : process.env.PORT;
@@ -53,14 +55,33 @@ export function resolveRequestPath(requestUrl, root = projectRoot) {
 }
 
 export async function resolvePublicFile(target, root = projectRoot) {
-  let fileStats = await stat(target);
-  if (fileStats.isDirectory()) target = resolve(target, "index.html");
+  const index = resolve(target, "index.html");
+  if (!isPublicReleasePath(relative(root, target)) && !isPublicReleasePath(relative(root, index))) return null;
+  const requestedStats = await stat(target);
+  if (requestedStats.isDirectory()) target = index;
   if (!isPublicReleasePath(relative(root, target))) return null;
   const actual = await realpath(target);
   const actualRoot = await realpath(root);
   if (!actual.startsWith(`${actualRoot}${sep}`) || !isPublicReleasePath(relative(actualRoot, actual))) return null;
-  fileStats = await stat(actual);
-  return fileStats.isFile() ? { target: actual, fileStats } : null;
+  const fileStats = await stat(actual);
+  return fileStats.isFile() && fileStats.nlink === 1 ? { target: actual, fileStats } : null;
+}
+
+export async function openResolvedPublicFile(file) {
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0);
+  const handle = await open(file.target, flags);
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile() || opened.nlink !== 1
+        || opened.dev !== file.fileStats.dev || opened.ino !== file.fileStats.ino
+        || opened.size !== file.fileStats.size) {
+      throw new Error(`Public file changed after authorization: ${file.target}`);
+    }
+    return handle;
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
 }
 
 export function isStableAppRoute(requestUrl) {
@@ -69,11 +90,25 @@ export function isStableAppRoute(requestUrl) {
 }
 
 async function readArtifactId(root) {
+  let handle;
   try {
     const file = await resolvePublicFile(resolve(root, BUILD_MANIFEST), root);
-    return file ? JSON.parse(await readFile(file.target, "utf8")).id : null;
+    if (!file || file.fileStats.size > MAX_BUILD_MANIFEST_BYTES) return null;
+    handle = await openResolvedPublicFile(file);
+    const contents = Buffer.alloc(MAX_BUILD_MANIFEST_BYTES + 1);
+    let size = 0;
+    while (size < contents.length) {
+      const result = await handle.read(contents, size, contents.length - size, null);
+      if (result.bytesRead === 0) break;
+      size += result.bytesRead;
+    }
+    if (size > MAX_BUILD_MANIFEST_BYTES) return null;
+    const manifest = JSON.parse(contents.subarray(0, size).toString("utf8"));
+    return BUILD_ID_PATTERN.test(manifest?.id || "") ? manifest.id : null;
   } catch {
     return null;
+  } finally {
+    await handle?.close().catch(() => {});
   }
 }
 
@@ -94,7 +129,8 @@ async function startupRepresentation(file, header) {
     coding, suffix, weight: qualities.get(coding) ?? wildcard ?? 0
   }));
   const identity = qualities.get("identity");
-  candidates.push({ coding: "identity", weight: identity ?? (wildcard === 0 ? 0 : Number.EPSILON) });
+  // Identity is implicitly acceptable at quality 1 unless explicitly excluded.
+  candidates.push({ coding: "identity", weight: identity ?? (wildcard === 0 ? 0 : 1) });
   candidates.sort((left, right) => right.weight - left.weight);
 
   for (const { coding, suffix, weight } of candidates) {
@@ -103,7 +139,7 @@ async function startupRepresentation(file, header) {
     const target = file.target + suffix;
     try {
       const fileStats = await lstat(target);
-      if (fileStats.isFile()) return { target, fileStats, encoding: coding };
+      if (fileStats.isFile() && fileStats.nlink === 1) return { target, fileStats, encoding: coding };
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
     }
@@ -123,6 +159,7 @@ async function serveRequest(request, response, documentRoot) {
   }
 
   let root;
+  let openedHandle;
   try {
     // Resolve an active-release symlink once. Every subsequent lookup for
     // this request uses that same release even if the symlink moves.
@@ -159,12 +196,12 @@ async function serveRequest(request, response, documentRoot) {
     const path = relative(root, target).replaceAll(sep, "/");
     const build = new URL(request.url, "http://localhost").searchParams.get("b") || "";
     const versionedPath = path === "webmars-config.js" || /^(?:assets|examples|help|libs|tools)\//.test(path);
-    if (versionedPath && BUILD_ID_PATTERN.test(build)) {
+    const immutable = versionedPath && BUILD_ID_PATTERN.test(build);
+    if (immutable) {
       if (build !== await readArtifactId(root)) {
         sendText(response, 404, "Build resource unavailable");
         return;
       }
-      response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
     }
 
     let representation = publicFile;
@@ -172,25 +209,30 @@ async function serveRequest(request, response, documentRoot) {
       response.setHeader("Vary", "Accept-Encoding");
       representation = await startupRepresentation(publicFile, request.headers["accept-encoding"]);
       if (!representation) {
-        response.setHeader("Cache-Control", "no-store");
         sendText(response, 406, "No acceptable content encoding");
         return;
       }
     }
+    openedHandle = await openResolvedPublicFile(representation);
+    if (response.destroyed) return;
+    if (immutable) response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
     if (representation.encoding) response.setHeader("Content-Encoding", representation.encoding);
-    response.writeHead(200, {
+    const headers = {
       "Content-Length": representation.fileStats.size,
       "Content-Type": mimeTypes.get(extname(target).toLowerCase()) || "application/octet-stream"
-    });
+    };
     if (request.method === "HEAD") {
+      response.writeHead(200, headers);
       response.end();
       return;
     }
-    const stream = createReadStream(representation.target);
-    stream.on("error", () => response.destroy());
-    stream.pipe(response);
+    response.writeHead(200, headers);
+    await pipeline(openedHandle.createReadStream(), response);
   } catch {
-    sendText(response, 404, "Not found");
+    if (!response.headersSent && !response.destroyed) sendText(response, 404, "Not found");
+    else if (!response.destroyed) response.destroy();
+  } finally {
+    await openedHandle?.close().catch(() => {});
   }
 }
 

@@ -78,6 +78,45 @@ function deliverToolRuntimeEventBatch(instances, events, onError = () => {}) {
   });
 }
 
+function createInstructionCounterEvents({ isConnected, history, countInstruction, render }) {
+  function record(event, step, retainHistory) {
+    if (event.type === "instruction") {
+      countInstruction(event.opcode || event.instructionTokens?.[0], step, retainHistory);
+    } else if (event.type === "backstep") {
+      history.rewind(step);
+    }
+  }
+
+  return {
+    isConnected,
+    onRuntimeEvent(event, delivery = {}) {
+      if (!isConnected() || !event) return;
+      record(event, event.stepAfter | 0, delivery.retainHistory !== false);
+      if (event.type === "instruction") history.pruneBefore(event.historyStartStep | 0);
+    },
+    onRuntimeEventBatch(events, batch = {}) {
+      if (!isConnected() || !Array.isArray(events)) return;
+      const oldestStep = Number.isFinite(batch.finalHistoryStartStep)
+        ? Math.max(0, batch.finalHistoryStartStep | 0)
+        : null;
+      for (const event of events) {
+        if (!event) continue;
+        const step = event.stepAfter | 0;
+        record(event, step, oldestStep == null || step > oldestStep);
+      }
+      if (oldestStep != null) history.pruneBefore(oldestStep);
+    },
+    onRuntimeBatchEnd() {
+      if (isConnected()) render();
+    },
+    onBackstep(event) {
+      if (!isConnected() || !event) return;
+      history.rewind(event.stepAfter | 0);
+      render();
+    }
+  };
+}
+
 function createToolDeltaHistory(options = {}) {
   const applyInverse = typeof options.applyInverse === "function" ? options.applyInverse : () => {};
   let entries = new Map();
@@ -324,6 +363,12 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
 
   const registry = (() => {
     const host = window.MarsWebTools || (window.MarsWebTools = {});
+    host.i18n ??= {
+      t: translateText,
+      subscribe(listener) {
+        return window.WebMarsI18n?.subscribe?.(listener) || (() => {});
+      }
+    };
     if (!(host.definitions instanceof Map)) host.definitions = new Map();
     if (typeof host.register !== "function") {
       host.register = (definition) => {
@@ -693,7 +738,11 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
     const id = String(raw.id || "").trim();
     const label = String(raw.label || "").trim();
     const script = raw.script ? String(raw.script).trim() : "";
-    if (!id || !label) return null;
+    if (!/^[a-z][a-z0-9-]*$/.test(id) || !label) return null;
+    // The public manifest may select only the same-origin module belonging to
+    // this tool. Never let manifest data turn a lazy loader into remote script
+    // execution or a path traversal primitive.
+    if (script && script !== `./tools/${id}.js`) return null;
     return { id, label, script };
   }
 
@@ -794,6 +843,7 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
           createToolWindowShell,
           createPlaceholderTool,
           createToolDeltaHistory,
+          createInstructionCounterEvents,
           createDisplayFitController,
           runtimeControls: runtimeControlBridge,
           openHelpDocument,

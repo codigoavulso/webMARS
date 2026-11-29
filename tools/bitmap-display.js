@@ -1,6 +1,19 @@
 (() => {
   const host = window.MarsWebTools;
   if (!host || typeof host.register !== "function") return;
+  function formatFallback(message, variables = {}) {
+    return String(message ?? "").replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key) => (
+      Object.prototype.hasOwnProperty.call(variables, key) ? String(variables[key]) : match
+    ));
+  }
+
+  const i18n = host.i18n || window.WebMarsI18n;
+  const t = i18n?.t?.bind(i18n)
+    || (typeof translateText === "function" ? translateText : formatFallback);
+  const subscribeLanguageChange = (listener) => i18n?.subscribe?.(listener) || (() => {});
+  const escapeHtml = (value) => String(value ?? "").replace(/[&<>\"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[character]);
 
   const STYLE_ID = "mars-web-tool-bitmap-style";
   if (!document.getElementById(STYLE_ID)) {
@@ -138,25 +151,6 @@
     { value: 0xffff0000, label: "0xFFFF0000 (memory map)" }
   ];
 
-  function formatFallback(message, variables = {}) {
-    return String(message ?? "").replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key) => (
-      Object.prototype.hasOwnProperty.call(variables, key) ? String(variables[key]) : match
-    ));
-  }
-
-  function t(message, variables = {}) {
-    if (typeof translateText === "function") return translateText(message, variables);
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (i18n && typeof i18n.t === "function") return i18n.t(message, variables);
-    return formatFallback(message, variables);
-  }
-
-  function subscribeLanguageChange(listener) {
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (!i18n || typeof i18n.subscribe !== "function" || typeof listener !== "function") return () => {};
-    return i18n.subscribe(listener);
-  }
-
   function toHex32(value) {
     return `0x${(value >>> 0).toString(16).padStart(8, "0")}`;
   }
@@ -174,7 +168,7 @@
 
   function buildBaseOptions(selected) {
     return BASE_OPTIONS
-      .map(({ value, label }) => `<option value="${value}"${value === selected ? " selected" : ""}>${t(label)}</option>`)
+      .map(({ value, label }) => `<option value="${value}"${value === selected ? " selected" : ""}>${escapeHtml(t(label))}</option>`)
       .join("");
   }
 
@@ -347,15 +341,15 @@
         const { cols, rows } = getGrid();
         const pixelCount = cols * rows;
         const start = config.baseAddress >>> 0;
-        const endExclusive = (start + (pixelCount * 4)) >>> 0;
-        return { start, endExclusive, pixelCount, cols, rows };
+        return { start, pixelCount, cols, rows };
       }
 
       function isAddressVisible(address) {
         if (!Number.isFinite(address)) return false;
         const addr = address >>> 0;
         const { start, pixelCount } = getVisibleAddressRange();
-        if (addr < start) return false;
+        // The 32-bit address space wraps; a framebuffer based near 0xffffffff
+        // may legitimately include addresses at zero.
         return ((addr - start) >>> 0) < (pixelCount * 4);
       }
 

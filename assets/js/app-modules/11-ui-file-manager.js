@@ -1478,6 +1478,25 @@
       }
     }
 
+    function renderSelection() {
+      for (const row of visibleRows) {
+        const node = getEntry(row.dataset.treeNodeKey)?.node;
+        if (!node) continue;
+        const flags = {
+          fmSelected: callback("isSelected", node) === true,
+          fmActive: callback("isActive", node) === true,
+          fmFocused: state.focusKey === node.key
+        };
+        for (const [flag, enabled] of Object.entries(flags)) {
+          if (enabled) row.dataset[flag] = "1";
+          else delete row.dataset[flag];
+        }
+      }
+      renderBreadcrumb(resolveView());
+      renderActions();
+      renderStatus();
+    }
+
     const NARROW_PANE_PX = 520;
 
     function applyPaneWidthState() {
@@ -1621,8 +1640,11 @@
       // not toggle twice and appear to do nothing.
       if (event.detail <= 1 && togglesOnRowClick(hit.node)) {
         callback("onToggle", hit.node);
+        render();
+        return;
       }
-      render();
+      // Both clicks must hit the same row for a native double-click to fire.
+      renderSelection();
     });
 
     on(bodyNode, "dblclick", (event) => {

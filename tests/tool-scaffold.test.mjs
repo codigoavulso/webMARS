@@ -7,38 +7,33 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import test from "node:test";
 import { promisify } from "node:util";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import vm from "node:vm";
 import { projectRoot } from "./helpers/engines.mjs";
+import { copyFixtureScripts } from "./helpers/script-fixture.mjs";
 
 const run = promisify(execFile);
 const scaffoldPath = resolve(projectRoot, "scripts/new-tool.mjs");
 
 // Generating into the repository would leave files behind on a failure, so the
 // generator runs against a throwaway copy of the two catalogs it edits.
-async function generateIntoSandbox(id, label) {
-  const sandbox = await mkdtemp(resolve(tmpdir(), "webmars-scaffold-"));
-  const source = await readFile(scaffoldPath, "utf8");
-  // Point the generator at the sandbox by overriding its project root.
-  const patched = source.replace(
-    'const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");',
-    `const projectRoot = ${JSON.stringify(sandbox)};`
-  );
-  assert.notEqual(patched, source, "the generator must resolve its own project root");
+async function prepareScaffoldSandbox(sandbox) {
+  await copyFixtureScripts(sandbox);
+  await mkdir(resolve(sandbox, "tests"));
+  for (const file of ["tools/tools.json", "assets/js/app-modules/12-ui-tool-manager.js"]) {
+    const destination = resolve(sandbox, file);
+    await mkdir(dirname(destination), { recursive: true });
+    await copyFile(resolve(projectRoot, file), destination);
+  }
+}
 
-  await writeFile(resolve(sandbox, "new-tool.mjs"), patched, "utf8");
-  await run("node", ["-e", `require("fs").mkdirSync(${JSON.stringify(resolve(sandbox, "tools"))},{recursive:true});require("fs").mkdirSync(${JSON.stringify(resolve(sandbox, "tests"))},{recursive:true});require("fs").mkdirSync(${JSON.stringify(resolve(sandbox, "assets/js/app-modules"))},{recursive:true})`]);
-  await writeFile(resolve(sandbox, "tools/tools.json"),
-    await readFile(resolve(projectRoot, "tools/tools.json"), "utf8"), "utf8");
-  await writeFile(resolve(sandbox, "assets/js/app-modules/12-ui-tool-manager.js"),
-    await readFile(resolve(projectRoot, "assets/js/app-modules/12-ui-tool-manager.js"), "utf8"), "utf8");
-
-  await run("node", [resolve(sandbox, "new-tool.mjs"), "--id", id, "--label", label], { timeout: 60000 });
-  return sandbox;
+async function generateInSandbox(sandbox, id, label) {
+  await prepareScaffoldSandbox(sandbox);
+  await run(process.execPath, ["scripts/new-tool.mjs", "--id", id, "--label", label], { cwd: sandbox, timeout: 60000 });
 }
 
 test("the generator refuses an invalid identifier", async () => {
@@ -67,6 +62,36 @@ test("the generator refuses to overwrite an existing tool", async () => {
   assert.equal(await readFile(existingTest, "utf8"), before);
 });
 
+test("the generator refuses hard-linked catalogs before modifying either name", async (t) => {
+  const sandbox = await mkdtemp(resolve(tmpdir(), "webmars-scaffold-hardlink-"));
+  try {
+    await prepareScaffoldSandbox(sandbox);
+
+    const manifest = resolve(sandbox, "tools/tools.json");
+    const linkedCatalog = resolve(sandbox, "tools/preserved-copy.json");
+    try {
+      await link(manifest, linkedCatalog);
+    } catch (error) {
+      if (["EACCES", "EPERM", "ENOTSUP"].includes(error?.code)) {
+        t.skip(`hard links are unavailable: ${error.code}`);
+        return;
+      }
+      throw error;
+    }
+
+    const original = await readFile(manifest, "utf8");
+    const result = await run(process.execPath, ["scripts/new-tool.mjs", "--id", "linked-probe", "--label", "Linked Probe"], { cwd: sandbox, timeout: 30000 })
+      .then(() => null, (error) => error);
+    assert.ok(result, "the generator must reject a hard-linked catalog");
+    assert.match(result.stderr, /regular, unlinked, non-symlink files/);
+    assert.equal(await readFile(manifest, "utf8"), original);
+    assert.equal(await readFile(linkedCatalog, "utf8"), original);
+    await assert.rejects(readFile(resolve(sandbox, "tools/linked-probe.js")), { code: "ENOENT" });
+  } finally {
+    await rm(sandbox, { recursive: true, force: true });
+  }
+});
+
 test("a dry run touches nothing", async () => {
   const before = await readFile(resolve(projectRoot, "tools/tools.json"), "utf8");
   const { stdout } = await run("node", [scaffoldPath, "--id", "dry-probe", "--label", "Dry Probe", "--dry-run"], { timeout: 30000 });
@@ -75,8 +100,9 @@ test("a dry run touches nothing", async () => {
 });
 
 test("the generated tool is complete, registered and honours the API contracts", async () => {
-  const sandbox = await generateIntoSandbox("sample-widget", "Sample Widget");
+  const sandbox = await mkdtemp(resolve(tmpdir(), "webmars-scaffold-"));
   try {
+    await generateInSandbox(sandbox, "sample-widget", "Sample Widget");
     const source = await readFile(resolve(sandbox, "tools/sample-widget.js"), "utf8");
 
     // It must be a working tool, not a stub.
@@ -115,8 +141,9 @@ test("the generated tool is complete, registered and honours the API contracts",
 });
 
 test("the generated core runs and behaves without a DOM", async () => {
-  const sandbox = await generateIntoSandbox("probe-widget", "Probe Widget");
+  const sandbox = await mkdtemp(resolve(tmpdir(), "webmars-scaffold-"));
   try {
+    await generateInSandbox(sandbox, "probe-widget", "Probe Widget");
     const source = await readFile(resolve(sandbox, "tools/probe-widget.js"), "utf8");
     const context = vm.createContext({});
     // No `document`, no `MarsWebTools`: the tool must load anyway and expose
@@ -136,8 +163,9 @@ test("the generated core runs and behaves without a DOM", async () => {
 
 test("labels with quotes remain valid data in the tool and both catalogs", async () => {
   const label = 'Quoted "Widget" <safe> & sound';
-  const sandbox = await generateIntoSandbox("quoted-widget", label);
+  const sandbox = await mkdtemp(resolve(tmpdir(), "webmars-scaffold-"));
   try {
+    await generateInSandbox(sandbox, "quoted-widget", label);
     const source = await readFile(resolve(sandbox, "tools/quoted-widget.js"), "utf8");
     assert.doesNotThrow(() => new vm.Script(source));
 

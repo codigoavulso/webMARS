@@ -1,10 +1,10 @@
 export const MANUAL = Object.freeze({
   title: "Manual do webMARS",
-  version: "0.3.0",
-  displayVersion: "v0.3.0",
-  webmarsVersion: "0.7.4",
-  verifiedCommit: "32377560cd282b59060059085765bc3f427e3456",
-  verifiedAt: "2026-11-13",
+  version: "0.3.1",
+  displayVersion: "v0.3.1",
+  webmarsVersion: "0.8.1",
+  verifiedCommit: "PENDING-COMMIT",
+  verifiedAt: "PENDING-DATE",
   locale: "pt-PT"
 });
 

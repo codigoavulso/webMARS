@@ -5,19 +5,12 @@
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
-import vm from "node:vm";
 import { resolve } from "node:path";
 import { createJavaScriptEngine, projectRoot } from "./helpers/engines.mjs";
+import { loadCore } from "./helpers/pipeline.mjs";
 
 const labsRoot = resolve(projectRoot, "docs/labs");
 const catalog = JSON.parse(await readFile(resolve(labsRoot, "labs.json"), "utf8"));
-
-async function loadCore() {
-  const source = await readFile(resolve(projectRoot, "tools/pipeline-lab.js"), "utf8");
-  const context = vm.createContext({});
-  vm.runInContext(source, context, { filename: "tools/pipeline-lab.js" });
-  return context.MarsPipelineLabCore;
-}
 
 // Assemble with the production engine so the labs exercise the same basic
 // forms, addresses and label table the tool receives in the browser.

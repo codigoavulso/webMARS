@@ -72,15 +72,15 @@ test("benchmark collector aggregates synchronous measurements and remains observ
   assert.equal(collector.snapshot().latest, null);
 });
 
-test("browser bundle and interface include benchmark instrumentation", async () => {
+test("browser startup plan and interface include benchmark instrumentation", async () => {
   const [bundle, ui, runtime] = await Promise.all([
-    readFile(resolve(projectRoot, "assets/js/app.bundle.js"), "utf8"),
+    import("../assets/js/startup.mjs").then(({ startupStages }) => startupStages.interface.sources),
     readFile(resolve(projectRoot, "assets/js/app-modules/10-ui.js"), "utf8"),
     readFile(resolve(projectRoot, "assets/js/app-modules/20-app-runtime.js"), "utf8")
   ]);
 
-  const benchmarkModuleIndex = bundle.indexOf("19-runtime-benchmarks.js");
-  const appRuntimeIndex = bundle.indexOf("20-app-runtime.js");
+  const benchmarkModuleIndex = bundle.indexOf("assets/js/app-modules/19-runtime-benchmarks.js");
+  const appRuntimeIndex = bundle.indexOf("assets/js/app-modules/20-app-runtime.js");
   assert.ok(benchmarkModuleIndex >= 0);
   assert.ok(benchmarkModuleIndex < appRuntimeIndex);
   assert.match(ui, /id="benchmark-status"/);
@@ -89,7 +89,7 @@ test("browser bundle and interface include benchmark instrumentation", async () 
   assert.match(ui, /toolbar-benchmark-group benchmark-panel-hidden/);
   assert.match(runtime, /nextPreferences\.showBenchmarkPanel !== true/);
   assert.match(runtime, /name:\s*"showBenchmarkPanel"/);
-  assert.match(runtime, /benchmarkCollector\.measure\("compile"/);
+  assert.match(runtime, /measureCompile:\s*\(compile,\s*metadata\)\s*=>\s*benchmarkCollector\.measure\(\s*"compile"/);
   assert.match(runtime, /benchmarkCollector\.measure\("assemble"/);
   assert.match(runtime, /benchmarkCollector\.start\("run"/);
 });

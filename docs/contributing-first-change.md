@@ -7,10 +7,11 @@ JavaScript and can read MIPS assembly; it assumes nothing about this codebase.
 
 Node 20 or newer, and a browser. That is the whole list.
 
-There is no build step, no bundler, no transpiler and no runtime dependency:
-`node_modules` holds nothing the application uses. The application is a static
-site made of ordered `<script>` tags, which is why you can edit a file and
-reload the page.
+The browser can run the source tree directly. The bootstrap in
+`assets/js/app.bundle.js` reads the ordered module groups from
+`assets/js/startup.mjs`. The release packager uses the same groups to bundle
+the engine, the interface and the compiler. Edit a source file and reload the
+local server to try the change.
 
 ```bash
 git clone https://github.com/codigoavulso/webMARS
@@ -36,12 +37,17 @@ debugging your own change against a broken baseline.
 | If your change is about | Edit |
 | --- | --- |
 | What an instruction *does* | `assets/js/app-modules/00-core.js` |
-| Assembler syntax, directives, pseudo-instructions | `assets/js/app-modules/00-core.js` |
-| A syscall or a memory-mapped device | `assets/js/app-modules/00-core.js` |
-| The editor, windows, panes, dialogs | `assets/js/app-modules/10-ui.js` |
+| MIPS syntax, instruction encoding and decoding, reference pseudo-instructions | `assets/js/app-modules/00-mips-assembly.js` |
+| Assembly passes, directives, manual pseudo-instructions | `assets/js/app-modules/00-core.js` |
+| A syscall implementation | `assets/js/app-modules/00-mips-syscalls.js` |
+| A memory-mapped device | `assets/js/app-modules/00-core.js` |
+| Source buffers, undo/redo, syntax highlighting and completion | `assets/js/app-modules/10-ui-editor.js` |
+| Windows, panes, dialogs | `assets/js/app-modules/10-ui.js` |
 | Menus and keyboard commands | `assets/js/app-modules/13-ui-menu-system.js` |
 | A tool in the Tools menu | `tools/<tool>.js` |
-| Mini-C compilation | `assets/js/app-modules/17-mini-c-compiler.js` |
+| Mini-C tokens and parsing | `assets/js/app-modules/17-mini-c-syntax.js` |
+| Mini-C semantic checks, diagnostics and compilation stages | `assets/js/app-modules/17-mini-c-compiler.js` |
+| Generating MIPS from the checked Mini-C program | `assets/js/app-modules/17-mini-c-codegen.js` |
 | Saving, loading, projects, sessions | `assets/js/app-modules/18-runtime-browser-storage.js` |
 | Wiring any of the above together | `assets/js/app-modules/20-app-runtime.js` |
 | In-app help | `help/en/` first, then the other languages |
@@ -52,10 +58,11 @@ it does, and which direction dependencies are allowed to point.
 
 ## The five rules that will catch you out
 
-1. **Scripts load in a fixed order and share globals.** A module must not use
-   anything defined by a script loaded after it. The order is in
-   `assets/js/app.bundle.js` and is repeated in
-   [code-architecture.md](code-architecture.md).
+1. **Declare each script in its startup group.** See `assets/js/startup.mjs`
+   for the order of the engine, interface and on-demand Mini-C modules.
+   Register a factory with `WebMarsModules` and pass its dependencies from
+   the calling module. [code-architecture.md](code-architecture.md) maps the
+   main connections.
 2. **Every user-visible string needs a catalog entry.** Add it to
    `assets/js/i18n/en.js`. `npm test` fails on any string that reaches the
    interface without one. Prefer unambiguous English: single words such as
@@ -94,8 +101,8 @@ main:
 });
 ```
 
-Register a new test file in the `test` script in `package.json`, or it will
-never run in CI.
+Place new suites directly under `tests/` and give them a `.test.mjs` suffix.
+`npm test` and `npm run coverage` discover them automatically.
 
 Adding a test file also changes the compatibility matrix, because the matrix
 collects its evidence column from `tests/`. Run `npm run docs:matrix` and commit

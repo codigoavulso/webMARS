@@ -22,16 +22,17 @@ function harness({blocked=false, destination="https://accounts.google.com/o/oaut
     addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:(name)=>listeners.delete(name),
     setInterval:fn=>{intervals.push(fn);return 1;},clearInterval(){},setTimeout:()=>2,clearTimeout(){},
     WebMarsUsage:{getContext:()=>"internal",track:(...args)=>metrics.push(args)}};
-  const env = {window,URL,AbortSignal,cloudApiBase:"https://backmars.test/api",translateText:s=>s,
+  const env = {window,URL,AbortSignal,cloudApiBase:"https://backmars.test/api",cloudSessionEpoch:1,cloudUser:{id:1},translateText:s=>s,
     cloudRequestJson:async(path,options)=>{calls.push({path,options});
       if(path.endsWith("/start"))return{url:destination,state:"flow-123"};
       if(path==="/me" && options?.method==="PATCH")return{user:{...user,username:options.body.username}};
       if(path==="/me")return{authenticated,user:authenticated?user:null};
       return{providers:["google","facebook","not-supported"]};},
-    setCloudSessionState:(...args)=>state=args,refreshCloudProjectSyncDocuments:()=>Promise.resolve()};
+    setCloudSessionState:(...args)=>state=args,refreshCloudProjectSyncDocuments:()=>Promise.resolve(),
+    getCloudUserDisplayName:user=>user.username,describeCloudError:error=>error.message};
   vm.createContext(env);vm.runInContext(source,env);
   return {env,popup,listeners,intervals,calls,metrics,get state(){return state;},
-    run:(dialog={setMessage(){}})=>env.startCloudSocialLogin("google","login",dialog),
+    run:(dialog={setMessage(){}}, intent="login")=>env.startCloudSocialLogin("google",intent,dialog),
     message:(changes={})=>listeners.get("message")?.({origin:"https://backmars.test",source:popup,
       data:{type:"webmars-social-auth",state:"flow-123",provider:"google",status:"created"},...changes})};
 }
@@ -97,4 +98,98 @@ test("cancelling Google username setup signs out without completing the original
   assert.equal((await pending).close,false);
   assert(h.calls.some(c=>c.path==="/logout"));
   assert.equal(h.state[0],"anonymous");
+});
+
+test("an old Google popup or identity response cannot update a new session", async () => {
+  for (const phase of ["start", "popup", "identity"]) {
+    const h = harness();
+    const original = h.env.cloudRequestJson;
+    let release;
+    h.env.cloudRequestJson = async (path, options) => {
+      const response = await original(path, options);
+      if ((phase === "start" && path.endsWith("/start")) || (phase === "identity" && path === "/me")) {
+        await new Promise(resolve => { release = resolve; });
+      }
+      return response;
+    };
+    const pending = h.run();
+    await tick();
+    if (phase === "identity") { h.message(); await tick(); }
+    h.env.cloudApiBase = "https://another-backmars.test/api";
+    h.env.cloudSessionEpoch++;
+    if (phase === "popup") h.listeners.get("webmars:cloud-session-changed")?.();
+    else release();
+    await tick();
+    assert.equal(h.popup.closed, true, phase);
+    assert.equal((await pending)?.result?.ok, false, phase);
+    assert.equal(h.calls.filter(call => call.path === "/me").length, phase === "identity" ? 1 : 0);
+    assert.equal(h.state, null);
+    assert.equal(h.listeners.size, 0);
+  }
+});
+
+test("changing the session before a pending merge confirmation blocks submission", async () => {
+  const h = harness();
+  const original = h.env.cloudRequestJson;
+  const mergeCalls = [];
+  h.env.cloudRequestJson = async (path, options) => {
+    if (path !== "/auth/merge") return original(path, options);
+    mergeCalls.push(options?.method || "GET");
+    return { source: { username: "source" }, target: "target", projects: 1, publications: 0 };
+  };
+  h.env.runDialogForm = async form => {
+    h.env.cloudSessionEpoch++;
+    return (await form.beforeResolve({ password: "sample-pass" }, { setBusy(){}, setMessage(){} })).result;
+  };
+  const pending = h.run(undefined, "link");
+  await tick();
+  h.message({ data: { type: "webmars-social-auth", state: "flow-123", provider: "google", status: "merge_required" } });
+  await pending;
+  assert.deepEqual(mergeCalls, ["GET"]);
+  assert.equal(h.state, null);
+  assert.equal(h.popup.closed, true);
+  assert.equal(h.listeners.size, 0);
+});
+
+test("a merge result only continues sign-in for the current target session", async () => {
+  for (const changeSession of [false, true]) {
+    const h = harness();
+    const original = h.env.cloudRequestJson;
+    let respond;
+    h.env.cloudRequestJson = async (path, options) => {
+      if (path !== "/auth/merge") return original(path, options);
+      if (!options) return { source: { username: "source" }, target: "target", projects: 1, publications: 0 };
+      assert.equal(options.method, "POST");
+      return new Promise(resolve => { respond = resolve; });
+    };
+    h.env.runDialogForm = async form => (await form.beforeResolve(
+      { password: "sample-pass" }, { setBusy(){}, setMessage(){} }
+    )).result;
+    const pending = h.run(undefined, "link");
+    await tick();
+    h.message({ data: { type: "webmars-social-auth", state: "flow-123", provider: "google", status: "merge_required" } });
+    await tick();
+    assert.equal(typeof respond, "function");
+    if (changeSession) h.env.cloudSessionEpoch++;
+    respond({ ok: true, user: { id: 1, username: "target" } });
+    assert.equal((await pending).result.ok, !changeSession);
+    assert.equal(h.calls.filter(call => call.path === "/me").length, changeSession ? 0 : 1);
+    assert.equal(h.state?.[0], changeSession ? undefined : "authenticated");
+    assert.equal(h.popup.closed, true);
+    assert.equal(h.listeners.size, 0);
+  }
+});
+
+test("stale username setup cannot rename or sign out the replacement account", async () => {
+  const h = harness({ user: { id: 1, username: "user-123456789abc" } });
+  h.env.runDialogForm = async form => {
+    h.env.cloudSessionEpoch++;
+    return (await form.beforeResolve({ username: "sample-name" }, { setBusy(){}, setMessage(){} })).result;
+  };
+  const pending = h.run();
+  await tick();
+  h.message();
+  assert.equal((await pending)?.result?.ok, false);
+  assert.equal(h.state, null);
+  assert.deepEqual(h.calls.map(call => [call.path, call.options?.method]), [["/auth/google/start", "POST"], ["/me", undefined]]);
 });

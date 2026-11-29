@@ -4,50 +4,15 @@ This file is the working contract for MARS-OS development. A feature is only
 finished when it behaves consistently in every language build, reports its
 limits honestly, and has a regression test for its failure path.
 
-## Current target: 1.3 — Reliable
+## Remaining 1.3 checks
 
-The 1.3 release turns the existing demonstration into a small system that can
-be trusted with classroom work. The priority is data integrity, predictable
-input and explicit limits rather than adding large new applications.
+- [ ] Exercise the editor and spreadsheet prompts in an 80×24 terminal.
+- [ ] Exercise every capacity at `limit - 1`, `limit` and `limit + 1`.
 
-### Implementation checklist
-
-- [x] Use one visible version number (`MARS-OS 1.3`) in the kernel, desktop,
-  shell, applications and all language variants.
-- [x] Warn during boot that the RAM disk is volatile and a reset restores the
-  original image.
-- [x] Reject overlong shell input instead of executing a truncated command.
-- [x] Support insertion plus Left/Right cursor movement in the shell line
-  editor while retaining history, backspace and kill-line behaviour.
-- [x] Reject file names longer than 19 characters instead of truncating them.
-- [x] Make file writes and appends atomic: either all bytes fit or the original
-  file remains unchanged.
-- [x] Make `cp`, `write`, `append`, `grep`, `head`, `tail` and `sort` report
-  capacity failures explicitly.
-- [x] Warn when the full-screen editor buffer is full and confirm dirty exits.
-- [x] Reject spreadsheet cell overflow, validate the complete formula text,
-  refuse partial saves and confirm dirty exits.
-- [x] Reject overlong BASIC lines, refuse partial saves and confirm destructive
-  `NEW`, `LOAD` and `BYE` operations when the program is dirty.
-- [x] Pass assembly for every locale and the complete MARS-OS runtime regression
-  suite.
-- [ ] Manually smoke-test editor and spreadsheet prompts in an 80x24 terminal.
-
-### 1.3 release gate
-
-- [x] All 20 localized `mips.asm` entry points assemble without warnings.
-- [ ] Every capacity is tested at `limit - 1`, `limit` and `limit + 1`.
-- [x] No command reports success after a partial write.
-- [x] Cancelling an unsaved-work prompt preserves both data and application
-  state; choosing save only exits after a successful save.
-- [x] Malformed spreadsheet formulas, including valid prefixes with trailing
-  junk, render as `#ERR`.
-- [x] Shell insertion, cursor movement, history and overflow recovery are
-  covered by automated terminal tests.
-- [x] English, Portuguese and Spanish have native strings for every new 1.3
-  message; remaining translations have a reviewed English fallback.
-- [x] The help text documents the volatile disk and hard limits.
-- [x] The webMARS example catalogue assembles every localized MARS-OS build.
+The [example regression suite](../tests/examples-catalog-regression.test.mjs)
+checks the shipped shell, editor, spreadsheet, BASIC and Mini-DAW, and
+assembles all 20 localized entry points. The completed checklist is in
+`v0.7.5:docs/TODO_MARS_OS.md`.
 
 ## 1.4 — Usable
 
@@ -89,10 +54,6 @@ input and explicit limits rather than adding large new applications.
 - [ ] Make every desktop action keyboard-accessible and expose shortcut hints.
 - [ ] Derive the task/status display from real application state rather than
   static labels.
-- [x] Add a small, deterministic MIPS Piano Mini-DAW: an 8 x 16 piano roll
-  with keyboard and mouse composition, a demo pattern, tempo and General MIDI
-  patch selection, plus asynchronous polyphonic playback through syscalls 31
-  and 32.
 
 ## 1.5 — Educational
 

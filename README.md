@@ -1,4 +1,4 @@
-# webMARS v0.7.5
+# webMARS v0.8.1
 
 **Write MIPS. Watch it run. Understand the machine.**
 
@@ -150,7 +150,12 @@ See the [self-hosting guide](docs/self-hosting.md) for deployment and optional
 Cloud configuration. The official installation's automatic usage statistics
 are explained in [Usage metrics and privacy](docs/usage-metrics.md).
 
-## Highlights in v0.7.5
+## Highlights in v0.8.1
+
+- `v0.8.1` checks the destination and active Cloud session before sending credentials or applying a delayed reply. Project imports and downloaded resources have size limits.
+- Release installation verifies the manifest and the complete file inventory before selecting a build. The Portuguese Manual 0.3.1 explains how to recover a draft after a conflict between tabs. [Security changes and regression tests](docs/release-v0.8.1.md).
+
+- `v0.8.0` ships one interface across all 20 languages and smaller Manual illustrations. Existing projects open and run as before. [Size measurements and compatibility checks](docs/auditoria-v0.8.0.md).
 
 - `v0.7.5`: automatic build checks and safe reloads for returning tabs.
 

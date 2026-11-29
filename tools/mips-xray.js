@@ -1,6 +1,10 @@
 (() => {
   const host = window.MarsWebTools;
   if (!host || typeof host.register !== "function") return;
+  const i18n = host.i18n || window.WebMarsI18n;
+  const t = i18n?.t?.bind(i18n)
+    || (typeof translateText === "function" ? translateText : (message) => String(message ?? ""));
+  const subscribeLanguageChange = (listener) => i18n?.subscribe?.(listener) || (() => {});
 
   const STYLE_ID = "mars-web-tool-mips-xray-style";
   if (!document.getElementById(STYLE_ID)) {
@@ -65,19 +69,6 @@
   const BRANCH_OPS = new Set(["beq", "bne", "blez", "bgtz", "bltz", "bgez", "beql", "bnel", "blezl", "bgtzl", "bltzl", "bgezl", "bc1f", "bc1t"]);
   const JUMP_OPS = new Set(["j", "jal", "jr", "jalr"]);
   const MEMORY_OPS = new Set(["lb", "lbu", "lh", "lhu", "lw", "lwl", "lwr", "sb", "sh", "sw", "swl", "swr", "ll", "sc", "lwc1", "swc1", "ldc1", "sdc1"]);
-
-  function t(message, variables = {}) {
-    if (typeof translateText === "function") return translateText(message, variables);
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (i18n && typeof i18n.t === "function") return i18n.t(message, variables);
-    return String(message ?? "");
-  }
-
-  function subscribeLanguageChange(listener) {
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (!i18n || typeof i18n.subscribe !== "function" || typeof listener !== "function") return () => {};
-    return i18n.subscribe(listener);
-  }
 
   function parseTokens(statement) {
     if (!statement) return [];

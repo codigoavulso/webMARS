@@ -3,7 +3,8 @@
 O manual contém **37 capturas** em PNG, com viewport de 1280 × 720 píxeis,
 escala 1×, tema: **Claro** e interface em português.
 
-A edição 0.3.0 documenta o webMARS 0.7.4. As 21 imagens das ferramentas e
+A edição 0.3.1 documenta o webMARS 0.8.1. Na preparação da edição 0.3.0
+para o webMARS 0.7.4, as 21 imagens das ferramentas e
 14 dos 16 estados gerais foram recapturados na aplicação local, com um perfil
 de browser descartável e sem conta pessoal. As imagens de publicação e
 verificação de email conservam as capturas históricas do webMARS 0.6.0.

@@ -43,19 +43,7 @@ const MEMORY_CONFIG_PRESETS = {
   Default: {
     id: "Default",
     label: "Default",
-    textBase: 0x00400000,
-    externBase: 0x10000000,
-    dataSegmentBase: 0x10000000,
-    globalPointer: 0x10008000,
-    dataBase: 0x10010000,
-    heapBase: 0x10040000,
-    stackPointer: 0x7fffeffc,
-    stackBase: 0x7ffffffc,
-    kernelBase: 0x80000000,
-    kernelTextBase: 0x80000000,
-    kernelDataBase: 0x90000000,
-    exceptionHandlerAddress: 0x80000180,
-    mmioBase: 0xffff0000
+    ...DEFAULT_MEMORY_MAP
   },
   CompactDataAtZero: {
     id: "CompactDataAtZero",
@@ -108,67 +96,8 @@ syscall
 li $v0, 10
 syscall`;
 
-// examples/examples.json is the only source of the catalog. This seed used to
-// hardcode examples/mips.asm, which stopped existing when examples moved into
-// per-language folders; the manifest merge hid it by overwriting the entry.
-const EXAMPLE_FILES = [];
-
-const SYSCALL_MAX_FILES = 32;
 const RUNTIME_STRING_SCAN_HARD_LIMIT = 1024 * 1024;
-const STDIN_FD = 0;
-const STDOUT_FD = 1;
-const STDERR_FD = 2;
-const FILE_OPEN_RDONLY = 0;
-const FILE_OPEN_WRONLY = 1;
-const FILE_OPEN_APPEND = 9;
 const VFS_STORAGE_KEY = "webmars-vfs-v1";
-const WEBMARS_RUNIO_EOF_MARKER = "/eof";
-const WEBMARS_CUSTOM_SYSCALLS = Object.freeze({
-  flush: 60,
-  eof: 61,
-  readline: 62,
-  printf: 63,
-  format: 64,
-  fileRead: 65,
-  fileClosed: 66,
-  fileClose: 67,
-  fileEof: 68,
-  fileReadline: 69,
-  argsFlag: 70,
-  argsInt: 71,
-  argsString: 72,
-  argsParse: 73,
-  stringLength: 74,
-  stringCharAt: 75,
-  stringJoin: 76,
-  stringSub: 77,
-  stringCompare: 78,
-  stringFromInt: 79,
-  stringFromChar: 80,
-  stringToLower: 81,
-  stringTerminated: 82,
-  stringToCharArray: 83,
-  stringFromCharArray: 84,
-  charChr: 85,
-  parseBool: 86,
-  parseInt: 87,
-  numTokens: 88,
-  intTokens: 89,
-  parseTokens: 90,
-  parseInts: 91,
-  int2Hex: 92,
-  imageWidth: 93,
-  imageHeight: 94,
-  imageCreate: 95,
-  imageClone: 96,
-  imageSubimage: 97,
-  imageLoad: 98,
-  imageSave: 99,
-  imageData: 100,
-  cstrTerminated: 101,
-  cstrFromString: 102,
-  stringFromCstr: 103
-});
 const BITMAP_MMIO_PROTOCOL = Object.freeze({
   magic: 0x57424d50,
   version: 1,
@@ -193,167 +122,6 @@ const BITMAP_MMIO_PROTOCOL = Object.freeze({
   maxFramebufferPixels: 1024 * 1024
 });
 globalThis.WebMarsBitmapMmio = BITMAP_MMIO_PROTOCOL;
-const MIDI_DEFAULTS = Object.freeze({
-  pitch: 60,
-  duration: 1000,
-  instrument: 0,
-  volume: 100
-});
-const BACKSTEP_HISTORY_BUDGET_CAP_BYTES = 64 * 1024 * 1024;
-const BACKSTEP_HISTORY_BUDGET_MIN_BYTES = 512 * 1024;
-const BACKSTEP_HISTORY_BUDGET_DIVISOR = 8;
-const GENERIC_MAP_ENTRY_ESTIMATE_BYTES = 40;
-const STRING_CHAR_ESTIMATE_BYTES = 2;
-
-class BackstepJournalBuffer {
-  constructor() {
-    this.entries = [];
-    this.head = 0;
-    this.count = 0;
-  }
-
-  get length() {
-    return this.count;
-  }
-
-  clear() {
-    this.entries = [];
-    this.head = 0;
-    this.count = 0;
-  }
-
-  push(value) {
-    this.entries.push(value);
-    this.count += 1;
-    return this.count;
-  }
-
-  pop() {
-    if (this.count === 0) return undefined;
-    const value = this.entries.pop();
-    this.count -= 1;
-    if (this.count === 0) this.clear();
-    return value;
-  }
-
-  shift() {
-    if (this.count === 0) return undefined;
-    const value = this.entries[this.head];
-    this.entries[this.head] = null;
-    this.head += 1;
-    this.count -= 1;
-    if (this.head >= 4096 && this.head * 2 >= this.entries.length) {
-      this.entries = this.entries.slice(this.head);
-      this.head = 0;
-    } else if (this.count === 0) {
-      this.clear();
-    }
-    return value;
-  }
-
-  peekOldest() {
-    return this.count > 0 ? this.entries[this.head] : null;
-  }
-
-  at(index) {
-    const normalized = Number(index) | 0;
-    if (normalized < 0 || normalized >= this.count) return undefined;
-    return this.entries[this.head + normalized];
-  }
-
-  forEach(callback) {
-    if (typeof callback !== "function") return;
-    for (let index = 0; index < this.count; index += 1) {
-      callback(this.entries[this.head + index], index, this);
-    }
-  }
-
-  *[Symbol.iterator]() {
-    for (let index = this.head; index < this.entries.length; index += 1) {
-      yield this.entries[index];
-    }
-  }
-}
-
-class BackstepMemoryRun {
-  constructor(start) {
-    this.start = start >>> 0;
-    this.length = 0;
-    this.chunks = [];
-  }
-
-  push(value) {
-    let chunk = this.chunks[this.chunks.length - 1];
-    if (!chunk || chunk.length >= chunk.bytes.length) {
-      const previousCapacity = chunk?.bytes?.length ?? 0;
-      const capacity = previousCapacity === 0
-        ? 16
-        : Math.min(4096, previousCapacity * 4);
-      chunk = {
-        bytes: new Uint8Array(capacity),
-        length: 0
-      };
-      this.chunks.push(chunk);
-    }
-    chunk.bytes[chunk.length] = value & 0xff;
-    chunk.length += 1;
-    this.length += 1;
-  }
-
-  compact() {
-    const bytes = new Uint8Array(this.length);
-    let targetOffset = 0;
-    this.chunks.forEach((chunk) => {
-      if (chunk.length <= 0) return;
-      bytes.set(chunk.bytes.subarray(0, chunk.length), targetOffset);
-      targetOffset += chunk.length;
-    });
-    return bytes;
-  }
-}
-
-class BackstepMemoryJournal {
-  constructor() {
-    this.runs = [];
-    this.byteLength = 0;
-  }
-
-  containsAddress(address) {
-    const addr = address >>> 0;
-    return this.runs.some((run) => {
-      const offset = ((addr - (run.start >>> 0)) >>> 0);
-      return offset < run.length;
-    });
-  }
-
-  record(address, previousByte) {
-    const addr = address >>> 0;
-    const last = this.runs[this.runs.length - 1];
-    if (last && addr === ((last.start + last.length) >>> 0)) {
-      last.push(previousByte);
-      this.byteLength += 1;
-      return true;
-    }
-    if (this.containsAddress(addr)) return true;
-    const run = new BackstepMemoryRun(addr);
-    run.push(previousByte);
-    this.runs.push(run);
-    this.byteLength += 1;
-    return true;
-  }
-
-  compact() {
-    if (this.byteLength === 0) return null;
-    const compacted = new Array(this.runs.length * 2);
-    let offset = 0;
-    this.runs.forEach((run) => {
-      compacted[offset] = run.start >>> 0;
-      compacted[offset + 1] = run.compact();
-      offset += 2;
-    });
-    return compacted;
-  }
-}
 const STRICT_MARS_SEGMENT_BYTES = 4 * 1024 * 1024;
 const STRICT_MARS_MMIO_BYTES = 64 * 1024;
 const HEAP_STACK_GUARD_BYTES = 4;
@@ -364,9 +132,6 @@ const SYSCALL_IMAGE_HARD_LIMIT_PIXELS = 1024 * 1024;
 const SYSCALL_IMAGE_HARD_LIMIT_DIMENSION = 32768;
 const DATA_DIRECTIVE_REPETITION_HARD_LIMIT = 1024 * 1024;
 const UINT32_WRAP = 0x1_0000_0000n;
-const JAVA_RANDOM_MULTIPLIER = 0x5deece66dn;
-const JAVA_RANDOM_ADDEND = 0xbn;
-const JAVA_RANDOM_MASK = (1n << 48n) - 1n;
 
 function unsignedRangeContains(address, byteLength, start, sizeBytes) {
   const numericLength = Number(byteLength);
@@ -543,6 +308,11 @@ function buildStrictMemoryRanges(memoryMap = DEFAULT_MEMORY_MAP) {
   ];
 }
 
+function createTextAddressCheck(memoryMap) {
+  const ranges = buildStrictMemoryRanges(memoryMap).filter(({ segment }) => segment === "text" || segment === "ktext");
+  return (address) => ranges.some(({ start, size }) => unsignedRangeContains(address, 1, start, size));
+}
+
 function findStrictSegmentForAddress(memoryMap, address, byteLength = 1) {
   const ranges = buildStrictMemoryRanges(memoryMap);
   for (let i = 0; i < ranges.length; i += 1) {
@@ -604,45 +374,8 @@ function cloneByteArray(value) {
   return new Uint8Array(0);
 }
 
-function bytesToText(bytes) {
-  const payload = cloneByteArray(bytes);
-  let out = "";
-  for (let i = 0; i < payload.length; i += 1) out += String.fromCharCode(payload[i]);
-  return out;
-}
-
 function textToBytes(text) {
   return cloneByteArray(String(text ?? ""));
-}
-
-function parseStrictIntegerBase(text, base) {
-  const raw = String(text ?? "").trim();
-  const numericBase = Number(base) | 0;
-  if (!Number.isFinite(numericBase) || numericBase < 2 || numericBase > 36) return null;
-  if (!raw.length) return null;
-  let sign = 1;
-  let cursor = 0;
-  if (raw[0] === "+") cursor = 1;
-  else if (raw[0] === "-") {
-    sign = -1;
-    cursor = 1;
-  }
-  if (cursor >= raw.length) return null;
-  let value = 0;
-  for (let i = cursor; i < raw.length; i += 1) {
-    const ch = raw[i];
-    const code = ch.charCodeAt(0);
-    let digit = -1;
-    if (code >= 48 && code <= 57) digit = code - 48;
-    else if (code >= 65 && code <= 90) digit = code - 55;
-    else if (code >= 97 && code <= 122) digit = code - 87;
-    if (digit < 0 || digit >= numericBase) return null;
-    value = (value * numericBase) + digit;
-    if (!Number.isFinite(value)) return null;
-  }
-  value *= sign;
-  if (value < -2147483648 || value > 2147483647) return null;
-  return value | 0;
 }
 
 function bytesToStorageHex(bytes) {
@@ -663,11 +396,13 @@ function storageHexToBytes(text) {
   return out;
 }
 
-const coreStoreModule = (typeof window !== "undefined" ? window.WebMarsModules : globalThis.WebMarsModules)?.coreStore;
-if (!coreStoreModule || typeof coreStoreModule.createStore !== "function") {
+const coreModules = (typeof window !== "undefined" ? window : globalThis).WebMarsModules;
+const mipsHistory = coreModules?.mipsHistory;
+const mipsSyscalls = coreModules?.mipsSyscalls;
+const { STDIN_FD, STDOUT_FD, STDERR_FD, FILE_OPEN_RDONLY, FILE_OPEN_WRONLY, SYSCALL_MAX_FILES } = mipsSyscalls;
+if (typeof coreModules?.coreStore?.createStore !== "function") {
   throw new Error("[mars-web] coreStore module was not loaded before core runtime.");
 }
-const { createStore } = coreStoreModule;
 
 const USER_REGISTER_NAMES = [
   "$zero", "$at", "$v0", "$v1", "$a0", "$a1", "$a2", "$a3",
@@ -719,23 +454,13 @@ const REGISTER_ALIASES = {
 const toHex = (value, size = 8) => `0x${(value >>> 0).toString(16).padStart(size, "0")}`;
 
 const clamp32 = (value) => value | 0;
-const normalizeStepCount = (value, fallback = 0) => {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric) || numeric < 0) return fallback;
-  return Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(numeric));
-};
-const javaRandomStateFromSeed = (seed) => Number(
-  (BigInt(Number(seed) | 0) ^ JAVA_RANDOM_MULTIPLIER) & JAVA_RANDOM_MASK
-);
-const advanceJavaRandomState = (state, bits) => {
-  const width = Math.max(1, Math.min(32, Math.trunc(Number(bits) || 0)));
-  const current = BigInt(Math.trunc(Number(state))) & JAVA_RANDOM_MASK;
-  const nextState = ((current * JAVA_RANDOM_MULTIPLIER) + JAVA_RANDOM_ADDEND) & JAVA_RANDOM_MASK;
-  return {
-    state: Number(nextState),
-    value: Number(nextState >> BigInt(48 - width))
-  };
-};
+const mipsRuntimeState = coreModules.createMipsRuntimeState({
+  memoryMapFields: Object.keys(DEFAULT_MEMORY_MAP),
+  toHex,
+  maxRandomState: mipsSyscalls.maxRandomState,
+  createTextAddressCheck
+});
+const { normalizeStepCount } = mipsHistory;
 const signExtend16 = (value) => ((Number(value) || 0) << 16) >> 16;
 const zeroExtend16 = (value) => (Number(value) || 0) & 0xffff;
 const float32ToBits = (value) => {
@@ -865,313 +590,14 @@ const translateText = (message, variables = {}) => {
   ));
 };
 
-function stripToken(token) {
-  return token.replace(/[(),]/g, "").trim();
-}
-
-function parseImmediate(token) {
-  const clean = stripToken(token).replace(/_/g, "");
-  if (/^[-+]?0x[\da-f]+$/i.test(clean)) {
-    return parseInt(clean, 16);
-  }
-  if (/^[-+]?0b[01]+$/i.test(clean)) {
-    const sign = clean.startsWith("-") ? -1 : 1;
-    const bits = clean.replace(/^[-+]?0b/i, "");
-    return sign * parseInt(bits, 2);
-  }
-  if (/^[-+]?\d+$/.test(clean)) {
-    return parseInt(clean, 10);
-  }
-  if (/^'(?:\\.|[^\\'])'$/.test(clean)) {
-    const body = clean.slice(1, -1);
-    if (!body.startsWith("\\")) {
-      return body.charCodeAt(0);
-    }
-    const esc = body[1];
-    if (esc === "n") return "\n".charCodeAt(0);
-    if (esc === "t") return "\t".charCodeAt(0);
-    if (esc === "r") return "\r".charCodeAt(0);
-    if (esc === "0") return 0;
-    if (esc === "'") return "'".charCodeAt(0);
-    if (esc === '"') return '"'.charCodeAt(0);
-    if (esc === "\\") return "\\".charCodeAt(0);
-    return esc.charCodeAt(0);
-  }
-  return Number.NaN;
-}
-
-function extractOffsetAndBase(token) {
-  const clean = token.replace(/\s+/g, "");
-  const match = /^([-+]?0x[\da-f]+|[-+]?\d+)?\((\$?[\w\d]+)\)$/i.exec(clean);
-  if (!match) {
-    return null;
-  }
-  return {
-    offset: match[1] ? parseImmediate(match[1]) : 0,
-    base: match[2]
-  };
-}
-
-function normalizeRegisterToken(token) {
-  return stripToken(token).toLowerCase().replace(/^\$/, "");
-}
-
-function stripComment(line) {
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    const prev = i > 0 ? line[i - 1] : "";
-    if (ch === '"' && !inSingle && prev !== "\\") inDouble = !inDouble;
-    else if (ch === "'" && !inDouble && prev !== "\\") inSingle = !inSingle;
-    else if (ch === "#" && !inSingle && !inDouble) return line.slice(0, i);
-  }
-  return line;
-}
-
-function splitArguments(text) {
-  const values = [];
-  let current = "";
-  let inSingle = false;
-  let inDouble = false;
-
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    const prev = i > 0 ? text[i - 1] : "";
-
-    if (ch === '"' && !inSingle && prev !== "\\") {
-      inDouble = !inDouble;
-      current += ch;
-      continue;
-    }
-
-    if (ch === "'" && !inDouble && prev !== "\\") {
-      inSingle = !inSingle;
-      current += ch;
-      continue;
-    }
-
-    if (!inSingle && !inDouble && ch === ",") {
-      const token = current.trim();
-      if (token) values.push(token);
-      current = "";
-      continue;
-    }
-
-    current += ch;
-  }
-
-  const token = current.trim();
-  if (token) values.push(token);
-  return values;
-}
-
-function parseStringLiteral(token) {
-  const raw = String(token ?? "").trim();
-  if (!raw.startsWith('"') || !raw.endsWith('"')) return null;
-
-  let output = "";
-  for (let i = 1; i < raw.length - 1; i += 1) {
-    const ch = raw[i];
-    if (ch !== "\\") {
-      output += ch;
-      continue;
-    }
-
-    i += 1;
-    if (i >= raw.length - 1) break;
-    const esc = raw[i];
-    if (esc === "n") output += "\n";
-    else if (esc === "t") output += "\t";
-    else if (esc === "r") output += "\r";
-    else if (esc === "0") output += "\0";
-    else if (esc === "\\") output += "\\";
-    else if (esc === '"') output += '"';
-    else if (esc === "'") output += "'";
-    else output += esc;
-  }
-
-  return output;
-}
-
-function tokenizeStatement(statement) {
-  const input = String(statement ?? "").trim();
-  if (!input) return [];
-
-  const tokens = [];
-  let current = "";
-  let inSingle = false;
-  let inDouble = false;
-
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i];
-    const prev = i > 0 ? input[i - 1] : "";
-
-    if (ch === '"' && !inSingle && prev !== "\\") {
-      inDouble = !inDouble;
-      current += ch;
-      continue;
-    }
-    if (ch === "'" && !inDouble && prev !== "\\") {
-      inSingle = !inSingle;
-      current += ch;
-      continue;
-    }
-
-    if (!inSingle && !inDouble && (ch === "," || /\s/.test(ch))) {
-      const token = current.trim();
-      if (token) tokens.push(token);
-      current = "";
-      continue;
-    }
-
-    current += ch;
-  }
-
-  const token = current.trim();
-  if (token) tokens.push(token);
-  return tokens;
-}
-
-function isAssemblerIdentifierStart(ch) {
-  return /[A-Za-z_.$]/.test(String(ch ?? ""));
-}
-
-function isAssemblerIdentifierPart(ch) {
-  return /[\w.$]/.test(String(ch ?? ""));
-}
-
-function replaceIdentifiersOutsideLiterals(statement, replacer) {
-  const input = String(statement ?? "");
-  if (!input) return "";
-
-  let output = "";
-  let current = "";
-  let inSingle = false;
-  let inDouble = false;
-
-  const flush = () => {
-    if (!current) return;
-    const replacement = typeof replacer === "function" ? replacer(current) : current;
-    output += replacement == null ? current : String(replacement);
-    current = "";
-  };
-
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i];
-    const prev = i > 0 ? input[i - 1] : "";
-
-    if (!inSingle && !inDouble && ch === "#") {
-      flush();
-      output += input.slice(i);
-      return output;
-    }
-
-    if (ch === '"' && !inSingle && prev !== "\\") {
-      flush();
-      inDouble = !inDouble;
-      output += ch;
-      continue;
-    }
-
-    if (ch === "'" && !inDouble && prev !== "\\") {
-      flush();
-      inSingle = !inSingle;
-      output += ch;
-      continue;
-    }
-
-    if (inSingle || inDouble) {
-      output += ch;
-      continue;
-    }
-
-    if (!current) {
-      if (isAssemblerIdentifierStart(ch)) {
-        current = ch;
-      } else {
-        output += ch;
-      }
-      continue;
-    }
-
-    if (isAssemblerIdentifierPart(ch)) {
-      current += ch;
-      continue;
-    }
-
-    flush();
-    if (isAssemblerIdentifierStart(ch)) {
-      current = ch;
-    } else {
-      output += ch;
-    }
-  }
-
-  flush();
-  return output;
-}
-
-function replaceMacroParametersOutsideLiterals(statement, replacements) {
-  const input = String(statement ?? "");
-  if (!input || !(replacements instanceof Map) || replacements.size === 0) return input;
-
-  let output = "";
-  let inSingle = false;
-  let inDouble = false;
-
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i];
-    const prev = i > 0 ? input[i - 1] : "";
-
-    if (!inSingle && !inDouble && ch === "#") {
-      output += input.slice(i);
-      return output;
-    }
-
-    if (ch === '"' && !inSingle && prev !== "\\") {
-      inDouble = !inDouble;
-      output += ch;
-      continue;
-    }
-
-    if (ch === "'" && !inDouble && prev !== "\\") {
-      inSingle = !inSingle;
-      output += ch;
-      continue;
-    }
-
-    if (inSingle || inDouble) {
-      output += ch;
-      continue;
-    }
-
-    if ((ch === "%" || ch === "$") && i + 1 < input.length && isAssemblerIdentifierPart(input[i + 1])) {
-      let end = i + 1;
-      while (end < input.length && isAssemblerIdentifierPart(input[end])) end += 1;
-      const token = input.slice(i, end);
-      output += replacements.has(token) ? String(replacements.get(token)) : token;
-      i = end - 1;
-      continue;
-    }
-
-    output += ch;
-  }
-
-  return output;
-}
-
-function isPotentialSymbolExpression(text) {
-  const expression = stripToken(String(text ?? ""));
-  if (!expression) return false;
-  let sawIdentifier = false;
-  const substituted = expression.replace(/[A-Za-z_.$][\w.$]*/g, () => {
-    sawIdentifier = true;
-    return "1";
-  });
-  if (!sawIdentifier) return false;
-  return /^[0-9a-fxX()\s+\-*/%<>&|^~]+$/.test(substituted);
-}
+// Keep the named instruction helpers shared by the runtime and the editor.
+var {
+  stripToken, parseImmediate, extractOffsetAndBase, normalizeRegisterToken,
+  stripComment, splitArguments, parseStringLiteral, tokenizeStatement, findOutsideLiterals,
+  replaceIdentifiersOutsideLiterals, replaceMacroParametersOutsideLiterals, isPotentialSymbolExpression,
+  parseMacroInvocation, encodeInstructionWordFromPlanRow, decodeInstructionWordToStatement,
+  tokenizePseudoSourceStatement, matchPseudoPatternToken, expandPseudoFromReferenceEntry
+} = coreModules.createMipsAssembly({ clamp32, signExtend16, zeroExtend16, toHex });
 
 function normalizePathLike(value) {
   return String(value ?? "")
@@ -1278,421 +704,6 @@ function getReferenceBasicInstructionsIndex() {
   return cachedReferenceBasicInstructionsIndex;
 }
 
-function parseMacroInvocation(statement) {
-  const input = String(statement ?? "").trim();
-  if (!input) return null;
-  const match = /^([A-Za-z_.$][\w.$]*)(.*)$/.exec(input);
-  if (!match) return null;
-  let argsText = String(match[2] ?? "").trim();
-  if (argsText.startsWith("(") && argsText.endsWith(")")) {
-    argsText = argsText.slice(1, -1).trim();
-  }
-  return {
-    name: match[1],
-    args: argsText ? tokenizeStatement(argsText) : []
-  };
-}
-
-function encodeRFormatWord(rs, rt, rd, shamt, funct) {
-  return (
-    (((rs ?? 0) & 0x1f) << 21)
-    | (((rt ?? 0) & 0x1f) << 16)
-    | (((rd ?? 0) & 0x1f) << 11)
-    | (((shamt ?? 0) & 0x1f) << 6)
-    | ((funct ?? 0) & 0x3f)
-  ) >>> 0;
-}
-
-function encodeIFormatWord(opcode, rs, rt, immediate) {
-  return (
-    (((opcode ?? 0) & 0x3f) << 26)
-    | (((rs ?? 0) & 0x1f) << 21)
-    | (((rt ?? 0) & 0x1f) << 16)
-    | ((immediate ?? 0) & 0xffff)
-  ) >>> 0;
-}
-
-function encodeJFormatWord(opcode, targetAddress) {
-  return (
-    (((opcode ?? 0) & 0x3f) << 26)
-    | (((targetAddress ?? 0) >>> 2) & 0x03ffffff)
-  ) >>> 0;
-}
-
-function encodeCopMoveWord(opcode, rs, rt, rdOrFs) {
-  return (
-    (((opcode ?? 0) & 0x3f) << 26)
-    | (((rs ?? 0) & 0x1f) << 21)
-    | (((rt ?? 0) & 0x1f) << 16)
-    | (((rdOrFs ?? 0) & 0x1f) << 11)
-  ) >>> 0;
-}
-
-function encodeCop1FunctionWord(fmt, ft, fs, fd, funct) {
-  return (
-    (0x11 << 26)
-    | (((fmt ?? 0) & 0x1f) << 21)
-    | (((ft ?? 0) & 0x1f) << 16)
-    | (((fs ?? 0) & 0x1f) << 11)
-    | (((fd ?? 0) & 0x1f) << 6)
-    | ((funct ?? 0) & 0x3f)
-  ) >>> 0;
-}
-
-function computeBranchImmediateField(address, target) {
-  const nextPc = ((address >>> 0) + 4) >>> 0;
-  const signedDelta = (((target >>> 0) - nextPc) | 0) >> 2;
-  return signedDelta & 0xffff;
-}
-
-function encodeInstructionWordFromPlanRow(row) {
-  if (!row || typeof row !== "object") return null;
-  const opcode = String(row.opcode ?? "").toLowerCase();
-  const rs = row.rs ?? 0;
-  const rt = row.rt ?? 0;
-  const rd = row.rd ?? 0;
-  const fs = row.fs ?? 0;
-  const ft = row.ft ?? 0;
-  const fd = row.fd ?? 0;
-  const base = row.base ?? 0;
-  const imm = row.immediate ?? 0;
-  const cc = row.cc ?? 0;
-  const address = row.address ?? 0;
-  const target = row.target ?? 0;
-
-  if (opcode === "nop") return 0;
-  if (opcode === "syscall") return 0x0000000c;
-  if (opcode === "eret") return 0x42000018;
-  if (opcode === "break") return ((((imm >>> 0) & 0xfffff) << 6) | 0x0d) >>> 0;
-
-  switch (opcode) {
-    case "add": return encodeRFormatWord(rs, rt, rd, 0, 0x20);
-    case "addu": return encodeRFormatWord(rs, rt, rd, 0, 0x21);
-    case "sub": return encodeRFormatWord(rs, rt, rd, 0, 0x22);
-    case "subu": return encodeRFormatWord(rs, rt, rd, 0, 0x23);
-    case "and": return encodeRFormatWord(rs, rt, rd, 0, 0x24);
-    case "or": return encodeRFormatWord(rs, rt, rd, 0, 0x25);
-    case "xor": return encodeRFormatWord(rs, rt, rd, 0, 0x26);
-    case "nor": return encodeRFormatWord(rs, rt, rd, 0, 0x27);
-    case "slt": return encodeRFormatWord(rs, rt, rd, 0, 0x2a);
-    case "sltu": return encodeRFormatWord(rs, rt, rd, 0, 0x2b);
-    case "movn": return encodeRFormatWord(rs, rt, rd, 0, 0x0b);
-    case "movz": return encodeRFormatWord(rs, rt, rd, 0, 0x0a);
-    case "sll": return encodeRFormatWord(0, rt, rd, imm, 0x00);
-    case "srl": return encodeRFormatWord(0, rt, rd, imm, 0x02);
-    case "sra": return encodeRFormatWord(0, rt, rd, imm, 0x03);
-    case "sllv": return encodeRFormatWord(rs, rt, rd, 0, 0x04);
-    case "srlv": return encodeRFormatWord(rs, rt, rd, 0, 0x06);
-    case "srav": return encodeRFormatWord(rs, rt, rd, 0, 0x07);
-    case "mult": return encodeRFormatWord(rs, rt, 0, 0, 0x18);
-    case "multu": return encodeRFormatWord(rs, rt, 0, 0, 0x19);
-    case "div": return encodeRFormatWord(rs, rt, 0, 0, 0x1a);
-    case "divu": return encodeRFormatWord(rs, rt, 0, 0, 0x1b);
-    case "mfhi": return encodeRFormatWord(0, 0, rd, 0, 0x10);
-    case "mflo": return encodeRFormatWord(0, 0, rd, 0, 0x12);
-    case "mthi": return encodeRFormatWord(rs, 0, 0, 0, 0x11);
-    case "mtlo": return encodeRFormatWord(rs, 0, 0, 0, 0x13);
-    case "jr": return encodeRFormatWord(rs, 0, 0, 0, 0x08);
-    case "jalr": return encodeRFormatWord(rs, 0, rd, 0, 0x09);
-    case "teq": return encodeRFormatWord(rs, rt, 0, 0, 0x34);
-    case "tne": return encodeRFormatWord(rs, rt, 0, 0, 0x36);
-    case "tge": return encodeRFormatWord(rs, rt, 0, 0, 0x30);
-    case "tgeu": return encodeRFormatWord(rs, rt, 0, 0, 0x31);
-    case "tlt": return encodeRFormatWord(rs, rt, 0, 0, 0x32);
-    case "tltu": return encodeRFormatWord(rs, rt, 0, 0, 0x33);
-    case "movf": return encodeRFormatWord(rs, ((cc & 0x7) << 2), rd, 0, 0x01);
-    case "movt": return encodeRFormatWord(rs, ((cc & 0x7) << 2) | 0x1, rd, 0, 0x01);
-
-    case "addi": return encodeIFormatWord(0x08, rs, rt, imm);
-    case "addiu": return encodeIFormatWord(0x09, rs, rt, imm);
-    case "andi": return encodeIFormatWord(0x0c, rs, rt, imm);
-    case "ori": return encodeIFormatWord(0x0d, rs, rt, imm);
-    case "xori": return encodeIFormatWord(0x0e, rs, rt, imm);
-    case "slti": return encodeIFormatWord(0x0a, rs, rt, imm);
-    case "sltiu": return encodeIFormatWord(0x0b, rs, rt, imm);
-    case "lui": return encodeIFormatWord(0x0f, 0, rt, imm);
-    case "lw": return encodeIFormatWord(0x23, base, rt, imm);
-    case "sw": return encodeIFormatWord(0x2b, base, rt, imm);
-    case "lb": return encodeIFormatWord(0x20, base, rt, imm);
-    case "lbu": return encodeIFormatWord(0x24, base, rt, imm);
-    case "sb": return encodeIFormatWord(0x28, base, rt, imm);
-    case "lh": return encodeIFormatWord(0x21, base, rt, imm);
-    case "lhu": return encodeIFormatWord(0x25, base, rt, imm);
-    case "sh": return encodeIFormatWord(0x29, base, rt, imm);
-    case "ll": return encodeIFormatWord(0x30, base, rt, imm);
-    case "sc": return encodeIFormatWord(0x38, base, rt, imm);
-    case "lwl": return encodeIFormatWord(0x22, base, rt, imm);
-    case "lwr": return encodeIFormatWord(0x26, base, rt, imm);
-    case "swl": return encodeIFormatWord(0x2a, base, rt, imm);
-    case "swr": return encodeIFormatWord(0x2e, base, rt, imm);
-    case "beq": return encodeIFormatWord(0x04, rs, rt, computeBranchImmediateField(address, target));
-    case "bne": return encodeIFormatWord(0x05, rs, rt, computeBranchImmediateField(address, target));
-    case "bgtz": return encodeIFormatWord(0x07, rs, 0, computeBranchImmediateField(address, target));
-    case "blez": return encodeIFormatWord(0x06, rs, 0, computeBranchImmediateField(address, target));
-    case "bltz": return encodeIFormatWord(0x01, rs, 0x00, computeBranchImmediateField(address, target));
-    case "bgez": return encodeIFormatWord(0x01, rs, 0x01, computeBranchImmediateField(address, target));
-    case "bltzal": return encodeIFormatWord(0x01, rs, 0x10, computeBranchImmediateField(address, target));
-    case "bgezal": return encodeIFormatWord(0x01, rs, 0x11, computeBranchImmediateField(address, target));
-    case "teqi": return encodeIFormatWord(0x01, rs, 0x0c, imm);
-    case "tnei": return encodeIFormatWord(0x01, rs, 0x0e, imm);
-    case "tgei": return encodeIFormatWord(0x01, rs, 0x08, imm);
-    case "tgeiu": return encodeIFormatWord(0x01, rs, 0x09, imm);
-    case "tlti": return encodeIFormatWord(0x01, rs, 0x0a, imm);
-    case "tltiu": return encodeIFormatWord(0x01, rs, 0x0b, imm);
-    case "mfc0": return encodeCopMoveWord(0x10, 0x00, rt, rd);
-    case "mtc0": return encodeCopMoveWord(0x10, 0x04, rt, rd);
-    case "mfc1": return encodeCopMoveWord(0x11, 0x00, rt, fs);
-    case "mtc1": return encodeCopMoveWord(0x11, 0x04, rt, fs);
-    case "cfc1": return encodeCopMoveWord(0x11, 0x02, rt, fs);
-    case "ctc1": return encodeCopMoveWord(0x11, 0x06, rt, fs);
-    case "lwc1": return encodeIFormatWord(0x31, base, fs, imm);
-    case "swc1": return encodeIFormatWord(0x39, base, fs, imm);
-    case "ldc1": return encodeIFormatWord(0x35, base, fs, imm);
-    case "sdc1": return encodeIFormatWord(0x3d, base, fs, imm);
-    case "bc1f": return encodeIFormatWord(0x11, 0x08, ((cc & 0x7) << 2), computeBranchImmediateField(address, target));
-    case "bc1t": return encodeIFormatWord(0x11, 0x08, ((cc & 0x7) << 2) | 0x1, computeBranchImmediateField(address, target));
-    case "j": return encodeJFormatWord(0x02, target);
-    case "jal": return encodeJFormatWord(0x03, target);
-    case "mul": return (((0x1c << 26) | ((rs & 0x1f) << 21) | ((rt & 0x1f) << 16) | ((rd & 0x1f) << 11) | 0x02) >>> 0);
-    case "madd": return (((0x1c << 26) | ((rs & 0x1f) << 21) | ((rt & 0x1f) << 16) | 0x00) >>> 0);
-    case "maddu": return (((0x1c << 26) | ((rs & 0x1f) << 21) | ((rt & 0x1f) << 16) | 0x01) >>> 0);
-    case "msub": return (((0x1c << 26) | ((rs & 0x1f) << 21) | ((rt & 0x1f) << 16) | 0x04) >>> 0);
-    case "msubu": return (((0x1c << 26) | ((rs & 0x1f) << 21) | ((rt & 0x1f) << 16) | 0x05) >>> 0);
-    // MIPS32 requires rt to carry the destination alongside rd, and MARS emits
-    // it that way. The decoder still reads rd, so only the printed word changes.
-    case "clz": return (((0x1c << 26) | ((rs & 0x1f) << 21) | ((rd & 0x1f) << 16) | ((rd & 0x1f) << 11) | 0x20) >>> 0);
-    case "clo": return (((0x1c << 26) | ((rs & 0x1f) << 21) | ((rd & 0x1f) << 16) | ((rd & 0x1f) << 11) | 0x21) >>> 0);
-    default: {
-      const fmt = opcode.endsWith(".s") ? 0x10
-        : opcode.endsWith(".d") ? 0x11
-        : null;
-      const arithmeticFunct = {
-        add: 0x00,
-        sub: 0x01,
-        mul: 0x02,
-        div: 0x03
-      }[opcode.split(".")[0]];
-      if (fmt !== null && arithmeticFunct != null) {
-        return encodeCop1FunctionWord(fmt, ft, fs, fd, arithmeticFunct);
-      }
-
-      const unaryFunct = {
-        sqrt: 0x04,
-        abs: 0x05,
-        mov: 0x06,
-        neg: 0x07
-      }[opcode.split(".")[0]];
-      if (fmt !== null && unaryFunct != null) {
-        return encodeCop1FunctionWord(fmt, 0, fs, fd, unaryFunct);
-      }
-
-      if (fmt !== null && (opcode.startsWith("movf.") || opcode.startsWith("movt."))) {
-        const conditionField = ((cc & 0x7) << 2) | (opcode.startsWith("movt.") ? 1 : 0);
-        return encodeCop1FunctionWord(fmt, conditionField, fs, fd, 0x11);
-      }
-      if (fmt !== null && (opcode.startsWith("movz.") || opcode.startsWith("movn."))) {
-        return encodeCop1FunctionWord(fmt, rt, fs, fd, opcode.startsWith("movn.") ? 0x13 : 0x12);
-      }
-
-      const compareFunct = opcode.startsWith("c.eq.") ? 0x32
-        : opcode.startsWith("c.lt.") ? 0x3c
-        : opcode.startsWith("c.le.") ? 0x3e
-        : null;
-      if (fmt !== null && compareFunct !== null) {
-        return encodeCop1FunctionWord(fmt, ft, fs, (cc & 0x7) << 2, compareFunct);
-      }
-
-      const conversionMatch = /^(cvt|round|trunc|ceil|floor)\.([sdw])\.([sdw])$/.exec(opcode);
-      if (conversionMatch) {
-        const [, operation, destinationKind, sourceKind] = conversionMatch;
-        const sourceFmt = sourceKind === "s" ? 0x10 : sourceKind === "d" ? 0x11 : 0x14;
-        const funct = operation === "cvt"
-          ? (destinationKind === "s" ? 0x20 : destinationKind === "d" ? 0x21 : 0x24)
-          : operation === "round" ? 0x0c
-          : operation === "trunc" ? 0x0d
-          : operation === "ceil" ? 0x0e
-          : 0x0f;
-        return encodeCop1FunctionWord(sourceFmt, 0, fs, fd, funct);
-      }
-      return null;
-    }
-  }
-}
-
-function decodeInstructionWordToStatement(machineWord, address) {
-  const word = machineWord >>> 0;
-  const pc = address >>> 0;
-  const opcode = word >>> 26;
-  const rs = (word >>> 21) & 0x1f;
-  const rt = (word >>> 16) & 0x1f;
-  const rd = (word >>> 11) & 0x1f;
-  const shamt = (word >>> 6) & 0x1f;
-  const funct = word & 0x3f;
-  const signedImmediate = signExtend16(word & 0xffff);
-  const unsignedImmediate = word & 0xffff;
-  const gpr = (index) => `$${index & 0x1f}`;
-  const fpr = (index) => `$f${index & 0x1f}`;
-  const memory = `${signedImmediate}(${gpr(rs)})`;
-  const branch = (name, operands) => `${name} ${operands.join(", ")}, ${signedImmediate}`;
-
-  if (opcode === 0) {
-    if (word === 0) return "nop";
-    const r3 = {
-      0x20: "add",
-      0x21: "addu",
-      0x22: "sub",
-      0x23: "subu",
-      0x24: "and",
-      0x25: "or",
-      0x26: "xor",
-      0x27: "nor",
-      0x2a: "slt",
-      0x2b: "sltu",
-      0x0a: "movz",
-      0x0b: "movn"
-    }[funct];
-    if (r3) return `${r3} ${gpr(rd)}, ${gpr(rs)}, ${gpr(rt)}`;
-    const shifts = { 0x00: "sll", 0x02: "srl", 0x03: "sra" }[funct];
-    if (shifts) return `${shifts} ${gpr(rd)}, ${gpr(rt)}, ${shamt}`;
-    const variableShifts = { 0x04: "sllv", 0x06: "srlv", 0x07: "srav" }[funct];
-    if (variableShifts) return `${variableShifts} ${gpr(rd)}, ${gpr(rt)}, ${gpr(rs)}`;
-    if (funct === 0x01) {
-      const cc = (rt >>> 2) & 0x7;
-      return `${(rt & 1) === 1 ? "movt" : "movf"} ${gpr(rd)}, ${gpr(rs)}, ${cc}`;
-    }
-    if (funct === 0x08) return `jr ${gpr(rs)}`;
-    if (funct === 0x09) return `jalr ${gpr(rd)}, ${gpr(rs)}`;
-    if (funct === 0x0c) return "syscall";
-    if (funct === 0x0d) return `break ${(word >>> 6) & 0xfffff}`;
-    if (funct === 0x10) return `mfhi ${gpr(rd)}`;
-    if (funct === 0x11) return `mthi ${gpr(rs)}`;
-    if (funct === 0x12) return `mflo ${gpr(rd)}`;
-    if (funct === 0x13) return `mtlo ${gpr(rs)}`;
-    const multiply = { 0x18: "mult", 0x19: "multu", 0x1a: "div", 0x1b: "divu" }[funct];
-    if (multiply) return `${multiply} ${gpr(rs)}, ${gpr(rt)}`;
-    const trap = { 0x30: "tge", 0x31: "tgeu", 0x32: "tlt", 0x33: "tltu", 0x34: "teq", 0x36: "tne" }[funct];
-    if (trap) return `${trap} ${gpr(rs)}, ${gpr(rt)}`;
-    return null;
-  }
-
-  if (opcode === 0x1c) {
-    const special2Pair = { 0x00: "madd", 0x01: "maddu", 0x04: "msub", 0x05: "msubu" }[funct];
-    if (special2Pair) return `${special2Pair} ${gpr(rs)}, ${gpr(rt)}`;
-    if (funct === 0x02) return `mul ${gpr(rd)}, ${gpr(rs)}, ${gpr(rt)}`;
-    if (funct === 0x20 || funct === 0x21) return `${funct === 0x20 ? "clz" : "clo"} ${gpr(rd)}, ${gpr(rs)}`;
-    return null;
-  }
-
-  if (opcode === 0x01) {
-    const regimmBranch = {
-      0x00: "bltz",
-      0x01: "bgez",
-      0x10: "bltzal",
-      0x11: "bgezal"
-    }[rt];
-    if (regimmBranch) return branch(regimmBranch, [gpr(rs)]);
-    const regimmTrap = {
-      0x08: "tgei",
-      0x09: "tgeiu",
-      0x0a: "tlti",
-      0x0b: "tltiu",
-      0x0c: "teqi",
-      0x0e: "tnei"
-    }[rt];
-    if (regimmTrap) return `${regimmTrap} ${gpr(rs)}, ${signedImmediate}`;
-    return null;
-  }
-
-  const immediateOps = {
-    0x08: "addi",
-    0x09: "addiu",
-    0x0a: "slti",
-    0x0b: "sltiu"
-  };
-  if (immediateOps[opcode]) return `${immediateOps[opcode]} ${gpr(rt)}, ${gpr(rs)}, ${signedImmediate}`;
-  const logicalImmediateOps = { 0x0c: "andi", 0x0d: "ori", 0x0e: "xori" };
-  if (logicalImmediateOps[opcode]) return `${logicalImmediateOps[opcode]} ${gpr(rt)}, ${gpr(rs)}, ${unsignedImmediate}`;
-  if (opcode === 0x0f) return `lui ${gpr(rt)}, ${unsignedImmediate}`;
-  if (opcode === 0x04) return branch("beq", [gpr(rs), gpr(rt)]);
-  if (opcode === 0x05) return branch("bne", [gpr(rs), gpr(rt)]);
-  if (opcode === 0x06) return branch("blez", [gpr(rs)]);
-  if (opcode === 0x07) return branch("bgtz", [gpr(rs)]);
-
-  if (opcode === 0x02 || opcode === 0x03) {
-    const target = ((((pc + 4) >>> 0) & 0xf0000000) | ((word & 0x03ffffff) << 2)) >>> 0;
-    return `${opcode === 0x02 ? "j" : "jal"} ${toHex(target)}`;
-  }
-
-  const memoryOps = {
-    0x20: "lb",
-    0x21: "lh",
-    0x22: "lwl",
-    0x23: "lw",
-    0x24: "lbu",
-    0x25: "lhu",
-    0x26: "lwr",
-    0x28: "sb",
-    0x29: "sh",
-    0x2a: "swl",
-    0x2b: "sw",
-    0x2e: "swr",
-    0x30: "ll",
-    0x38: "sc"
-  };
-  if (memoryOps[opcode]) return `${memoryOps[opcode]} ${gpr(rt)}, ${memory}`;
-  const fpuMemoryOps = { 0x31: "lwc1", 0x35: "ldc1", 0x39: "swc1", 0x3d: "sdc1" };
-  if (fpuMemoryOps[opcode]) return `${fpuMemoryOps[opcode]} ${fpr(rt)}, ${memory}`;
-
-  if (opcode === 0x10) {
-    if (word === 0x42000018) return "eret";
-    if (rs === 0x00) return `mfc0 ${gpr(rt)}, $${rd}`;
-    if (rs === 0x04) return `mtc0 ${gpr(rt)}, $${rd}`;
-    return null;
-  }
-
-  if (opcode !== 0x11) return null;
-  if (rs === 0x00) return `mfc1 ${gpr(rt)}, ${fpr(rd)}`;
-  if (rs === 0x02) return `cfc1 ${gpr(rt)}, $${rd}`;
-  if (rs === 0x04) return `mtc1 ${gpr(rt)}, ${fpr(rd)}`;
-  if (rs === 0x06) return `ctc1 ${gpr(rt)}, $${rd}`;
-  if (rs === 0x08) {
-    const cc = (rt >>> 2) & 0x7;
-    const name = (rt & 1) === 1 ? "bc1t" : "bc1f";
-    return `${name} ${cc}, ${signedImmediate}`;
-  }
-
-  const kind = rs === 0x10 ? "s" : rs === 0x11 ? "d" : rs === 0x14 ? "w" : null;
-  if (!kind) return null;
-  const fd = (word >>> 6) & 0x1f;
-  const arithmetic = { 0x00: "add", 0x01: "sub", 0x02: "mul", 0x03: "div" }[funct];
-  if (arithmetic && kind !== "w") return `${arithmetic}.${kind} ${fpr(fd)}, ${fpr(rd)}, ${fpr(rt)}`;
-  const unary = { 0x04: "sqrt", 0x05: "abs", 0x06: "mov", 0x07: "neg" }[funct];
-  if (unary && kind !== "w") return `${unary}.${kind} ${fpr(fd)}, ${fpr(rd)}`;
-  if (funct === 0x11 && kind !== "w") {
-    const cc = (rt >>> 2) & 0x7;
-    return `${(rt & 1) === 1 ? "movt" : "movf"}.${kind} ${fpr(fd)}, ${fpr(rd)}, ${cc}`;
-  }
-  if ((funct === 0x12 || funct === 0x13) && kind !== "w") {
-    return `${funct === 0x13 ? "movn" : "movz"}.${kind} ${fpr(fd)}, ${fpr(rd)}, ${gpr(rt)}`;
-  }
-  if ([0x32, 0x3c, 0x3e].includes(funct) && kind !== "w") {
-    const comparison = funct === 0x32 ? "c.eq" : funct === 0x3c ? "c.lt" : "c.le";
-    const cc = (fd >>> 2) & 0x7;
-    return `${comparison}.${kind} ${cc}, ${fpr(rd)}, ${fpr(rt)}`;
-  }
-
-  const conversion = funct === 0x20 ? "cvt.s"
-    : funct === 0x21 ? "cvt.d"
-    : funct === 0x24 ? "cvt.w"
-    : funct === 0x0c ? "round.w"
-    : funct === 0x0d ? "trunc.w"
-    : funct === 0x0e ? "ceil.w"
-    : funct === 0x0f ? "floor.w"
-    : null;
-  if (conversion) return `${conversion}.${kind} ${fpr(fd)}, ${fpr(rd)}`;
-  return null;
-}
-
 function predictAlignedDataLabelAddress(state, statement) {
   if (!state || (state.segment !== "data" && state.segment !== "kdata")) return null;
   const effectiveStatement = String(statement ?? "").trim();
@@ -1741,348 +752,6 @@ const MANUAL_PSEUDO_EXPANSION_OPS = new Set([
   "lwl", "lwr", "swl", "swr",
   "ulw", "usw", "ulh", "ulhu", "ush"
 ]);
-
-function tokenizePseudoSourceStatement(statement) {
-  const input = String(statement ?? "").trim();
-  if (!input) return [];
-
-  const tokens = [];
-  let current = "";
-  let inSingle = false;
-  let inDouble = false;
-
-  const flush = () => {
-    const token = current.trim();
-    if (token) tokens.push(token);
-    current = "";
-  };
-
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i];
-    const prev = i > 0 ? input[i - 1] : "";
-
-    if (ch === '"' && !inSingle && prev !== "\\") {
-      inDouble = !inDouble;
-      current += ch;
-      continue;
-    }
-    if (ch === "'" && !inDouble && prev !== "\\") {
-      inSingle = !inSingle;
-      current += ch;
-      continue;
-    }
-
-    if (!inSingle && !inDouble && (ch === "(" || ch === ")")) {
-      flush();
-      tokens.push(ch);
-      continue;
-    }
-
-    if (!inSingle && !inDouble && (ch === "+" || ch === "-")) {
-      const trimmed = current.trim();
-      const next = input.slice(i + 1).trimStart();
-      if (trimmed && /^[A-Za-z_.$][\w.$]*$/.test(trimmed) && /^(?:0x[\da-f]+|\d+)/i.test(next)) {
-        flush();
-        tokens.push(ch);
-        continue;
-      }
-    }
-
-    if (!inSingle && !inDouble && (ch === "," || /\s/.test(ch))) {
-      flush();
-      continue;
-    }
-
-    current += ch;
-  }
-
-  flush();
-  return tokens;
-}
-
-function isPseudoPlainLabelToken(token) {
-  return /^[A-Za-z_.$][\w.$]*$/.test(String(token ?? "").trim());
-}
-
-function parsePseudoLabelExpression(token) {
-  const clean = String(token ?? "").trim();
-  const match = /^([A-Za-z_.$][\w.$]*)([-+](?:0x[\da-f]+|\d+))$/i.exec(clean);
-  if (!match) return null;
-  const delta = parseImmediate(match[2]);
-  if (!Number.isFinite(delta)) return null;
-  return { label: match[1], delta };
-}
-
-function fitsPseudoSigned16(value) {
-  return Number.isFinite(value) && value >= -32768 && value <= 32767;
-}
-
-function fitsPseudoUnsigned16(value) {
-  return Number.isFinite(value) && value >= 0 && value <= 65535;
-}
-
-function fitsPseudoUnsigned5(value) {
-  return Number.isFinite(value) && value >= 0 && value <= 31;
-}
-
-function low16SignedValue(value) {
-  return signExtend16(value);
-}
-
-function low16UnsignedValue(value) {
-  return zeroExtend16(value);
-}
-
-function high16CarryValue(value) {
-  const normalized = Number(value) >>> 0;
-  return ((normalized >>> 16) + ((normalized & 0x8000) ? 1 : 0)) & 0xffff;
-}
-
-function high16LogicalValue(value) {
-  return (Number(value) >>> 16) & 0xffff;
-}
-
-function resolvePseudoTokenValue(engine, token, firstPass = false) {
-  const direct = parseImmediate(token);
-  if (Number.isFinite(direct)) return direct;
-  if (firstPass) return Number.NaN;
-  const resolved = engine.resolveValue(token);
-  return Number.isFinite(resolved) ? resolved : Number.NaN;
-}
-
-function resolvePseudoTemplateValue(engine, token, firstPass = false) {
-  const resolved = resolvePseudoTokenValue(engine, token, firstPass);
-  return Number.isFinite(resolved) ? resolved : 0;
-}
-
-function resolvePseudoTokenAddress(engine, token, firstPass = false) {
-  const resolved = resolvePseudoTokenValue(engine, token, firstPass);
-  return Number.isFinite(resolved) ? (resolved >>> 0) : Number.NaN;
-}
-
-function composePseudoSourceValueToken(sourceTokens, index) {
-  const base = String(sourceTokens[index] ?? "").trim();
-  if (!base) return "";
-  const op = String(sourceTokens[index + 1] ?? "").trim();
-  const rhs = String(sourceTokens[index + 2] ?? "").trim();
-  if ((op === "+" || op === "-") && rhs) return `${base}${op}${rhs}`;
-  return base;
-}
-
-function nextPseudoRegisterToken(engine, token) {
-  const floatIndex = engine.resolveFloatRegister(token);
-  if (floatIndex !== null) return floatIndex < 31 ? `$f${floatIndex + 1}` : String(token);
-  const registerIndex = engine.resolveRegister(token);
-  if (registerIndex !== null) return registerIndex < 31 ? `$${registerIndex + 1}` : String(token);
-  return String(token);
-}
-
-function matchPseudoPatternToken(engine, patternToken, actualToken, firstPass = false) {
-  const pattern = String(patternToken ?? "").trim();
-  const actual = String(actualToken ?? "").trim();
-
-  if (pattern === "(" || pattern === ")") return pattern === actual;
-
-  if (/^\$f\d+$/i.test(pattern)) {
-    return engine.resolveFloatRegister(actual) !== null;
-  }
-  if (/^\$/.test(pattern)) {
-    return engine.resolveRegister(actual) !== null;
-  }
-
-  if (pattern.toLowerCase() === "label") {
-    return isPseudoPlainLabelToken(actual);
-  }
-
-  if (/^label[-+](?:0x[\da-f]+|\d+)$/i.test(pattern)) {
-    return parsePseudoLabelExpression(actual) !== null;
-  }
-
-  const numericPattern = parseImmediate(pattern);
-  if (Number.isFinite(numericPattern)) {
-    const actualValue = resolvePseudoTokenValue(engine, actual, firstPass);
-    if (!Number.isFinite(actualValue)) return false;
-    if (numericPattern === 10) return fitsPseudoUnsigned5(actualValue);
-    if (numericPattern === -100) return fitsPseudoSigned16(actualValue);
-    if (numericPattern === 100) return fitsPseudoUnsigned16(actualValue);
-    if (Math.abs(numericPattern) === 100000) {
-      return !fitsPseudoSigned16(actualValue) && !fitsPseudoUnsigned16(actualValue);
-    }
-  }
-
-  return pattern.toLowerCase() === actual.toLowerCase();
-}
-
-function renderPseudoInstructionTokens(tokens) {
-  if (!Array.isArray(tokens) || !tokens.length) return "";
-  if (tokens.length === 1) return String(tokens[0]);
-
-  const opcode = String(tokens[0]);
-  const operands = [];
-  let current = "";
-  let parenDepth = 0;
-
-  for (let i = 1; i < tokens.length; i += 1) {
-    const token = String(tokens[i]);
-    if (token === "(") {
-      current += "(";
-      parenDepth += 1;
-      continue;
-    }
-    if (token === ")") {
-      current += ")";
-      parenDepth = Math.max(0, parenDepth - 1);
-      continue;
-    }
-    if (!current) {
-      current = token;
-      continue;
-    }
-    if (parenDepth > 0) {
-      current += token;
-      continue;
-    }
-    operands.push(current);
-    current = token;
-  }
-
-  if (current) operands.push(current);
-  return operands.length ? `${opcode} ${operands.join(", ")}` : opcode;
-}
-
-function resolvePseudoTemplateToken(engine, token, sourceTokens, firstPass = false) {
-  const templateToken = String(token ?? "").trim();
-  if (!templateToken) return "";
-
-  if (/^RG(\d+)$/i.test(templateToken)) {
-    const index = Number.parseInt(templateToken.slice(2), 10);
-    return String(sourceTokens[index] ?? "");
-  }
-
-  if (/^NR(\d+)$/i.test(templateToken)) {
-    const index = Number.parseInt(templateToken.slice(2), 10);
-    return nextPseudoRegisterToken(engine, sourceTokens[index] ?? "");
-  }
-
-  if (/^OP(\d+)$/i.test(templateToken)) {
-    const index = Number.parseInt(templateToken.slice(2), 10);
-    return String(sourceTokens[index] ?? "");
-  }
-
-  if (templateToken === "LAB") {
-    return String(sourceTokens[sourceTokens.length - 1] ?? "");
-  }
-
-  if (templateToken === "S32") {
-    const value = resolvePseudoTemplateValue(engine, sourceTokens[sourceTokens.length - 1], firstPass);
-    return String(32 - value);
-  }
-
-  const branchOffsetMatch = /^BROFF(\d)(\d)$/i.exec(templateToken);
-  if (branchOffsetMatch) {
-    return engine.settings.delayedBranching ? branchOffsetMatch[2] : branchOffsetMatch[1];
-  }
-
-  const valueTokenMatch = /^(VHL|VH|VL)(\d+)(?:P([1-4]))?(U)?$/i.exec(templateToken);
-  if (valueTokenMatch) {
-    const kind = valueTokenMatch[1].toUpperCase();
-    const index = Number.parseInt(valueTokenMatch[2], 10);
-    const plus = Number.parseInt(valueTokenMatch[3] || "0", 10);
-    const unsigned = valueTokenMatch[4] === "U";
-    const value = (resolvePseudoTemplateValue(engine, sourceTokens[index], firstPass) + plus) >>> 0;
-    if (kind === "VL") return String(unsigned ? low16UnsignedValue(value) : low16SignedValue(value));
-    if (kind === "VH") return String(high16CarryValue(value));
-    return String(high16LogicalValue(value));
-  }
-
-  const labelTokenMatch = /^(LH|LL)(\d+)(?:P([1-4]))?(U)?$/i.exec(templateToken);
-  if (labelTokenMatch) {
-    const kind = labelTokenMatch[1].toUpperCase();
-    const index = Number.parseInt(labelTokenMatch[2], 10);
-    const plus = Number.parseInt(labelTokenMatch[3] || "0", 10);
-    const unsigned = labelTokenMatch[4] === "U";
-    const value = (resolvePseudoTokenAddress(engine, sourceTokens[index], firstPass) + plus) >>> 0;
-    if (kind === "LL") return String(unsigned ? low16UnsignedValue(value) : low16SignedValue(value));
-    return String(high16CarryValue(value));
-  }
-
-  const labelPlusMatch = /^(LLP)(P([1-4]))?(U)?$/i.exec(templateToken);
-  if (labelPlusMatch) {
-    const plus = Number.parseInt(labelPlusMatch[3] || "0", 10);
-    const unsigned = labelPlusMatch[4] === "U";
-    const value = (resolvePseudoTokenAddress(engine, composePseudoSourceValueToken(sourceTokens, 2), firstPass) + plus) >>> 0;
-    return String(unsigned ? low16UnsignedValue(value) : low16SignedValue(value));
-  }
-
-  const labelHighMatch = /^(LHPA)(P([1-4]))?$/i.exec(templateToken);
-  if (labelHighMatch) {
-    const plus = Number.parseInt(labelHighMatch[3] || "0", 10);
-    const value = (resolvePseudoTokenAddress(engine, composePseudoSourceValueToken(sourceTokens, 2), firstPass) + plus) >>> 0;
-    return String(high16CarryValue(value));
-  }
-
-  if (templateToken === "LHPN") {
-    const value = resolvePseudoTokenAddress(engine, composePseudoSourceValueToken(sourceTokens, 2), firstPass);
-    return String(high16LogicalValue(value));
-  }
-
-  if (templateToken === "LHL") {
-    const value = resolvePseudoTokenAddress(engine, composePseudoSourceValueToken(sourceTokens, 2), firstPass);
-    return String(high16LogicalValue(value));
-  }
-
-  return templateToken;
-}
-
-function canUseCompactPseudoTemplates(engine, entry, sourceTokens, firstPass = false) {
-  if (!Array.isArray(entry?.compactTemplateTokens) || !entry.compactTemplateTokens.length) return false;
-  if (firstPass) return false;
-
-  const labelSourceTokens = new Set();
-  entry.compactTemplateTokens.forEach((templateTokens) => {
-    templateTokens.forEach((token) => {
-      const tokenText = String(token ?? "").trim();
-      const indexedLabel = /^(?:LL|LH)(\d+)/i.exec(tokenText);
-      if (indexedLabel) {
-        labelSourceTokens.add(Number.parseInt(indexedLabel[1], 10));
-      } else if (/^(?:LLP|LLPU|LLPP\d|LHPA|LHPAP\d|LHPN|LHL)$/i.test(tokenText)) {
-        labelSourceTokens.add(2);
-      }
-    });
-  });
-
-  if (!labelSourceTokens.size) return false;
-  for (const index of labelSourceTokens) {
-    const value = resolvePseudoTokenAddress(engine, sourceTokens[index], false);
-    if (!Number.isFinite(value) || !fitsPseudoSigned16(clamp32(value))) return false;
-  }
-  return true;
-}
-
-function expandPseudoFromReferenceEntry(engine, entry, sourceTokens, firstPass = false) {
-  const normalizedEntry = entry && typeof entry === "object" ? entry : null;
-  if (!normalizedEntry) return null;
-  const templateSet = canUseCompactPseudoTemplates(engine, normalizedEntry, sourceTokens, firstPass)
-    ? normalizedEntry.compactTemplateTokens
-    : normalizedEntry.defaultTemplateTokens;
-  if (!Array.isArray(templateSet) || !templateSet.length) return null;
-
-  const expanded = [];
-  for (const templateTokens of templateSet) {
-    if (!Array.isArray(templateTokens) || !templateTokens.length) return null;
-    if (templateTokens.length === 1 && String(templateTokens[0]).trim() === "DBNOP") {
-      if (engine.settings.delayedBranching) expanded.push("nop");
-      continue;
-    }
-    const resolvedTokens = templateTokens.map((token) => resolvePseudoTemplateToken(engine, token, sourceTokens, firstPass));
-    if (resolvedTokens.some((token) => token == null || token === "")) return null;
-    const rendered = renderPseudoInstructionTokens(resolvedTokens);
-    if (!rendered) return null;
-    expanded.push(rendered);
-  }
-
-  return expanded.length ? expanded : null;
-}
 
 const EXCEPTION_CODES = {
   ADDRESS_LOAD: 4,
@@ -2173,6 +842,12 @@ function normalizeMemoryAccessError(error, accessKind, badAddress) {
     badAddress
   );
 }
+
+const localizeSyscallText = translateText;
+const dispatchMipsSyscall = mipsSyscalls.createMipsSyscallDispatcher({
+  localizeSyscallText, toHex, clamp32, cloneByteArray, textToBytes, MarsMemoryAccessError,
+  syscallException: EXCEPTION_CODES.SYSCALL
+});
 
 class MarsEngine {
   constructor({ settings, memoryMap }) {
@@ -2595,14 +1270,12 @@ class MarsEngine {
       if (!parsed || typeof parsed !== "object") return new Map();
       const entries = new Map();
       Object.entries(parsed).forEach(([name, payload]) => {
-        const normalized = String(name || "").trim();
-        if (!normalized) return;
         if (payload && typeof payload === "object" && typeof payload.hex === "string") {
-          entries.set(normalized, storageHexToBytes(payload.hex));
+          entries.set(name, storageHexToBytes(payload.hex));
           return;
         }
         if (typeof payload === "string") {
-          entries.set(normalized, storageHexToBytes(payload));
+          entries.set(name, storageHexToBytes(payload));
         }
       });
       return entries;
@@ -2611,29 +1284,23 @@ class MarsEngine {
     }
   }
 
-  persistVirtualFileSystemToStorage() {
-    const rollback = () => {
-      this.virtualFileSystem = this.cloneVirtualFileSystemMap(this.persistentVirtualFileSystem);
-      return false;
-    };
-    if (!this.isVirtualFileSystemWithinStorageLimit(this.virtualFileSystem)) return rollback();
+  persistVirtualFileSystemToStorage(files) {
+    if (!this.isVirtualFileSystemWithinStorageLimit(files)) return false;
 
     let candidate;
     try {
-      candidate = this.cloneVirtualFileSystemMap(this.virtualFileSystem);
-      if (typeof window === "undefined") {
-        this.persistentVirtualFileSystem = candidate;
-        return true;
+      candidate = this.cloneVirtualFileSystemMap(files);
+      if (typeof window !== "undefined") {
+        const storage = window.localStorage;
+        if (!storage) return false;
+        const payload = Object.create(null);
+        candidate.forEach((bytes, name) => {
+          payload[name] = { hex: bytesToStorageHex(bytes) };
+        });
+        storage.setItem(VFS_STORAGE_KEY, JSON.stringify(payload));
       }
-      const storage = window.localStorage;
-      if (!storage) return rollback();
-      const payload = {};
-      candidate.forEach((bytes, name) => {
-        payload[name] = { hex: bytesToStorageHex(bytes) };
-      });
-      storage.setItem(VFS_STORAGE_KEY, JSON.stringify(payload));
     } catch {
-      return rollback();
+      return false;
     }
     this.persistentVirtualFileSystem = candidate;
     return true;
@@ -2664,9 +1331,12 @@ class MarsEngine {
     } catch {
       return false;
     }
+    const files = new Map(this.virtualFileSystem);
+    files.set(key, payload);
+    if (!this.persistVirtualFileSystemToStorage(files)) return false;
     this.markVirtualFileSystemDirty(key, payload);
-    this.virtualFileSystem.set(key, payload);
-    return this.persistVirtualFileSystemToStorage();
+    this.virtualFileSystem = files;
+    return true;
   }
 
   allocateFileDescriptor() {
@@ -2703,12 +1373,12 @@ class MarsEngine {
 
     this.memoryBytes = new Map();
     this.memoryWords = new Map();
+    this.zeroTextWords = new Set();
     this.reservedHeapMappedBytes = 0;
     this.breakpoints = new Set();
     this.breakpointsEnabled = true;
     this.decodedInstructionCache = new Map();
-    this.executionHistory = new BackstepJournalBuffer();
-    this.executionHistoryBytes = 0;
+    this.executionHistory = new mipsHistory.ExecutionHistory();
     this.activeHistoryJournal = null;
     this.activeSyscallJournal = null;
     this.activeRuntimeMemoryAccesses = null;
@@ -2788,12 +1458,7 @@ class MarsEngine {
   }
 
   applyUndoPairs(target, pairs) {
-    if (!target || !Array.isArray(pairs)) return;
-    for (let offset = 0; offset + 1 < pairs.length; offset += 2) {
-      const index = pairs[offset] | 0;
-      if (index < 0 || index >= target.length) continue;
-      target[index] = pairs[offset + 1] | 0;
-    }
+    mipsHistory.applyUndoPairs(target, pairs);
   }
 
   createRuntimeChangeTriples(undoPairs, currentValues) {
@@ -2863,20 +1528,7 @@ class MarsEngine {
   }
 
   recordIndexedUndoForJournal(journal, key, target, index) {
-    const normalizedIndex = index | 0;
-    if (!journal || !target || normalizedIndex < 0 || normalizedIndex >= target.length) return;
-    let pairs = journal[key];
-    if (!Array.isArray(pairs)) {
-      pairs = [];
-      journal[key] = pairs;
-      journal.estimatedBytes = Math.max(112, Number(journal.estimatedBytes) || 0) + 32;
-    } else {
-      for (let offset = 0; offset + 1 < pairs.length; offset += 2) {
-        if ((pairs[offset] | 0) === normalizedIndex) return;
-      }
-    }
-    pairs.push(normalizedIndex, target[normalizedIndex] | 0);
-    journal.estimatedBytes += 16;
+    mipsHistory.recordIndexedUndo(journal, key, target, index);
   }
 
   recordIndexedUndo(key, target, index) {
@@ -2953,20 +1605,7 @@ class MarsEngine {
     const journal = state;
     journal.p = state.pc >>> 0;
     journal.s = normalizeStepCount(state.steps);
-    if (state.memoryChanges instanceof BackstepMemoryJournal) {
-      const changes = state.memoryChanges.compact();
-      if (changes) {
-        journal.m = changes;
-        state.estimatedBytes += 32 + changes.reduce((total, value, index) => (
-          total + (
-            index % 2 === 0
-              ? 8
-              : (value instanceof Uint8Array ? 32 + value.byteLength : 0)
-          )
-        ), 0);
-      }
-    }
-    state.memoryChanges = null;
+    mipsHistory.finishMemoryJournal(state);
     if (state.halted !== this.halted) journal.h = state.halted === true;
     if ((state.fpuControlStatus | 0) !== (this.fpuControlStatus | 0)) journal.fc = state.fpuControlStatus | 0;
     if ((state.heapPointer >>> 0) !== (this.heapPointer >>> 0)) journal.hp = state.heapPointer >>> 0;
@@ -3000,7 +1639,19 @@ class MarsEngine {
     return journal;
   }
 
-  restoreState(state) {
+  restoreState(state, { allowUnpersistedVfs = false } = {}) {
+    if (state.vf instanceof Map) {
+      const files = new Map(this.virtualFileSystem);
+      state.vf.forEach((undo, nameValue) => {
+        const name = String(nameValue ?? "");
+        const restored = this.applyByteArrayUndo(files.get(name), undo);
+        if (restored == null) files.delete(name);
+        else files.set(name, restored);
+      });
+      if (!this.persistVirtualFileSystemToStorage(files) && !allowUnpersistedVfs) return false;
+      this.virtualFileSystem = files;
+    }
+
     this.pc = state.p >>> 0;
     this.steps = normalizeStepCount(state.s);
     if (Object.hasOwn(state, "h")) this.halted = state.h === true;
@@ -3036,21 +1687,12 @@ class MarsEngine {
           cursor: Math.max(0, Number(undo.cursor) | 0),
           stdio: Boolean(undo.stdio),
           data: undo.restoreDataFromVfs === true
-            ? (this.getVirtualFileBytes(undo.name) ?? new Uint8Array(0))
+            ? cloneByteArray(this.virtualFileSystem.get(undo.name))
             : (this.applyByteArrayUndo(current?.data, undo.data) ?? new Uint8Array(0))
         });
       });
     }
 
-    if (state.vf instanceof Map) {
-      state.vf.forEach((undo, nameValue) => {
-        const name = String(nameValue ?? "");
-        const restored = this.applyByteArrayUndo(this.virtualFileSystem.get(name), undo);
-        if (restored == null) this.virtualFileSystem.delete(name);
-        else this.virtualFileSystem.set(name, restored);
-      });
-      this.persistVirtualFileSystemToStorage();
-    }
     if (Object.hasOwn(state, "si")) this.stdinClosed = state.si === true;
     if (Number.isSafeInteger(state.ar)) {
       this.argsRegistry.length = Math.max(0, Math.min(this.argsRegistry.length, state.ar));
@@ -3086,6 +1728,7 @@ class MarsEngine {
       }
       dirtyWords.forEach((baseAddress) => this.syncWordCache(baseAddress));
     }
+    state.zeroTextWords?.forEach((present, address) => this.setZeroTextWordPresent(address, present));
     if (Object.hasOwn(state, "hm")) {
       const restoredHeapMappedBytes = Number(state.hm);
       this.reservedHeapMappedBytes = Math.max(0, Math.min(
@@ -3108,396 +1751,91 @@ class MarsEngine {
     if (Object.hasOwn(state, "mw")) {
       this.lastMemoryWriteAddress = state.mw == null ? null : (state.mw >>> 0);
     }
+    return true;
   }
 
   exportRuntimeState(options = {}) {
-    const includeProgram = options.includeProgram !== false;
-    const includeBreakpoints = options.includeBreakpoints !== false;
-    const includeExecutionPlan = includeProgram && options.includeExecutionPlan === true;
-    return {
-      runtimeRevision: this.runtimeRevision >>> 0,
-      assembled: this.assembled,
-      halted: this.halted,
-      pc: this.pc >>> 0,
-      steps: this.steps,
-      heapPointer: this.heapPointer >>> 0,
-      delayedBranchTarget: this.delayedBranchTarget == null ? null : (this.delayedBranchTarget >>> 0),
-      delayedBranchAddress: this.delayedBranchAddress == null ? null : (this.delayedBranchAddress >>> 0),
-      llReservationAddress: this.llReservationAddress == null ? null : (this.llReservationAddress >>> 0),
-      lastMemoryWriteAddress: this.lastMemoryWriteAddress == null ? null : (this.lastMemoryWriteAddress >>> 0),
-      memoryUsageBytes: this.getMemoryUsageBytes(),
-      maxMemoryBytes: this.getMaxMemoryBytes(),
-      backstepDepth: this.executionHistory.length,
-      backstepHistoryStartStep: this.getBackstepHistoryStartStep(),
-      backstepHistoryBytes: this.getBackstepHistoryUsageBytes(),
-      backstepHistoryBudgetBytes: this.getBackstepHistoryBudgetBytes(),
-      registers: Array.from(this.registers, (value) => value | 0),
-      cop0: Array.from(this.cop0Registers, (value) => value | 0),
-      cop1: Array.from(this.cop1Registers, (value) => value | 0),
-      fpuFlags: Array.from(this.fpuConditionFlags, (value) => value | 0),
-      fpuControlStatus: this.getFpuControlStatus(),
-      memoryWords: Array.from(this.memoryWords.entries(), ([address, value]) => [address >>> 0, value | 0]),
-      randomStreams: Array.from(this.randomStreams.entries(), ([stream, state]) => [
-        stream | 0,
-        Math.trunc(Number(state))
-      ]),
-      openFiles: Array.from(this.cloneOpenFilesTable(this.openFiles).entries(), ([fd, file]) => [
-        fd | 0,
-        {
-          ...file,
-          data: Array.from(file.data, (value) => value & 0xff)
-        }
-      ]),
-      virtualFileSystem: Array.from(this.cloneVirtualFileSystemMap(this.virtualFileSystem).entries(), ([name, bytes]) => [
-        String(name),
-        Array.from(bytes, (value) => value & 0xff)
-      ]),
-      stdinClosed: this.stdinClosed === true,
-      argsRegistry: this.cloneArgsRegistry(this.argsRegistry),
-      lastProgramArguments: Array.isArray(this.lastProgramArguments)
-        ? this.lastProgramArguments.map((value) => String(value))
-        : [],
-      imageHandles: Array.from(this.cloneImageHandleMap(this.imageHandles).entries(), ([handle, image]) => [
-        handle | 0,
-        { ...image }
-      ]),
-      nextImageHandleId: Math.max(1, this.nextImageHandleId | 0),
-      bitmapMmioConfig: cloneBitmapMmioConfig(this.bitmapMmioConfig),
-      memoryMap: { ...this.memoryMap },
-      source: includeProgram ? String(this.program.source ?? "") : "",
-      textRows: includeProgram
-        ? this.program.textRows.map((row) => ({
-            index: row.index | 0,
-            address: row.address >>> 0,
-            line: row.line | 0,
-            source: String(row.source ?? ""),
-            basic: String(row.basic ?? row.source ?? ""),
-            machineCodeHex: row.machineCodeHex == null ? "" : String(row.machineCodeHex),
-            addressHex: row.addressHex == null ? toHex(row.address) : String(row.addressHex),
-            code: row.code ?? null
-          }))
-        : [],
-      executionPlan: includeExecutionPlan ? this.buildExecutionPlan() : [],
-      labels: includeProgram
-        ? Array.from(this.program.labels.entries(), ([label, address]) => ({
-            label: String(label),
-            address: address >>> 0
-          }))
-        : [],
-      warnings: includeProgram ? this.program.warnings.map((entry) => ({ ...entry })) : [],
-      errors: includeProgram ? this.program.errors.map((entry) => ({ ...entry })) : [],
-      ...(includeBreakpoints
-        ? {
-          breakpoints: Array.from(this.breakpoints, (address) => address >>> 0),
-          breakpointsEnabled: this.breakpointsEnabled !== false
-        }
-        : {})
-    };
+    return mipsRuntimeState.encode(this, options);
   }
 
-  importRuntimeState(rawSnapshot = {}, rawOptions = {}) {
-    // State arrives from browser storage and imported files, where truncation
-    // and corruption are ordinary. Validate the stable core of the serialized
-    // shape before changing any field: treating a bad payload as `{}` would be
-    // just as destructive as accepting it, because it silently clears the
-    // assembled program and machine state.
-    const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-    if (!isRecord(rawSnapshot)) return false;
-
-    const snapshot = rawSnapshot;
-    const options = isRecord(rawOptions) ? rawOptions : {};
-    const preserveProgram = options.preserveProgram === true;
-    const preserveBreakpoints = options.preserveBreakpoints === true;
-    const hasSnapshotField = (field) => Object.prototype.hasOwnProperty.call(snapshot, field);
-    const isUint32 = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 0xffffffff;
-    const isWordValue = (value) => (
-      Number.isSafeInteger(value)
-      && value >= -0x80000000
-      && value <= 0xffffffff
-    );
-    const isStepCount = (value) => Number.isSafeInteger(value) && value >= 0;
-    const isWordArray = (value, minimumLength) => (
-      Array.isArray(value)
-      && value.length >= minimumLength
-      && value.every(isWordValue)
-    );
-    const isEntryCollection = (value) => value instanceof Map || Array.isArray(value);
-
-    const registers = snapshot.registers;
-    if (
-      typeof snapshot.assembled !== "boolean"
-      || typeof snapshot.halted !== "boolean"
-      || !isUint32(snapshot.pc)
-      || !isStepCount(snapshot.steps)
-      || !isUint32(snapshot.heapPointer)
-      || !isWordArray(registers, this.registers.length)
-      || !isEntryCollection(snapshot.memoryWords)
-      || (!preserveProgram && !Array.isArray(snapshot.textRows))
-    ) return false;
-
-    const memoryEntries = snapshot.memoryWords instanceof Map
-      ? Array.from(snapshot.memoryWords.entries())
-      : snapshot.memoryWords;
-    if (memoryEntries.some((entry) => (
-      !Array.isArray(entry)
-      || entry.length < 2
-      || !isUint32(entry[0])
-      || ((entry[0] >>> 0) & 0x3) !== 0
-      || !isWordValue(entry[1])
-    ))) return false;
-
-    if (hasSnapshotField("cop0") && !isWordArray(snapshot.cop0, this.cop0Registers.length)) return false;
-    if (hasSnapshotField("cop1") && !isWordArray(snapshot.cop1, this.cop1Registers.length)) return false;
-    if (
-      hasSnapshotField("fpuFlags")
-      && (
-        !Array.isArray(snapshot.fpuFlags)
-        || snapshot.fpuFlags.length < this.fpuConditionFlags.length
-        || snapshot.fpuFlags.some((value) => value !== 0 && value !== 1 && value !== false && value !== true)
-      )
-    ) return false;
-    if (hasSnapshotField("fpuControlStatus") && !isWordValue(snapshot.fpuControlStatus)) return false;
-
-    for (const field of [
-      "delayedBranchTarget",
-      "delayedBranchAddress",
-      "llReservationAddress",
-      "lastMemoryWriteAddress"
-    ]) {
-      if (hasSnapshotField(field) && snapshot[field] !== null && !isUint32(snapshot[field])) return false;
-    }
-
-    if (hasSnapshotField("memoryMap")) {
-      if (!isRecord(snapshot.memoryMap)) return false;
-      for (const field of Object.keys(DEFAULT_MEMORY_MAP)) {
-        if (Object.prototype.hasOwnProperty.call(snapshot.memoryMap, field) && !isUint32(snapshot.memoryMap[field])) {
-          return false;
-        }
-      }
-    }
-    if (hasSnapshotField("source") && typeof snapshot.source !== "string") return false;
-    if (hasSnapshotField("labels") && !Array.isArray(snapshot.labels)) return false;
-    if (hasSnapshotField("warnings") && !Array.isArray(snapshot.warnings)) return false;
-    if (hasSnapshotField("errors") && !Array.isArray(snapshot.errors)) return false;
-    if (
-      hasSnapshotField("breakpoints")
-      && (!Array.isArray(snapshot.breakpoints) || snapshot.breakpoints.some((address) => !isUint32(address)))
-    ) return false;
-    for (const field of ["randomStreams", "openFiles", "virtualFileSystem", "imageHandles"]) {
-      if (hasSnapshotField(field) && !isEntryCollection(snapshot[field])) return false;
-    }
-    if (hasSnapshotField("argsRegistry") && !Array.isArray(snapshot.argsRegistry)) return false;
-    if (hasSnapshotField("lastProgramArguments") && !Array.isArray(snapshot.lastProgramArguments)) return false;
-    if (hasSnapshotField("stdinClosed") && typeof snapshot.stdinClosed !== "boolean") return false;
-
-    const cop0 = Array.isArray(snapshot.cop0) ? snapshot.cop0 : [];
-    const cop1 = Array.isArray(snapshot.cop1) ? snapshot.cop1 : [];
-    const fpuFlags = Array.isArray(snapshot.fpuFlags) ? snapshot.fpuFlags : [];
-    const importedMemoryMap = (
-      options.preserveMemoryMap !== true
-      && snapshot.memoryMap
-      && typeof snapshot.memoryMap === "object"
-      && !Array.isArray(snapshot.memoryMap)
-    )
-      ? { ...this.memoryMap, ...snapshot.memoryMap }
-      : { ...this.memoryMap };
-    const importedHeapPointer = Number.isFinite(snapshot.heapPointer)
-      ? (snapshot.heapPointer >>> 0)
-      : (importedMemoryMap.heapBase >>> 0);
-    const importedMemoryBytes = new Map();
-    memoryEntries.forEach((entry) => {
-      if (!Array.isArray(entry) || entry.length < 2) return;
-      const address = Number(entry[0]) >>> 0;
-      const value = clamp32(entry[1]) >>> 0;
-      for (let index = 0; index < 4; index += 1) {
-        const byteAddress = (address + index) >>> 0;
-        const byteValue = (value >>> (index * 8)) & 0xff;
-        if (byteValue === 0) importedMemoryBytes.delete(byteAddress);
-        else importedMemoryBytes.set(byteAddress, byteValue);
-      }
-    });
-
-    const importedHeapBase = importedMemoryMap.heapBase >>> 0;
-    const importedStackPointer = Number.isFinite(registers[29])
-      ? (Number(registers[29]) >>> 0)
-      : ((importedMemoryMap.stackPointer ?? importedMemoryMap.stackBase) >>> 0);
-    const importedHeapLimit = heapAddressLimit(importedMemoryMap, importedStackPointer);
-    if (
-      importedHeapPointer < importedHeapBase
-      || importedHeapPointer > importedHeapLimit
-    ) {
+  importRuntimeState(snapshot = {}, options = {}) {
+    const state = mipsRuntimeState.prepareImport(snapshot, options, this);
+    if (!state) return false;
+    const heapLimit = heapAddressLimit(state.memoryMap, state.stackPointer);
+    if (state.heapPointer < state.heapBase || state.heapPointer > heapLimit) {
       throw new Error(translateText(
         "Heap address space exceeded: {address} reaches the stack, guard, or kernel region.",
-        { address: toHex(importedHeapPointer) }
+        { address: toHex(state.heapPointer) }
       ));
     }
-    let importedHeapMappedBytes = 0;
-    importedMemoryBytes.forEach((_value, address) => {
-      if (address >= importedHeapBase && address < importedHeapPointer) {
-        importedHeapMappedBytes += 1;
-      }
-    });
-    const importedMemoryUsage = (importedHeapPointer - importedHeapBase)
-      + importedMemoryBytes.size
-      - importedHeapMappedBytes;
-    this.assertMemoryUsageWithinLimit(importedMemoryUsage);
+    this.assertMemoryUsageWithinLimit(state.accountedBytes);
 
-    if (
-      options.preserveMemoryMap !== true
-      && snapshot.memoryMap
-      && typeof snapshot.memoryMap === "object"
-      && !Array.isArray(snapshot.memoryMap)
-    ) {
-      this.memoryMap = { ...this.memoryMap, ...snapshot.memoryMap };
+    let resources;
+    let bitmapMmioConfig;
+    try {
+      resources = mipsRuntimeState.prepareResources(snapshot, state, this);
+      bitmapMmioConfig = Object.hasOwn(snapshot, "bitmapMmioConfig")
+        ? normalizeBitmapMmioConfig(snapshot.bitmapMmioConfig, state.memoryMap)
+        : null;
+    } catch {
+      return false;
+    }
+    if (resources.virtualFileSystem && !this.persistVirtualFileSystemToStorage(resources.virtualFileSystem)) return false;
+
+    if (state.updateMemoryMap) {
+      this.memoryMap = state.memoryMap;
       this.backstepHistoryPolicy = null;
     }
 
-    this.assembled = Boolean(snapshot.assembled);
-    this.halted = Boolean(snapshot.halted);
-    this.pc = Number.isFinite(snapshot.pc) ? (snapshot.pc >>> 0) : (this.memoryMap.textBase >>> 0);
+    this.assembled = snapshot.assembled;
+    this.halted = snapshot.halted;
+    this.pc = snapshot.pc >>> 0;
     this.steps = normalizeStepCount(snapshot.steps);
-    this.heapPointer = Number.isFinite(snapshot.heapPointer) ? (snapshot.heapPointer >>> 0) : (this.memoryMap.heapBase >>> 0);
+    this.heapPointer = state.heapPointer;
     this.delayedBranchTarget = snapshot.delayedBranchTarget == null ? null : (snapshot.delayedBranchTarget >>> 0);
     this.delayedBranchAddress = snapshot.delayedBranchAddress == null ? null : (snapshot.delayedBranchAddress >>> 0);
     this.llReservationAddress = snapshot.llReservationAddress == null ? null : (snapshot.llReservationAddress >>> 0);
     this.breakpointResumeAddress = null;
     this.lastMemoryWriteAddress = snapshot.lastMemoryWriteAddress == null ? null : (snapshot.lastMemoryWriteAddress >>> 0);
-    this.bitmapMmioConfig = hasSnapshotField("bitmapMmioConfig")
-      ? normalizeBitmapMmioConfig(snapshot.bitmapMmioConfig, this.memoryMap)
-      : null;
-    this.registers = new Int32Array(USER_REGISTER_NAMES.length + EXTRA_REGISTER_NAMES.length);
-    this.cop0Registers = new Int32Array(32);
-    this.cop1Registers = new Int32Array(32);
-    this.fpuConditionFlags = new Uint8Array(8);
+    this.pendingExternalInterrupt = state.pendingExternalInterrupt & EXTERNAL_INTERRUPT_CAUSE_MASK;
+    this.bitmapMmioConfig = bitmapMmioConfig;
+    const registerCount = USER_REGISTER_NAMES.length + EXTRA_REGISTER_NAMES.length;
+    this.registers = mipsRuntimeState.registerBank(snapshot.registers, registerCount);
+    this.cop0Registers = mipsRuntimeState.registerBank(snapshot.cop0, 32);
+    this.cop1Registers = mipsRuntimeState.registerBank(snapshot.cop1, 32);
+    this.fpuConditionFlags = mipsRuntimeState.registerBank(snapshot.fpuFlags, 8, Uint8Array);
     this.fpuControlStatus = Number.isFinite(snapshot.fpuControlStatus)
       ? clamp32(snapshot.fpuControlStatus)
       : 0;
-    registers.forEach((value, index) => {
-      if (index >= 0 && index < this.registers.length) this.registers[index] = clamp32(value);
-    });
-    cop0.forEach((value, index) => {
-      if (index >= 0 && index < this.cop0Registers.length) this.cop0Registers[index] = clamp32(value);
-    });
-    cop1.forEach((value, index) => {
-      if (index >= 0 && index < this.cop1Registers.length) this.cop1Registers[index] = clamp32(value);
-    });
-    fpuFlags.forEach((value, index) => {
-      if (index >= 0 && index < this.fpuConditionFlags.length) this.fpuConditionFlags[index] = value ? 1 : 0;
-    });
-
-    this.memoryBytes = new Map();
     this.memoryWords = new Map();
-    this.reservedHeapMappedBytes = importedHeapMappedBytes;
-    this.memoryBytes = importedMemoryBytes;
+    this.reservedHeapMappedBytes = state.heapMappedBytes;
+    this.memoryBytes = state.memoryBytes;
+    this.zeroTextWords = state.zeroTextWords;
     const importedDirtyWords = new Set();
-    importedMemoryBytes.forEach((_value, address) => importedDirtyWords.add(address & ~0x3));
+    this.memoryBytes.forEach((_value, address) => importedDirtyWords.add(address & ~0x3));
     importedDirtyWords.forEach((baseAddress) => this.syncWordCache(baseAddress));
 
-    this.executionHistory = new BackstepJournalBuffer();
-    this.executionHistoryBytes = 0;
+    this.executionHistory = new mipsHistory.ExecutionHistory();
     this.activeHistoryJournal = null;
     this.activeSyscallJournal = null;
     this.activeRuntimeMemoryAccesses = null;
 
-    if (hasSnapshotField("randomStreams")) {
-      const entries = snapshot.randomStreams instanceof Map
-        ? Array.from(snapshot.randomStreams.entries())
-        : (Array.isArray(snapshot.randomStreams) ? snapshot.randomStreams : []);
-      this.randomStreams = new Map();
-      entries.forEach((entry) => {
-        if (!Array.isArray(entry) || entry.length < 2) return;
-        const stream = Number(entry[0]);
-        const state = Number(entry[1]);
-        if (
-          !Number.isFinite(stream)
-          || !Number.isSafeInteger(state)
-          || state < 0
-          || state > Number(JAVA_RANDOM_MASK)
-        ) return;
-        this.randomStreams.set(stream | 0, state);
-      });
-    } else this.randomStreams = new Map();
+    this.randomStreams = resources.randomStreams;
+    this.openFiles = resources.openFiles;
+    if (resources.virtualFileSystem) this.virtualFileSystem = resources.virtualFileSystem;
+    this.stdinClosed = Object.hasOwn(snapshot, "stdinClosed") && snapshot.stdinClosed === true;
+    this.argsRegistry = resources.argsRegistry;
+    this.lastProgramArguments = resources.lastProgramArguments;
+    this.imageHandles = resources.imageHandles;
+    this.nextImageHandleId = resources.nextImageHandleId;
+    if (resources.program) this.program = resources.program;
 
-    if (hasSnapshotField("openFiles")) {
-      const entries = snapshot.openFiles instanceof Map
-        ? Array.from(snapshot.openFiles.entries())
-        : (Array.isArray(snapshot.openFiles) ? snapshot.openFiles : []);
-      const candidates = new Map(
-        entries.filter((entry) => Array.isArray(entry) && entry.length >= 2)
-      );
-      const restoredOpenFiles = this.cloneOpenFilesTable(candidates);
-      this.createStdioOpenFileTable().forEach((file, fd) => {
-        if (!restoredOpenFiles.has(fd)) restoredOpenFiles.set(fd, file);
-      });
-      this.openFiles = restoredOpenFiles;
-    } else this.openFiles = this.createStdioOpenFileTable();
-
-    if (hasSnapshotField("virtualFileSystem")) {
-      const entries = snapshot.virtualFileSystem instanceof Map
-        ? Array.from(snapshot.virtualFileSystem.entries())
-        : (Array.isArray(snapshot.virtualFileSystem) ? snapshot.virtualFileSystem : []);
-      this.virtualFileSystem = this.cloneVirtualFileSystemMap(new Map(
-        entries.filter((entry) => Array.isArray(entry) && entry.length >= 2)
-      ));
-      this.persistVirtualFileSystemToStorage();
-    }
-
-    this.stdinClosed = hasSnapshotField("stdinClosed") && snapshot.stdinClosed === true;
-    this.argsRegistry = hasSnapshotField("argsRegistry")
-      ? this.cloneArgsRegistry(snapshot.argsRegistry)
-      : [];
-    this.lastProgramArguments = hasSnapshotField("lastProgramArguments") && Array.isArray(snapshot.lastProgramArguments)
-      ? snapshot.lastProgramArguments.map((value) => String(value))
-      : [];
-    if (hasSnapshotField("imageHandles")) {
-      const entries = snapshot.imageHandles instanceof Map
-        ? Array.from(snapshot.imageHandles.entries())
-        : (Array.isArray(snapshot.imageHandles) ? snapshot.imageHandles : []);
-      this.imageHandles = this.cloneImageHandleMap(new Map(
-        entries.filter((entry) => Array.isArray(entry) && entry.length >= 2)
-      ));
-    } else this.imageHandles = new Map();
-    let derivedNextImageHandleId = 1;
-    this.imageHandles.forEach((_image, handle) => {
-      const sequence = (handle >>> 0) - 0x60000000;
-      if (sequence >= derivedNextImageHandleId && sequence < 0x20000000) {
-        derivedNextImageHandleId = sequence + 1;
-      }
-    });
-    const requestedNextImageHandleId = hasSnapshotField("nextImageHandleId")
-      ? Math.max(1, Number(snapshot.nextImageHandleId) | 0)
-      : 1;
-    this.nextImageHandleId = Math.max(derivedNextImageHandleId, requestedNextImageHandleId);
-
-    if (!preserveProgram) {
-      const textRows = Array.isArray(snapshot.textRows) ? snapshot.textRows : [];
-      const labels = Array.isArray(snapshot.labels) ? snapshot.labels : [];
-      this.program = {
-        source: String(snapshot.source ?? ""),
-        textRows: textRows.map((row, index) => ({
-          index: Number.isFinite(row?.index) ? (row.index | 0) : index,
-          address: Number.isFinite(row?.address) ? (row.address >>> 0) : 0,
-          addressHex: row?.addressHex ? String(row.addressHex) : toHex(Number.isFinite(row?.address) ? row.address : 0),
-          line: Number.isFinite(row?.line) ? (row.line | 0) : 0,
-          source: String(row?.source ?? ""),
-          basic: String(row?.basic ?? row?.source ?? ""),
-          machineCodeHex: row?.machineCodeHex == null ? "" : String(row.machineCodeHex),
-          code: row?.code ?? null
-        })),
-        textRowByAddress: new Map(),
-        labels: new Map(labels.map((entry) => [String(entry?.label ?? ""), Number(entry?.address) >>> 0])),
-        warnings: Array.isArray(snapshot.warnings) ? snapshot.warnings.map((entry) => ({ ...entry })) : [],
-        errors: Array.isArray(snapshot.errors) ? snapshot.errors.map((entry) => ({ ...entry })) : []
-      };
-      this.program.textRowByAddress = new Map(this.program.textRows.map((row) => [row.address >>> 0, row]));
-    }
-
-    if (!preserveBreakpoints && Array.isArray(snapshot.breakpoints)) {
+    if (!state.preserveBreakpoints && Array.isArray(snapshot.breakpoints)) {
       this.breakpoints = new Set(
         snapshot.breakpoints.map((address) => Number(address) >>> 0)
       );
     }
-    if (!preserveBreakpoints && Object.prototype.hasOwnProperty.call(snapshot, "breakpointsEnabled")) {
+    if (!state.preserveBreakpoints && Object.hasOwn(snapshot, "breakpointsEnabled")) {
       this.breakpointsEnabled = snapshot.breakpointsEnabled !== false;
     }
 
@@ -4116,90 +2454,23 @@ class MarsEngine {
   }
 
   estimateStringStorageBytes(value) {
-    return String(value ?? "").length * STRING_CHAR_ESTIMATE_BYTES;
+    return mipsHistory.estimateStringStorageBytes(value);
   }
 
   estimateByteArrayStorageBytes(value) {
-    if (value instanceof Uint8Array) return value.byteLength >>> 0;
-    if (Array.isArray(value)) return value.length >>> 0;
-    if (value && ArrayBuffer.isView(value)) return value.byteLength >>> 0;
-    if (typeof value === "string") return value.length >>> 0;
-    return 0;
+    return mipsHistory.estimateByteArrayStorageBytes(value);
   }
 
   estimateOpenFilesTableBytes(source) {
-    if (!(source instanceof Map)) return 0;
-    let total = 0;
-    source.forEach((entry) => {
-      if (!entry || typeof entry !== "object") return;
-      total += GENERIC_MAP_ENTRY_ESTIMATE_BYTES;
-      total += this.estimateStringStorageBytes(entry.name);
-      total += this.estimateByteArrayStorageBytes(entry.data);
-    });
-    return total;
+    return mipsHistory.estimateOpenFilesTableBytes(source);
   }
 
   estimateVirtualFileSystemBytes(source) {
-    if (!(source instanceof Map)) return 0;
-    let total = 0;
-    source.forEach((bytes, name) => {
-      total += GENERIC_MAP_ENTRY_ESTIMATE_BYTES;
-      total += this.estimateStringStorageBytes(name);
-      total += this.estimateByteArrayStorageBytes(bytes);
-    });
-    return total;
+    return mipsHistory.estimateVirtualFileSystemBytes(source);
   }
 
   estimateCapturedStateBytes(state) {
-    if (!state || typeof state !== "object") return 0;
-    const estimateNumericArray = (value) => Array.isArray(value)
-      ? 32 + (value.length * 8)
-      : 0;
-    const registerBytes =
-      estimateNumericArray(state.r)
-      + estimateNumericArray(state.c0)
-      + estimateNumericArray(state.c1)
-      + estimateNumericArray(state.ff);
-    const memoryChangesBytes = Array.isArray(state.m)
-      ? 32 + state.m.reduce((total, value, index) => (
-          total + (
-            index % 2 === 0
-              ? 8
-              : (value instanceof Uint8Array ? 32 + value.byteLength : 0)
-          )
-        ), 0)
-      : 0;
-    const openFilesBytes = this.estimateOpenFilesTableBytes(state.of);
-    const virtualFileSystemBytes = this.estimateVirtualFileSystemBytes(state.vf);
-    const randomStreamsBytes = state.rs instanceof Map
-      ? (state.rs.size * GENERIC_MAP_ENTRY_ESTIMATE_BYTES)
-      : 0;
-    const argsRegistryBytes = Array.isArray(state.ar)
-      ? state.ar.reduce((total, entry) => (
-          total
-          + GENERIC_MAP_ENTRY_ESTIMATE_BYTES
-          + this.estimateStringStorageBytes(entry?.kind)
-          + this.estimateStringStorageBytes(entry?.name)
-        ), 0)
-      : 0;
-    const imageHandlesBytes = state.ih instanceof Map
-      ? Array.from(state.ih.values()).reduce((total, image) => (
-          total
-          + GENERIC_MAP_ENTRY_ESTIMATE_BYTES
-          + this.estimateStringStorageBytes(image?.path)
-        ), 0)
-      : 0;
-    return Math.max(
-      112,
-      112
-      + registerBytes
-      + memoryChangesBytes
-      + openFilesBytes
-      + virtualFileSystemBytes
-      + randomStreamsBytes
-      + argsRegistryBytes
-      + imageHandlesBytes
-    );
+    return mipsHistory.estimateCapturedStateBytes(state);
   }
 
   recordMemoryChange(address, nextValue = null) {
@@ -4207,42 +2478,51 @@ class MarsEngine {
     const previousByte = this.getByte(addr);
     if (nextValue != null && previousByte === (nextValue & 0xff)) return;
     this.getActiveUndoJournals().forEach((journal) => {
-      if (!journal || journal.captureResources !== true) return;
-      if (!(journal.memoryChanges instanceof BackstepMemoryJournal)) {
-        journal.memoryChanges = new BackstepMemoryJournal();
-      }
-      journal.memoryChanges.record(addr, previousByte);
+      mipsHistory.recordMemoryByte(journal, addr, previousByte);
     });
   }
 
   markOpenFilesDirty(fdValue, nextFile = null, options = {}) {
     const fd = Number(fdValue) | 0;
-    this.getActiveUndoJournals().forEach((journal) => {
-      if (!journal || journal.captureResources !== true) return;
+    const journals = this.getActiveUndoJournals().filter((journal) =>
+      journal.captureResources === true
+      && !(journal.openFiles instanceof Map && journal.openFiles.has(fd))
+    );
+    if (!journals.length) return;
+
+    const previous = this.openFiles.get(fd);
+    const vfsBytes = options.restoreDataFromVfs === true && previous
+      ? this.virtualFileSystem.get(previous.name)
+      : null;
+    const descriptorBytes = previous?.data;
+    let restoreDataFromVfs = vfsBytes instanceof Uint8Array
+      && descriptorBytes instanceof Uint8Array
+      && descriptorBytes.length === vfsBytes.length;
+    for (let index = 0; restoreDataFromVfs && index < vfsBytes.length; index += 1) {
+      restoreDataFromVfs = descriptorBytes[index] === vfsBytes[index];
+    }
+    const undo = previous
+      ? {
+          existed: true,
+          fd,
+          name: String(previous.name ?? ""),
+          flag: Number(previous.flag) | 0,
+          cursor: Math.max(0, Number(previous.cursor) | 0),
+          stdio: Boolean(previous.stdio),
+          restoreDataFromVfs,
+          data: restoreDataFromVfs ? null : this.createByteArrayUndo(descriptorBytes, nextFile?.data)
+        }
+      : { existed: false };
+    const estimatedBytes = mipsHistory.mapEntryBytes
+      + this.estimateStringStorageBytes(undo.name)
+      + (undo.data?.oldBytes instanceof Uint8Array ? undo.data.oldBytes.byteLength : 0);
+    journals.forEach((journal) => {
       if (!(journal.openFiles instanceof Map)) {
         journal.openFiles = new Map();
         journal.estimatedBytes += 32;
       }
-      if (journal.openFiles.has(fd)) return;
-      const previous = this.openFiles.get(fd);
-      const undo = previous
-        ? {
-            existed: true,
-            fd,
-            name: String(previous.name ?? ""),
-            flag: Number(previous.flag) | 0,
-            cursor: Math.max(0, Number(previous.cursor) | 0),
-            stdio: Boolean(previous.stdio),
-            restoreDataFromVfs: options.restoreDataFromVfs === true,
-            data: options.restoreDataFromVfs === true
-              ? null
-              : this.createByteArrayUndo(previous.data, nextFile?.data)
-          }
-        : { existed: false };
       journal.openFiles.set(fd, undo);
-      journal.estimatedBytes += GENERIC_MAP_ENTRY_ESTIMATE_BYTES
-        + this.estimateStringStorageBytes(undo.name)
-        + (undo.data?.oldBytes instanceof Uint8Array ? undo.data.oldBytes.byteLength : 0);
+      journal.estimatedBytes += estimatedBytes;
     });
   }
 
@@ -4260,7 +2540,7 @@ class MarsEngine {
         nextValue
       );
       journal.virtualFileSystem.set(name, undo);
-      journal.estimatedBytes += GENERIC_MAP_ENTRY_ESTIMATE_BYTES
+      journal.estimatedBytes += mipsHistory.mapEntryBytes
         + this.estimateStringStorageBytes(name)
         + (undo.oldBytes instanceof Uint8Array ? undo.oldBytes.byteLength : 0);
     });
@@ -4276,7 +2556,7 @@ class MarsEngine {
       }
       if (journal.randomStreams.has(stream)) return;
       journal.randomStreams.set(stream, this.randomStreams.has(stream) ? this.randomStreams.get(stream) : null);
-      journal.estimatedBytes += GENERIC_MAP_ENTRY_ESTIMATE_BYTES;
+      journal.estimatedBytes += mipsHistory.mapEntryBytes;
     });
   }
 
@@ -4302,36 +2582,33 @@ class MarsEngine {
         ? this.cloneImageHandleMap(new Map([[handle, previous]])).get(handle)
         : null;
       journal.imageHandles.set(handle, cloned ?? null);
-      journal.estimatedBytes += GENERIC_MAP_ENTRY_ESTIMATE_BYTES
+      journal.estimatedBytes += mipsHistory.mapEntryBytes
         + this.estimateStringStorageBytes(cloned?.path);
     });
   }
 
   clearExecutionHistory() {
     this.executionHistory.clear();
-    this.executionHistoryBytes = 0;
   }
 
   discardOldestExecutionHistory() {
-    if (!this.executionHistory.length) return null;
-    const removed = this.executionHistory.shift();
-    const estimatedBytes = Number(removed?.estimatedBytes);
-    if (Number.isFinite(estimatedBytes) && estimatedBytes > 0) {
-      this.executionHistoryBytes = Math.max(0, this.executionHistoryBytes - Math.floor(estimatedBytes));
-    }
-    return removed;
+    return this.executionHistory.shift() ?? null;
+  }
+
+  get executionHistoryBytes() {
+    return this.executionHistory.bytes;
+  }
+
+  set executionHistoryBytes(value) {
+    this.executionHistory.bytes = value;
   }
 
   getBackstepHistoryUsageBytes() {
-    return this.executionHistoryBytes >>> 0;
+    return this.executionHistory.bytes >>> 0;
   }
 
   getBackstepHistoryStartStep() {
-    if (!this.executionHistory.length) return this.steps;
-    const oldest = this.executionHistory.peekOldest();
-    return Number.isFinite(oldest?.s)
-      ? normalizeStepCount(oldest.s)
-      : Math.max(0, this.steps - this.executionHistory.length);
+    return this.executionHistory.startStep(this.steps);
   }
 
   getBackstepHistoryBudgetBytes() {
@@ -4339,45 +2616,11 @@ class MarsEngine {
   }
 
   getBackstepHistoryPolicy() {
-    if (this.backstepHistoryPolicy) return this.backstepHistoryPolicy;
-    const maxBacksteps = Math.max(0, Number(this.settings.maxBacksteps) | 0);
-    const configured = Number(this.settings.maxBackstepHistoryBytes);
-    if (Number.isFinite(configured) && configured > 0) {
-      this.backstepHistoryPolicy = {
-        maxBacksteps,
-        budgetBytes: Math.floor(configured)
-      };
-      return this.backstepHistoryPolicy;
-    }
-    const maxMemoryBytes = this.getMaxMemoryBytes();
-    if (!Number.isFinite(maxMemoryBytes) || maxMemoryBytes <= 0) {
-      this.backstepHistoryPolicy = {
-        maxBacksteps,
-        budgetBytes: BACKSTEP_HISTORY_BUDGET_CAP_BYTES
-      };
-      return this.backstepHistoryPolicy;
-    }
-    const derived = Math.floor(maxMemoryBytes / BACKSTEP_HISTORY_BUDGET_DIVISOR);
-    this.backstepHistoryPolicy = {
-      maxBacksteps,
-      budgetBytes: Math.max(
-        BACKSTEP_HISTORY_BUDGET_MIN_BYTES,
-        Math.min(BACKSTEP_HISTORY_BUDGET_CAP_BYTES, derived)
-      )
-    };
-    return this.backstepHistoryPolicy;
+    return this.backstepHistoryPolicy ||= mipsHistory.historyPolicy(this.settings, this.getMaxMemoryBytes());
   }
 
   trimExecutionHistory() {
-    const { maxBacksteps } = this.getBackstepHistoryPolicy();
-    if (maxBacksteps <= 0) {
-      this.clearExecutionHistory();
-      return;
-    }
-
-    while (this.executionHistory.length > maxBacksteps) {
-      this.discardOldestExecutionHistory();
-    }
+    this.executionHistory.trim(this.getBackstepHistoryPolicy().maxBacksteps);
   }
 
   prepareExecutionHistoryCapture() {
@@ -4391,29 +2634,7 @@ class MarsEngine {
   }
 
   pushExecutionHistory(state) {
-    if (!state || typeof state !== "object") return false;
-    const { maxBacksteps } = this.getBackstepHistoryPolicy();
-    if (maxBacksteps <= 0) {
-      this.clearExecutionHistory();
-      return false;
-    }
-
-    const estimatedBytes = Number(state.estimatedBytes);
-    const size = Number.isFinite(estimatedBytes) && estimatedBytes > 0
-      ? Math.floor(estimatedBytes)
-      : this.estimateCapturedStateBytes(state);
-
-    // maxBacksteps is a strict semantic guarantee. The byte budget remains an
-    // observable pressure metric, but it must never create holes inside the
-    // configured window or make one of its instructions impossible to undo.
-    while (this.executionHistory.length >= maxBacksteps) {
-      this.discardOldestExecutionHistory();
-    }
-
-    state.estimatedBytes = size;
-    this.executionHistory.push(state);
-    this.executionHistoryBytes += size;
-    return true;
+    return this.executionHistory.record(state, this.getBackstepHistoryPolicy().maxBacksteps);
   }
 
   forceZeroRegister() {
@@ -4550,11 +2771,7 @@ class MarsEngine {
   }
 
   isTextAddress(address) {
-    const addr = address >>> 0;
-    const ranges = buildStrictMemoryRanges(this.memoryMap);
-    return ranges
-      .filter((range) => range.segment === "text" || range.segment === "ktext")
-      .some((range) => unsignedRangeContains(addr, 1, range.start, range.size));
+    return createTextAddressCheck(this.memoryMap)(address >>> 0);
   }
 
   isStrictMarsCompatibilityEnabled() {
@@ -4599,7 +2816,8 @@ class MarsEngine {
   }
 
   getMemoryUsageBytes() {
-    return this.memoryBytes.size;
+    // An explicitly written zero text word occupies one entry in sparse memory.
+    return this.memoryBytes.size + this.zeroTextWords.size;
   }
 
   getHeapReservationBytes() {
@@ -4814,24 +3032,66 @@ class MarsEngine {
     this.reservedHeapMappedBytes = projectedHeapMappedBytes;
   }
 
-  ensureMemoryWriteCapacity(entries) {
+  ensureMemoryWriteCapacity(entries, trackDynamicText = false) {
     const pendingWrites = new Map();
     Array.from(entries ?? []).forEach(([address, value]) => {
       pendingWrites.set(address >>> 0, value & 0xff);
     });
 
+    const isTextAddress = trackDynamicText && this.assembled && this.settings.selfModifyingCode === true
+      ? createTextAddressCheck(this.memoryMap)
+      : null;
+    const textWrites = isTextAddress ? new Map() : null;
     let requested = this.getAccountedMemoryUsageBytes();
     const heapBase = this.memoryMap.heapBase >>> 0;
     const heapLimit = this.heapPointer >>> 0;
     const hasReservedHeap = heapLimit >= heapBase;
     pendingWrites.forEach((value, address) => {
+      if (textWrites) {
+        const wordAddress = (address & ~0x3) >>> 0;
+        if (isTextAddress(wordAddress) && !this.program.textRowByAddress.has(wordAddress)) {
+          const previousWord = textWrites.get(wordAddress) ?? this.readRawWord(wordAddress);
+          textWrites.set(wordAddress, setWordByte(previousWord, address & 0x3, value));
+        }
+      }
       if (hasReservedHeap && address >= heapBase && address < heapLimit) return;
       const mappedBefore = this.memoryBytes.has(address);
       const mappedAfter = value !== 0;
       if (mappedBefore === mappedAfter) return;
       requested += mappedAfter ? 1 : -1;
     });
+    let zeroTextWordChanges;
+    textWrites?.forEach((value, address) => {
+      const present = value === 0;
+      if (present === this.zeroTextWords.has(address)) return;
+      (zeroTextWordChanges ??= []).push([address, present]);
+      requested += present ? 1 : -1;
+    });
     this.assertMemoryUsageWithinLimit(requested);
+    return zeroTextWordChanges;
+  }
+
+  setZeroTextWordPresent(address, present) {
+    if (present) this.zeroTextWords.add(address);
+    else this.zeroTextWords.delete(address);
+  }
+
+  applyZeroTextWordChanges(changes) {
+    if (!changes) return;
+    const journals = this.getActiveUndoJournals();
+    for (const [address, present] of changes) {
+      for (const journal of journals) {
+        if (!journal.captureResources) continue;
+        if (!journal.zeroTextWords) {
+          journal.zeroTextWords = new Map();
+          journal.estimatedBytes += 32;
+        }
+        if (journal.zeroTextWords.has(address)) continue;
+        journal.zeroTextWords.set(address, this.zeroTextWords.has(address));
+        journal.estimatedBytes += mipsHistory.mapEntryBytes;
+      }
+      this.setZeroTextWordPresent(address, present);
+    }
   }
 
   invalidateLoadLinkedReservationForWrites(entries) {
@@ -4850,10 +3110,11 @@ class MarsEngine {
     if (!bytes.length) return;
 
     const entries = bytes.map((value, index) => [((addr + index) >>> 0), value]);
+    let zeroTextWordChanges;
     try {
       this.assertAddressInStrictMemoryModel(addr, bytes.length, "write");
       this.assertWritableAddress(addr, bytes.length);
-      this.ensureMemoryWriteCapacity(entries);
+      zeroTextWordChanges = this.ensureMemoryWriteCapacity(entries, true);
     } catch (error) {
       throw normalizeMemoryAccessError(error, "write", addr);
     }
@@ -4868,6 +3129,7 @@ class MarsEngine {
       dirtyWords.add(entryAddress & ~0x3);
     });
     dirtyWords.forEach((baseAddress) => this.syncWordCache(baseAddress));
+    this.applyZeroTextWordChanges(zeroTextWordChanges);
     this.lastMemoryWriteAddress = (entries[entries.length - 1][0] & ~0x3) >>> 0;
   }
 
@@ -4899,11 +3161,13 @@ class MarsEngine {
     this.assertAddressInStrictMemoryModel(addr, 1, "write");
     this.assertWritableAddress(addr, 1);
     const masked = value & 0xff;
-    this.ensureMemoryWriteCapacity([[addr, masked]]);
-    this.invalidateLoadLinkedReservationForWrites([[addr, masked]]);
+    const entries = [[addr, masked]];
+    const zeroTextWordChanges = this.ensureMemoryWriteCapacity(entries, true);
+    this.invalidateLoadLinkedReservationForWrites(entries);
     this.recordMemoryChange(addr, masked);
     this.setByteRaw(addr, masked);
     this.syncWordCache(addr & ~0x3);
+    this.applyZeroTextWordChanges(zeroTextWordChanges);
     this.lastMemoryWriteAddress = (addr & ~0x3) >>> 0;
   }
 
@@ -5097,14 +3361,18 @@ class MarsEngine {
     if (!line) return [];
     const tokens = [];
     let current = "";
-    let inSingle = false;
-    let inDouble = false;
-    for (let i = 0; i < line.length; i += 1) {
-      const ch = line[i];
-      const prev = i > 0 ? line[i - 1] : "";
-      if (ch === '"' && !inSingle && prev !== "\\") { inDouble = !inDouble; continue; }
-      if (ch === "'" && !inDouble && prev !== "\\") { inSingle = !inSingle; continue; }
-      if (!inSingle && !inDouble && /\s/.test(ch)) {
+    let quote = "";
+    let oddBackslashes = false;
+    for (const ch of line) {
+      const canDelimit = !oddBackslashes && (ch === '"' || ch === "'");
+      oddBackslashes = ch === "\\" && !oddBackslashes;
+      // Only quote grouping is special here; preserve the actual backslashes
+      // as argument data rather than interpreting them as shell escapes.
+      if (canDelimit && (!quote || ch === quote)) {
+        quote = quote ? "" : ch;
+        continue;
+      }
+      if (!quote && /\s/.test(ch)) {
         if (current) { tokens.push(current); current = ""; }
         continue;
       }
@@ -5193,10 +3461,8 @@ class MarsEngine {
     );
 
     const handlerAddress = (this.memoryMap.exceptionHandlerAddress ?? EXCEPTION_HANDLER_ADDRESS) >>> 0;
-    const hasHandler = this.program.textRowByAddress?.has(handlerAddress)
-      ?? this.program.textRows.some((row) => row.address === handlerAddress);
     const message = translateText("External interrupt {cause}.", { cause: toHex(value) });
-    if (hasHandler) {
+    if (this.hasInstructionAt(handlerAddress)) {
       return { nextPc: handlerAddress, message, exception: true, interrupt: true, faultGroup: "interrupt", faultDetail: "run_interrupt" };
     }
     return { halt: true, message, exception: true, interrupt: true, faultGroup: "interrupt", faultDetail: "run_interrupt" };
@@ -5223,8 +3489,7 @@ class MarsEngine {
     );
 
     const handlerAddress = (this.memoryMap.exceptionHandlerAddress ?? EXCEPTION_HANDLER_ADDRESS) >>> 0;
-    const hasHandler = this.program.textRowByAddress?.has(handlerAddress) ?? this.program.textRows.some((row) => row.address === handlerAddress);
-    if (hasHandler) {
+    if (this.hasInstructionAt(handlerAddress)) {
       return {
         nextPc: handlerAddress,
         message: message ?? translateText("exception {code}", { code }),
@@ -5262,17 +3527,6 @@ class MarsEngine {
     }
 
     const clean = stripToken(token);
-    if (/\(\$/.test(clean)) {
-      const memMatch = /^(.*)\((\$?[\w\d]+)\)$/.exec(clean);
-      if (!memMatch) return null;
-      const offsetExpr = memMatch[1].trim();
-      const base = this.resolveRegister(memMatch[2]);
-      if (base === null) return null;
-      const offsetValue = offsetExpr ? this.resolveValue(offsetExpr) : 0;
-      if (!Number.isFinite(offsetValue)) return null;
-      return (((this.registers[base] | 0) + offsetValue) >>> 0);
-    }
-
     const absolute = this.resolveValue(clean);
     if (Number.isFinite(absolute)) return absolute >>> 0;
     if (Number.isFinite(baseRegisterValue)) return (baseRegisterValue >>> 0);
@@ -5280,14 +3534,6 @@ class MarsEngine {
   }
 
   parseFloatingArgs(tokens, precision) {
-    if (precision === "single") {
-      if (tokens.length < 4) return null;
-      return {
-        fd: this.resolveFloatRegister(tokens[1]),
-        fs: this.resolveFloatRegister(tokens[2]),
-        ft: this.resolveFloatRegister(tokens[3])
-      };
-    }
     if (tokens.length < 4) return null;
     return {
       fd: this.resolveFloatRegister(tokens[1]),
@@ -5305,21 +3551,7 @@ class MarsEngine {
   }
 
   parseMacroHeader(statement) {
-    const body = statement.replace(/^\.macro\b/i, "").trim();
-    if (!body) return null;
-    const match = /^([A-Za-z_.$][\w.$]*)(.*)$/.exec(body);
-    if (!match) return null;
-
-    let argsText = (match[2] ?? "").trim();
-    if (argsText.startsWith("(") && argsText.endsWith(")")) {
-      argsText = argsText.slice(1, -1).trim();
-    }
-
-    const args = argsText
-      ? tokenizeStatement(argsText).map((token) => token.trim()).filter(Boolean)
-      : [];
-
-    return { name: match[1], args };
+    return parseMacroInvocation(statement.replace(/^\.macro\b/i, ""));
   }
 
   parseMacroInvocationArguments(statement, name) {
@@ -5471,7 +3703,6 @@ class MarsEngine {
         const destination = args[0];
         const addressToken = String(args[1]).trim();
         const memMatch = /^(.*)\((\$?[\w\d]+)\)$/.exec(addressToken.replace(/\s+/g, ""));
-        const high16Logical = (value) => ((value >>> 16) & 0xffff);
 
         if (memMatch) {
           const offsetToken = (memMatch[1] && memMatch[1].length > 0) ? memMatch[1] : "0";
@@ -5520,26 +3751,17 @@ class MarsEngine {
             const instruction = op === "add" ? "addi" : "addiu";
             return [`${instruction} ${rt}, ${rs}, ${asImmediate(imm)}`];
           }
-          if ((op === "sub" || op === "subu") && fitsSigned16(asImmediate(imm))) {
-            return [`addiu $at, $zero, ${asImmediate(imm)}`, `${op} ${rt}, ${rs}, $at`];
-          }
           return [...loadToAt(imm), `${op} ${rt}, ${rs}, $at`];
         }
         return [statement];
       }
 
       case "subi":
-        return args.length >= 3
-          ? (fitsSigned16(asImmediate(args[2]))
-            ? [`addiu $at, $zero, ${asImmediate(args[2])}`, `sub ${args[0]}, ${args[1]}, $at`]
-            : [...loadToAt(args[2]), `sub ${args[0]}, ${args[1]}, $at`])
-          : [statement];
-      case "subiu":
-        return args.length >= 3
-          ? (fitsSigned16(asImmediate(args[2]))
-            ? [`addiu $at, $zero, ${asImmediate(args[2])}`, `subu ${args[0]}, ${args[1]}, $at`]
-            : [...loadToAt(args[2]), `subu ${args[0]}, ${args[1]}, $at`])
-          : [statement];
+      case "subiu": {
+        if (args.length < 3) return [statement];
+        const instruction = op === "subi" ? "sub" : "subu";
+        return [...loadToAt(args[2]), `${instruction} ${args[0]}, ${args[1]}, $at`];
+      }
 
       case "addi":
       case "addiu":
@@ -5561,23 +3783,12 @@ class MarsEngine {
       case "and":
       case "or":
       case "xor": {
-        if (args.length === 2 && isImmediateToken(args[1])) {
-          const rt = args[0];
-          const imm = asImmediate(args[1]);
-          const immOp = op === "and" ? "andi" : (op === "or" ? "ori" : "xori");
-          if (fitsUnsigned16(imm)) return [`${immOp} ${rt}, ${rt}, ${imm >>> 0}`];
-          return [...loadToAt(args[1]), `${op} ${rt}, ${rt}, $at`];
-        }
-
-        if (args.length >= 3 && isImmediateToken(args[2])) {
-          const rt = args[0];
-          const rs = args[1];
-          const imm = asImmediate(args[2]);
-          const immOp = op === "and" ? "andi" : (op === "or" ? "ori" : "xori");
-          if (fitsUnsigned16(imm)) return [`${immOp} ${rt}, ${rs}, ${imm >>> 0}`];
-          return [...loadToAt(args[2]), `${op} ${rt}, ${rs}, $at`];
-        }
-        return [statement];
+        const immediate = args.length === 2 ? args[1] : args[2];
+        if (args.length < 2 || !isImmediateToken(immediate)) return [statement];
+        const source = args.length === 2 ? args[0] : args[1];
+        const value = asImmediate(immediate);
+        if (fitsUnsigned16(value)) return [`${op}i ${args[0]}, ${source}, ${value >>> 0}`];
+        return [...loadToAt(immediate), `${op} ${args[0]}, ${source}, $at`];
       }
 
       case "b":
@@ -5626,34 +3837,21 @@ class MarsEngine {
       }
 
       case "div":
-      case "divu": {
-        if (args.length < 3) return [statement];
-        const divOp = op;
-        if (isImmediateToken(args[2])) {
-          return [...loadToAt(args[2]), `${divOp} ${args[1]}, $at`, `mflo ${args[0]}`];
-        }
-        return [
-          `bne ${args[2]}, $zero, ${branchOffset}`,
-          ...(this.settings.delayedBranching ? ["nop"] : []),
-          "break",
-          `${divOp} ${args[1]}, ${args[2]}`,
-          `mflo ${args[0]}`
-        ];
-      }
-
+      case "divu":
       case "rem":
       case "remu": {
         if (args.length < 3) return [statement];
-        const divOp = op === "rem" ? "div" : "divu";
+        const divide = op.endsWith("u") ? "divu" : "div";
+        const result = op.startsWith("rem") ? "mfhi" : "mflo";
         if (isImmediateToken(args[2])) {
-          return [...loadToAt(args[2]), `${divOp} ${args[1]}, $at`, `mfhi ${args[0]}`];
+          return [...loadToAt(args[2]), `${divide} ${args[1]}, $at`, `${result} ${args[0]}`];
         }
         return [
           `bne ${args[2]}, $zero, ${branchOffset}`,
-          ...(this.settings.delayedBranching ? ["nop"] : []),
+          ...delaySlotNop,
           "break",
-          `${divOp} ${args[1]}, ${args[2]}`,
-          `mfhi ${args[0]}`
+          `${divide} ${args[1]}, ${args[2]}`,
+          `${result} ${args[0]}`
         ];
       }
       case "seq":
@@ -5719,61 +3917,26 @@ class MarsEngine {
         }
         return [statement];
       }
-      case "mulu": {
-        if (args.length < 3) return [statement];
-        if (isImmediateToken(args[2])) {
-          return [...loadToAt(args[2]), `multu ${args[1]}, $at`, `mflo ${args[0]}`];
-        }
-        return [`multu ${args[1]}, ${args[2]}`, `mflo ${args[0]}`];
-      }
-
-      case "mulo": {
-        if (args.length < 3) return [statement];
-        if (isImmediateToken(args[2])) {
-          return [
-            ...loadToAt(args[2]),
-            `mult ${args[1]}, $at`,
-            `mfhi $at`,
-            `mflo ${args[0]}`,
-            `sra ${args[0]}, ${args[0]}, 31`,
-            `beq $at, ${args[0]}, ${branchOffset}`,
-            ...delaySlotNop,
-            "break",
-            `mflo ${args[0]}`
-          ];
-        }
-        return [
-          `mult ${args[1]}, ${args[2]}`,
-          `mfhi $at`,
-          `mflo ${args[0]}`,
-          `sra ${args[0]}, ${args[0]}, 31`,
-          `beq $at, ${args[0]}, ${branchOffset}`,
-          ...delaySlotNop,
-          "break",
-          `mflo ${args[0]}`
-        ];
-      }
-
+      case "mulu":
+      case "mulo":
       case "mulou": {
         if (args.length < 3) return [statement];
-        if (isImmediateToken(args[2])) {
+        const [dst, left, right] = args;
+        const immediate = isImmediateToken(right);
+        const setup = immediate ? loadToAt(right) : [];
+        const operand = immediate ? "$at" : right;
+        const result = `mflo ${dst}`;
+        if (op === "mulu") return [...setup, `multu ${left}, ${operand}`, result];
+        if (op === "mulou") {
           return [
-            ...loadToAt(args[2]),
-            `multu ${args[1]}, $at`,
-            `mfhi $at`,
-            `beq $at, $zero, ${branchOffset}`,
-            ...delaySlotNop,
-            "break",
-            `mflo ${args[0]}`
+            ...setup, `multu ${left}, ${operand}`, "mfhi $at",
+            `beq $at, $zero, ${branchOffset}`, ...delaySlotNop, "break", result
           ];
         }
         return [
-          `multu ${args[1]}, ${args[2]}`,
-          `mfhi $at`,
-          `beq $at, $zero, ${branchOffset}`,
-          ...delaySlotNop,
-          "break",
-          `mflo ${args[0]}`
+          ...setup, `mult ${left}, ${operand}`, "mfhi $at", result,
+          `sra ${dst}, ${dst}, 31`, `beq $at, ${dst}, ${branchOffset}`,
+          ...delaySlotNop, "break", result
         ];
       }
 
@@ -6005,22 +4168,24 @@ class MarsEngine {
     };
 
     const parseRepeatedArg = (arg) => {
-      const match = /^(.+?)\s*:\s*(.+)$/.exec(arg);
-      if (!match) return { valueToken: arg, repetitions: 1 };
-      const count = parseImmediate(match[2]);
+      const separator = findOutsideLiterals(arg, ":");
+      if (separator <= 0 || separator === arg.length - 1) return { valueToken: arg, repetitions: 1 };
+      const valueToken = arg.slice(0, separator).trim();
+      const countToken = arg.slice(separator + 1).trim();
+      const count = parseImmediate(countToken);
       if (
         !Number.isSafeInteger(count)
         || count <= 0
         || count > DATA_DIRECTIVE_REPETITION_HARD_LIMIT
       ) {
         errors.push({ line: lineNumber, code: "assemble_directive", message: translateText("Invalid repetition factor '{factor}' in '{arg}'.", {
-          factor: match[2],
+          factor: countToken,
           arg
         }) });
         return null;
       }
       return {
-        valueToken: match[1].trim(),
+        valueToken,
         repetitions: count
       };
     };
@@ -6626,7 +4791,6 @@ class MarsEngine {
       ".ascii", ".asciiz", ".align", ".space", ".extern", ".globl", ".set", ".eqv",
       ".macro", ".end_macro", ".include"
     ]);
-    const hasAtRegister = (statementText) => /(^|[^\w$.])\$at([^\w$.]|$)/i.test(String(statementText || ""));
     lines.forEach((entry) => {
       let statement = entry.statement;
       if (!statement) return;
@@ -6995,6 +5159,22 @@ class MarsEngine {
     };
   }
 
+  hasDynamicInstruction(address) {
+    return this.settings.selfModifyingCode === true && this.isTextAddress(address)
+      && (this.zeroTextWords.has(address)
+        || this.memoryWords.has(address)
+        || this.memoryBytes.has(address)
+        || this.memoryBytes.has((address + 1) >>> 0)
+        || this.memoryBytes.has((address + 2) >>> 0)
+        || this.memoryBytes.has((address + 3) >>> 0));
+  }
+
+  hasInstructionAt(address) {
+    const assembled = this.program.textRowByAddress?.has(address)
+      ?? this.program.textRows.some((row) => row.address === address);
+    return assembled || this.hasDynamicInstruction(address);
+  }
+
   step(options = {}) {
     const includeSnapshot = options.includeSnapshot !== false;
     const includeRuntimeEvent = options.includeRuntimeEvent === true;
@@ -7032,19 +5212,7 @@ class MarsEngine {
     }
 
     const row = this.program.textRowByAddress?.get(currentPc) ?? this.program.textRows.find((entry) => entry.address === currentPc);
-    const canExecuteDynamicInstruction = (
-      this.settings.selfModifyingCode === true
-      && this.isTextAddress(currentPc)
-      && (
-        this.memoryWords.has(currentPc)
-        || this.memoryBytes.has(currentPc)
-        || this.memoryBytes.has((currentPc + 1) >>> 0)
-        || this.memoryBytes.has((currentPc + 2) >>> 0)
-        || this.memoryBytes.has((currentPc + 3) >>> 0)
-      )
-    );
-
-    if (!row && !canExecuteDynamicInstruction) {
+    if (!row && !this.hasDynamicInstruction(currentPc)) {
       this.breakpointResumeAddress = null;
       this.halted = true;
       return attachSnapshot({
@@ -7092,6 +5260,7 @@ class MarsEngine {
       : null;
     this.activeHistoryJournal = previousState;
     this.activeRuntimeMemoryAccesses = includeRuntimeEvent ? [] : null;
+    const lastMemoryWriteAddress = this.lastMemoryWriteAddress;
     this.lastMemoryWriteAddress = null;
     let runtimeMemoryAccesses = [];
     let result;
@@ -7130,6 +5299,7 @@ class MarsEngine {
 
     if (result?.waitForInput) {
       this.activeHistoryJournal = null;
+      this.lastMemoryWriteAddress ??= lastMemoryWriteAddress;
       return attachSnapshot({
         ok: true,
         done: false,
@@ -7214,22 +5384,8 @@ class MarsEngine {
     }
 
     const nextPc = this.pc >>> 0;
-    const hasNextStaticInstruction = this.program.textRowByAddress?.has(nextPc)
-      ?? this.program.textRows.some((entry) => entry.address === nextPc);
-    const hasNextDynamicInstruction = (
-      this.settings.selfModifyingCode === true
-      && this.isTextAddress(nextPc)
-      && (
-        this.memoryWords.has(nextPc)
-        || this.memoryBytes.has(nextPc)
-        || this.memoryBytes.has((nextPc + 1) >>> 0)
-        || this.memoryBytes.has((nextPc + 2) >>> 0)
-        || this.memoryBytes.has((nextPc + 3) >>> 0)
-      )
-    );
-    const hasNextInstruction = hasNextStaticInstruction || hasNextDynamicInstruction;
     let fellOffBottom = false;
-    if (!hasNextInstruction && !this.halted) {
+    if (!this.halted && !this.hasInstructionAt(nextPc)) {
       this.halted = true;
       fellOffBottom = true;
       result = {
@@ -7289,11 +5445,11 @@ class MarsEngine {
       machineWord,
       runtimeEvent,
       message: result.message ?? (
-        includeMessage
+        includeMessage && row
           ? translateText("Executed line {line}.", { line: row.line })
           : ""
       ),
-      messageCode: fellOffBottom || result.message || !includeMessage ? undefined : "executed-line"
+      messageCode: fellOffBottom || result.message || !includeMessage || !row ? undefined : "executed-line"
     });
   }
   go(maxSteps = 500) {
@@ -7360,12 +5516,11 @@ class MarsEngine {
 
     const stepBefore = this.steps;
     const pcBefore = this.pc >>> 0;
-    const previousState = this.executionHistory.pop();
-    const estimatedBytes = Number(previousState?.estimatedBytes);
-    if (Number.isFinite(estimatedBytes) && estimatedBytes > 0) {
-      this.executionHistoryBytes = Math.max(0, this.executionHistoryBytes - Math.floor(estimatedBytes));
+    const previousState = this.executionHistory.at(this.executionHistory.length - 1);
+    if (!this.restoreState(previousState)) {
+      return { ok: false, message: translateText("[error] Failed to save to browser storage.") };
     }
-    this.restoreState(previousState);
+    this.executionHistory.pop();
 
     return {
       ok: true,
@@ -7509,1188 +5664,20 @@ class MarsEngine {
     const outerHistoryJournal = this.activeHistoryJournal;
     const syscallTransaction = this.captureState({ captureMemory: true });
     this.activeSyscallJournal = syscallTransaction;
-    let syscallTransactionRolledBack = false;
-    const rollbackSyscallTransaction = () => {
-      if (syscallTransactionRolledBack) return;
-      syscallTransactionRolledBack = true;
+
+    try {
+      return dispatchMipsSyscall(this, service);
+    } catch (error) {
       const rollbackJournal = this.finalizeCapturedState(syscallTransaction);
       this.activeSyscallJournal = null;
       this.activeHistoryJournal = null;
-      this.restoreState(rollbackJournal);
+      // A host storage failure cannot prevent the machine from unwinding a syscall.
+      this.restoreState(rollbackJournal, { allowUnpersistedVfs: true });
       this.activeHistoryJournal = outerHistoryJournal;
-    };
-
-    const runtimeHooks = this.runtimeHooks && typeof this.runtimeHooks === "object" ? this.runtimeHooks : {};
-
-    const normalizeHookResult = (result, fallbackValue = null) => {
-      if (result && typeof result === "object") {
-        if (result.wait || result.pending) {
-          const pendingMessage = typeof result.message === "string" && result.message.trim().length
-            ? result.message
-            : translateText("Waiting for input.");
-          return { waitForInput: true, message: pendingMessage };
-        }
-        if (result.cancelled === true) {
-          return { cancelled: true };
-        }
-        if (Object.prototype.hasOwnProperty.call(result, "value")) {
-          return { value: result.value };
-        }
-      }
-      if (result === undefined) return { value: fallbackValue };
-      return { value: result };
-    };
-
-    const promptInput = (label, fallback = "", meta = {}) => {
-      if (typeof runtimeHooks.readInput === "function") {
-        const popup = meta.forcePopup === true ? true : (this.settings.popupSyscallInput === true);
-        const hooked = normalizeHookResult(runtimeHooks.readInput({
-          label,
-          fallback,
-          popup,
-          service,
-          ...meta
-        }), fallback);
-        if (hooked.waitForInput) return hooked;
-        if (hooked.cancelled) return { cancelled: true };
-        return { value: hooked.value == null ? null : String(hooked.value) };
-      }
-
-      return { value: fallback };
-    };
-
-    const confirmInput = (message, meta = {}) => {
-      if (typeof runtimeHooks.confirmInput === "function") {
-        const popup = meta.forcePopup === true ? true : (this.settings.popupSyscallInput === true);
-        const hooked = normalizeHookResult(runtimeHooks.confirmInput({
-          message,
-          popup,
-          service,
-          ...meta
-        }), meta.forcePopup ? 2 : true);
-        if (hooked.waitForInput) return hooked;
-        return { value: hooked.value };
-      }
-
-      return { value: meta.forcePopup ? 2 : true };
-    };
-
-    const showMessageDialog = (message, meta = {}) => {
-      if (typeof runtimeHooks.messageDialog === "function") {
-        const popup = meta.forcePopup !== false;
-        const hooked = normalizeHookResult(runtimeHooks.messageDialog({
-          message,
-          popup,
-          service,
-          ...meta
-        }), true);
-        if (hooked.waitForInput) return hooked;
-        return { value: hooked.value };
-      }
-      return { value: true };
-    };
-
-    const readMessage = (register = 4) => this.readNullTerminatedString(this.registers[register] >>> 0);
-    const readBufferBytes = (address, length) => {
-      const safeLength = this.assertBoundedSyscallAddressRange(
-        address,
-        Math.max(0, Number(length)),
-        "buffer"
-      );
-      if (safeLength > 0) {
-        this.assertAddressInStrictMemoryModel(address, safeLength, "read");
-      }
-      const output = new Uint8Array(safeLength);
-      for (let i = 0; i < safeLength; i += 1) output[i] = this.getByte((address + i) >>> 0) & 0xff;
-      return output;
-    };
-    const writeBufferBytes = (address, values) => {
-      const sourceLength = this.getByteArrayLength(values);
-      this.assertBoundedSyscallAddressRange(address, sourceLength, "buffer");
-      const bytes = Array.from(values ?? [], (value) => value & 0xff);
-      if (!bytes.length) return;
-      this.writeBytesAtomic(address, bytes);
-      bytes.forEach((value, index) => {
-        this.notifyMemoryObservers("write", ((address >>> 0) + index) >>> 0, 1, value);
-      });
-    };
-
-    const parseStrictInteger = (text) => {
-      const raw = String(text ?? "").trim();
-      if (!/^[+-]?\d+$/.test(raw)) return null;
-      const parsed = Number.parseInt(raw, 10);
-      if (!Number.isFinite(parsed)) return null;
-      if (parsed < -2147483648 || parsed > 2147483647) return null;
-      return parsed | 0;
-    };
-    const parseStrictFiniteFloat = (text) => {
-      const raw = String(text ?? "").trim();
-      if (!/^[+-]?(?:(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)$/.test(raw)) return null;
-      const parsed = Number(raw);
-      return Number.isFinite(parsed) ? parsed : null;
-    };
-
-    const normalizeMidiByte = (value, fallback) => {
-      const parsed = value | 0;
-      if (parsed < 0 || parsed > 127) return fallback;
-      return parsed;
-    };
-    const streamKey = this.registers[4] | 0;
-    const getStream = () => {
-      if (!this.randomStreams.has(streamKey)) {
-        this.markRandomStreamsDirty(streamKey);
-        this.randomStreams.set(
-          streamKey,
-          javaRandomStateFromSeed((0x9e3779b9 ^ (streamKey >>> 0)) | 0)
-        );
-      }
-      return this.randomStreams.get(streamKey);
-    };
-    const setStream = (value) => {
-      this.markRandomStreamsDirty(streamKey);
-      this.randomStreams.set(streamKey, Math.trunc(Number(value)));
-    };
-    const nextRandomBits = (bits) => {
-      const advanced = advanceJavaRandomState(getStream(), bits);
-      setStream(advanced.state);
-      return advanced.value;
-    };
-    const nextRandomBoundedInt = (bound) => {
-      if ((bound & -bound) === bound) {
-        return Number((BigInt(bound) * BigInt(nextRandomBits(31))) >> 31n);
-      }
-      let bits;
-      let value;
-      do {
-        bits = nextRandomBits(31);
-        value = bits % bound;
-      } while ((bits - value + (bound - 1)) > 0x7fffffff);
-      return value;
-    };
-    const tx = (template, variables = {}) => translateText(template, variables);
-    const parseWhitespaceTokens = (text) => {
-      const normalized = String(text ?? "").trim();
-      return normalized.length ? normalized.split(/\s+/g) : [];
-    };
-    const consumeConsoleLine = () => {
-      if (this.stdinClosed === true) return { eof: true, value: null };
-      const inputResult = promptInput("ReadLine", "", { kind: "read-line" });
-      if (inputResult.waitForInput) return inputResult;
-      if (inputResult.cancelled) {
-        this.stdinClosed = true;
-        return { eof: true, value: null };
-      }
-      const value = String(inputResult.value ?? "");
-      if (value.trim() === WEBMARS_RUNIO_EOF_MARKER) {
-        this.stdinClosed = true;
-        return { eof: true, value: null };
-      }
-      return { value };
-    };
-    const allocateStringArray = (items = []) => {
-      const strings = (Array.isArray(items) ? items : []).map((entry) => String(entry ?? ""));
-      this.assertBoundedSyscallLength(
-        strings.length,
-        this.getSyscallArrayLimitElements(),
-        "string array"
-      );
-      strings.forEach((entry) => {
-        this.assertBoundedSyscallLength(
-          entry.length,
-          this.getSyscallStringLimitCharacters(),
-          "string"
-        );
-      });
-      return this.allocateWordArray(strings.map((entry) => this.allocateCString(entry)));
-    };
-    const getManagedFile = (handleValue) => this.openFiles.get(handleValue | 0) || null;
-    const isManagedFileClosed = (handleValue) => {
-      const handle = handleValue | 0;
-      return handle === 0 || !this.openFiles.has(handle);
-    };
-    const openReadonlyManagedFile = (path) => {
-      const filename = String(path ?? "");
-      const existing = this.getVirtualFileBytes(filename);
-      if (existing === null) return 0;
-      const fd = this.allocateFileDescriptor();
-      if (fd < 0) return 0;
-      const file = {
-        fd,
-        name: filename,
-        flag: FILE_OPEN_RDONLY,
-        cursor: 0,
-        stdio: false,
-        data: cloneByteArray(existing)
-      };
-      this.markOpenFilesDirty(fd, file);
-      this.openFiles.set(fd, file);
-      return fd | 0;
-    };
-    const readManagedFileLine = (file) => {
-      if (!file || typeof file !== "object") return "";
-      const data = file.data instanceof Uint8Array ? file.data : new Uint8Array(0);
-      let start = Math.max(0, file.cursor | 0);
-      let end = start;
-      while (end < data.length && data[end] !== 10 && data[end] !== 13) end += 1;
-      const line = bytesToText(data.slice(start, end));
-      if (end < data.length && data[end] === 13) end += 1;
-      if (end < data.length && data[end] === 10) end += 1;
-      this.markOpenFilesDirty(file.fd, { ...file, cursor: end | 0 });
-      file.cursor = end | 0;
-      return line;
-    };
-    const renderFormatString = (formatAddress, argAddress, argCount) => {
-      const formatText = this.readNullTerminatedString(formatAddress >>> 0);
-      const safeArgCount = this.assertBoundedSyscallLength(
-        Math.max(0, Number(argCount)),
-        this.getSyscallArrayLimitElements(),
-        "format argument"
-      );
-      let output = "";
-      let cursor = 0;
-      let argIndex = 0;
-      const appendOutput = (value) => {
-        const fragment = String(value ?? "");
-        this.assertBoundedSyscallLength(
-          output.length + fragment.length,
-          this.getSyscallStringLimitCharacters(),
-          "formatted string"
-        );
-        output += fragment;
-      };
-      while (cursor < formatText.length) {
-        const ch = formatText[cursor];
-        if (ch !== "%") {
-          appendOutput(ch);
-          cursor += 1;
-          continue;
-        }
-        if ((cursor + 1) >= formatText.length) {
-          throw new Error("Format string cannot end with '%'.");
-        }
-        const spec = formatText[cursor + 1];
-        if (spec === "%") {
-          appendOutput("%");
-          cursor += 2;
-          continue;
-        }
-        if (argIndex >= safeArgCount) {
-          throw new Error("Insufficient arguments for format string.");
-        }
-        const rawValue = this.readWord(((argAddress >>> 0) + (argIndex * 4)) >>> 0) | 0;
-        if (spec === "s") appendOutput(this.readNullTerminatedString(rawValue >>> 0));
-        else if (spec === "d") appendOutput(String(rawValue | 0));
-        else if (spec === "c") appendOutput(String.fromCharCode(rawValue & 0xff));
-        else throw new Error(`Unsupported format specifier '%${spec}'.`);
-        argIndex += 1;
-        cursor += 2;
-      }
-      return output;
-    };
-    const registerArgumentBinding = (kind, name, address) => {
-      const normalizedName = String(name ?? "").trim();
-      if (!normalizedName || !Number.isFinite(address)) return;
-      this.markArgsRegistryDirty();
-      const entry = {
-        kind: String(kind || ""),
-        name: normalizedName,
-        address: address >>> 0
-      };
-      const existingIndex = this.argsRegistry.findIndex((item) => item.kind === entry.kind && item.name === entry.name && item.address === entry.address);
-      if (existingIndex >= 0) this.argsRegistry[existingIndex] = entry;
-      else this.argsRegistry.push(entry);
-    };
-    const performArgsParse = () => {
-      const remaining = [];
-      const tokens = Array.isArray(this.lastProgramArguments) ? [...this.lastProgramArguments] : [];
-      for (let i = 0; i < tokens.length; i += 1) {
-        const token = String(tokens[i] ?? "");
-        if (!token.startsWith("-") || token.length <= 1) {
-          remaining.push(token);
-          continue;
-        }
-        const optionName = token.slice(1);
-        const matches = this.argsRegistry.filter((entry) => entry.name === optionName);
-        if (!matches.length) {
-          remaining.push(token);
-          continue;
-        }
-        let consumed = false;
-        matches.forEach((entry) => {
-          if (entry.kind === "flag") {
-            this.writeWord(entry.address, 1);
-            consumed = true;
-          }
-        });
-        if (consumed) continue;
-        const nextToken = tokens[i + 1];
-        if (nextToken == null) return null;
-        const stringEntry = matches.find((entry) => entry.kind === "string");
-        if (stringEntry) {
-          this.writeWord(stringEntry.address, this.allocateCString(String(nextToken)));
-          i += 1;
-          continue;
-        }
-        const intEntry = matches.find((entry) => entry.kind === "int");
-        if (intEntry) {
-          const parsed = parseStrictInteger(String(nextToken));
-          if (parsed === null) return null;
-          this.writeWord(intEntry.address, parsed | 0);
-          i += 1;
-          continue;
-        }
-        remaining.push(token);
-      }
-      return remaining;
-    };
-    const buildArgsResult = (remainingArgs) => {
-      const argvAddress = allocateStringArray(remainingArgs);
-      const structAddress = this.reserveHeapBytes(8, 4);
-      this.writeWord(structAddress, remainingArgs.length | 0);
-      this.writeWord((structAddress + 4) >>> 0, argvAddress >>> 0);
-      return structAddress >>> 0;
-    };
-    const parseImagePayload = (bytes) => {
-      const sourceLength = this.getByteArrayLength(bytes);
-      this.assertBoundedSyscallLength(
-        sourceLength,
-        this.getSyscallBufferLimitBytes(),
-        "image payload"
-      );
-      const text = bytesToText(bytes);
-      const parsed = JSON.parse(text);
-      if (parsed?.kind !== "webmars-image-v1") {
-        throw new Error("Unsupported image payload.");
-      }
-      const dimensions = this.getBoundedImageDimensions(parsed.width, parsed.height, "image payload");
-      if (!Array.isArray(parsed.data) || parsed.data.length !== dimensions.pixelCount) {
-        throw new Error("Unsupported image payload.");
-      }
-      const data = new Array(dimensions.pixelCount);
-      for (let index = 0; index < dimensions.pixelCount; index += 1) {
-        data[index] = parsed.data[index] | 0;
-      }
-      return { width: dimensions.width, height: dimensions.height, data };
-    };
-
-    try {
-      switch (service) {
-      case 1:
-        return { message: String(this.registers[4] | 0), runIo: true };
-      case 2:
-        return { message: String(this.getFloat32(12)), runIo: true };
-      case 3:
-        return { message: String(this.getFloat64(12)), runIo: true };
-      case 4:
-        return { message: readMessage(4), runIo: true };
-      case 5: {
-        const inputResult = promptInput("ReadInt syscall", "0", { kind: "read-int" });
-        if (inputResult.waitForInput) return inputResult;
-        if (inputResult.cancelled) return { halt: true, message: "", haltReason: "user" };
-        const parsed = parseStrictInteger(inputResult.value);
-        if (parsed === null) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("invalid integer input (syscall 5)"), null, "run_invalid_input");
-        }
-        this.setRegisterValue(2, clamp32(parsed));
-        return {};
-      }
-      case 6: {
-        const inputResult = promptInput("ReadFloat syscall", "0", { kind: "read-float" });
-        if (inputResult.waitForInput) return inputResult;
-        if (inputResult.cancelled) return { halt: true, message: "", haltReason: "user" };
-        const parsed = parseStrictFiniteFloat(inputResult.value);
-        if (parsed === null) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("invalid float input (syscall 6)"), null, "run_invalid_input");
-        }
-        this.setFloat32(0, parsed);
-        return {};
-      }
-      case 7: {
-        const inputResult = promptInput("ReadDouble syscall", "0", { kind: "read-double" });
-        if (inputResult.waitForInput) return inputResult;
-        if (inputResult.cancelled) return { halt: true, message: "", haltReason: "user" };
-        const parsed = parseStrictFiniteFloat(inputResult.value);
-        if (parsed === null) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("invalid double input (syscall 7)"), null, "run_invalid_input");
-        }
-        this.setFloat64(0, parsed);
-        return {};
-      }
-      case 8: {
-        const address = this.registers[4] >>> 0;
-        let maxLength = (this.registers[5] | 0) - 1;
-        let addNullByte = true;
-        if (maxLength < 0) {
-          maxLength = 0;
-          addNullByte = false;
-        }
-        this.assertBoundedSyscallAddressRange(
-          address,
-          maxLength + (addNullByte ? 1 : 0),
-          "read string buffer"
-        );
-        const inputResult = promptInput("ReadString syscall", "", { kind: "read-string", maxLength });
-        if (inputResult.waitForInput) return inputResult;
-        if (inputResult.cancelled) return { halt: true, message: "", haltReason: "user" };
-        const input = inputResult.value ?? "";
-        const size = Math.min(maxLength, input.length);
-        const output = Array.from(
-          { length: size },
-          (_unused, index) => input.charCodeAt(index) & 0xff
-        );
-        if (size < maxLength) {
-          output.push("\n".charCodeAt(0));
-        }
-        if (addNullByte) output.push(0);
-        writeBufferBytes(address, output);
-        return {};
-      }
-      case 9: {
-        const bytes = this.registers[4] | 0;
-        if (bytes < 0) return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("sbrk with negative byte count"));
-        const currentHeap = this.heapPointer >>> 0;
-        const alignedHeap = Math.ceil(currentHeap / 4) * 4;
-        const nextHeap = alignedHeap + bytes;
-        if (
-          !Number.isSafeInteger(alignedHeap)
-          || !Number.isSafeInteger(nextHeap)
-          || alignedHeap > 0xffffffff
-          || nextHeap > 0xffffffff
-        ) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("sbrk exceeds the address space"));
-        }
-        try {
-          this.growHeapToChecked(nextHeap);
-        } catch (error) {
-          return this.raiseException(
-            EXCEPTION_CODES.SYSCALL,
-            error instanceof Error ? error.message : String(error)
-          );
-        }
-        this.setRegisterValue(2, clamp32(alignedHeap));
-        return {};
-      }
-      case 10:
-        return { halt: true, message: "", haltReason: "exit" };
-      case 11:
-        return { message: String.fromCharCode(this.registers[4] & 0xff), runIo: true };
-      case 12: {
-        const inputResult = promptInput("ReadChar syscall", "", { kind: "read-char" });
-        if (inputResult.waitForInput) return inputResult;
-        if (inputResult.cancelled) return { halt: true, message: "", haltReason: "user" };
-        const value = String(inputResult.value ?? "");
-        if (!value.length) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("invalid char input (syscall 12)"), null, "run_invalid_input");
-        }
-        this.setRegisterValue(2, value.charCodeAt(0) & 0xff);
-        return {};
-      }
-      case 13: {
-        const filename = readMessage(4);
-        const flag = this.registers[5] | 0;
-        if (![FILE_OPEN_RDONLY, FILE_OPEN_WRONLY, FILE_OPEN_APPEND].includes(flag)) {
-          this.setRegisterValue(2, -1);
-          return {};
-        }
-        if (this.filenameAlreadyOpen(filename)) {
-          this.setRegisterValue(2, -1);
-          return {};
-        }
-
-        const fd = this.allocateFileDescriptor();
-        if (fd < 0) {
-          this.setRegisterValue(2, -1);
-          return {};
-        }
-
-        let existing = this.getVirtualFileBytes(filename);
-        if (flag === FILE_OPEN_RDONLY) {
-          if (existing === null) {
-            this.setRegisterValue(2, -1);
-            return {};
-          }
-        } else if (flag === FILE_OPEN_WRONLY) {
-          existing = new Uint8Array(0);
-          if (!this.setVirtualFileBytes(filename, existing)) {
-            this.setRegisterValue(2, -1);
-            return {};
-          }
-        } else if (flag === FILE_OPEN_APPEND) {
-          if (existing === null) existing = new Uint8Array(0);
-          if (!this.setVirtualFileBytes(filename, existing)) {
-            this.setRegisterValue(2, -1);
-            return {};
-          }
-        }
-
-        const file = {
-          fd,
-          name: filename,
-          flag,
-          cursor: flag === FILE_OPEN_APPEND ? existing.length : 0,
-          stdio: false,
-          data: cloneByteArray(existing)
-        };
-        this.markOpenFilesDirty(fd, file);
-        this.openFiles.set(fd, file);
-        this.setRegisterValue(2, fd);
-        return {};
-      }
-      case 14: {
-        const fd = this.registers[4] | 0;
-        const address = this.registers[5] >>> 0;
-        const length = Math.max(0, this.registers[6] | 0);
-        this.assertBoundedSyscallAddressRange(address, length, "read buffer");
-        let payload = new Uint8Array(0);
-        let sourceFile = null;
-        let sourceNextCursor = null;
-
-        if (fd === STDIN_FD) {
-          if (length === 0) {
-            this.setRegisterValue(2, 0);
-            return {};
-          }
-          const inputResult = promptInput("Read syscall (fd 0)", "", { kind: "read-fd0", length });
-          if (inputResult.waitForInput) return inputResult;
-          if (inputResult.cancelled) return { halt: true, message: "", haltReason: "user" };
-          payload = textToBytes(String(inputResult.value ?? "")).slice(0, length);
-        } else {
-          const file = this.openFiles.get(fd);
-          if (!file || file.flag !== FILE_OPEN_RDONLY) {
-            this.setRegisterValue(2, -1);
-            return {};
-          }
-          const available = Math.max(0, file.data.length - file.cursor);
-          const count = Math.min(length, available);
-          payload = file.data.slice(file.cursor, file.cursor + count);
-          sourceFile = file;
-          sourceNextCursor = file.cursor + count;
-        }
-
-        writeBufferBytes(address, payload);
-        if (sourceFile && sourceNextCursor !== null) {
-          this.markOpenFilesDirty(fd, { ...sourceFile, cursor: sourceNextCursor });
-          sourceFile.cursor = sourceNextCursor;
-        }
-        this.setRegisterValue(2, payload.length);
-        return {};
-      }
-      case 15: {
-        const fd = this.registers[4] | 0;
-        const address = this.registers[5] >>> 0;
-        const length = Math.max(0, this.registers[6] | 0);
-        const output = readBufferBytes(address, length);
-
-        if (fd === STDOUT_FD || fd === STDERR_FD) {
-          this.setRegisterValue(2, output.length);
-          return { message: bytesToText(output), runIo: true };
-        }
-
-        const file = this.openFiles.get(fd);
-        if (!file || (file.flag !== FILE_OPEN_WRONLY && file.flag !== FILE_OPEN_APPEND)) {
-          this.setRegisterValue(2, -1);
-          return {};
-        }
-
-        const start = file.flag === FILE_OPEN_APPEND
-          ? file.data.length
-          : Math.max(0, file.cursor | 0);
-        const requiredLength = start + output.length;
-        if (
-          !Number.isSafeInteger(requiredLength)
-          || requiredLength > this.getVirtualFileSystemStorageLimitBytes()
-        ) {
-          this.setRegisterValue(2, -1);
-          return {};
-        }
-        const merged = new Uint8Array(Math.max(requiredLength, file.data.length));
-        merged.set(file.data, 0);
-        merged.set(output, start);
-
-        if (!this.setVirtualFileBytes(file.name, merged)) {
-          this.setRegisterValue(2, -1);
-          return {};
-        }
-        this.markOpenFilesDirty(fd, { ...file, data: merged, cursor: requiredLength });
-        file.data = merged;
-        file.cursor = requiredLength;
-
-        this.setRegisterValue(2, output.length);
-        return {};
-      }
-      case 16: {
-        const fd = this.registers[4] | 0;
-        if (fd <= STDERR_FD || fd >= SYSCALL_MAX_FILES) {
-          return {};
-        }
-        this.markOpenFilesDirty(fd, null, { restoreDataFromVfs: true });
-        this.openFiles.delete(fd);
-        return {};
-      }
-      case 17:
-        return { halt: true, message: "", haltReason: "exit" };
-      case 30: {
-        const now = Date.now();
-        this.setRegisterValue(4, clamp32(now & 0xffffffff));
-        this.setRegisterValue(5, clamp32(Math.floor(now / 0x100000000)));
-        return {};
-      }
-      case 31:
-      case 33: {
-        const payload = {
-          service,
-          pitch: normalizeMidiByte(this.registers[4], MIDI_DEFAULTS.pitch),
-          duration: (this.registers[5] | 0) < 0 ? MIDI_DEFAULTS.duration : (this.registers[5] | 0),
-          instrument: normalizeMidiByte(this.registers[6], MIDI_DEFAULTS.instrument),
-          volume: normalizeMidiByte(this.registers[7], MIDI_DEFAULTS.volume)
-        };
-        if (typeof runtimeHooks.midi === "function") {
-          try {
-            runtimeHooks.midi(payload);
-          } catch {
-            // Ignore runtime hook failures and keep simulation running.
-          }
-        }
-        const blockingSleep = service === 33 ? Math.max(0, payload.duration | 0) : 0;
-        return { sleepMs: blockingSleep };
-      }
-      case 32: {
-        const requestedSleep = Math.max(0, this.registers[4] | 0);
-        let effectiveSleep = requestedSleep;
-        if (typeof runtimeHooks.sleep === "function") {
-          try {
-            const sleepResult = runtimeHooks.sleep({ service, milliseconds: requestedSleep });
-            if (sleepResult && Number.isFinite(sleepResult.milliseconds)) {
-              effectiveSleep = Math.max(0, sleepResult.milliseconds | 0);
-            } else if (sleepResult && Number.isFinite(sleepResult.sleepMs)) {
-              effectiveSleep = Math.max(0, sleepResult.sleepMs | 0);
-            }
-          } catch {
-            // Ignore runtime hook failures and keep simulation running.
-          }
-        }
-        return { sleepMs: effectiveSleep };
-      }
-      case 34:
-        return { message: toHex(this.registers[4] >>> 0), runIo: true };
-      case 35:
-        return { message: (this.registers[4] >>> 0).toString(2).padStart(32, "0"), runIo: true };
-      case 36:
-        return { message: String(this.registers[4] >>> 0), runIo: true };
-      case 40:
-        setStream(javaRandomStateFromSeed(this.registers[5] | 0));
-        return {};
-      case 41:
-        this.setRegisterValue(4, clamp32(nextRandomBits(32)));
-        return {};
-      case 42: {
-        const bound = this.registers[5] | 0;
-        if (bound <= 0) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("random bound must be positive"));
-        }
-        this.setRegisterValue(4, clamp32(nextRandomBoundedInt(bound)));
-        return {};
-      }
-      case 43:
-        this.setFloat32(0, nextRandomBits(24) / 16777216);
-        return {};
-      case 44:
-        this.setFloat64(
-          0,
-          ((nextRandomBits(26) * 134217728) + nextRandomBits(27)) / 9007199254740992
-        );
-        return {};
-      case 50: {
-        const confirmResult = confirmInput(readMessage(4), { kind: "confirm-dialog", forcePopup: true });
-        if (confirmResult.waitForInput) return confirmResult;
-        let choice = 2;
-        if (typeof confirmResult.value === "number" && Number.isFinite(confirmResult.value)) {
-          const parsed = confirmResult.value | 0;
-          choice = (parsed === 0 || parsed === 1 || parsed === 2) ? parsed : 2;
-        } else if (confirmResult.value === true) {
-          choice = 0;
-        } else if (confirmResult.value === false) {
-          choice = 1;
-        }
-        this.setRegisterValue(4, clamp32(choice));
-        return {};
-      }
-      case 51: {
-        const inputResult = promptInput(readMessage(4), "", { kind: "input-int", forcePopup: true });
-        if (inputResult.waitForInput) return inputResult;
-        const input = inputResult.value;
-        if (input == null) {
-          this.setRegisterValue(4, 0);
-          this.setRegisterValue(5, -2);
-        } else if (input.length === 0) {
-          this.setRegisterValue(4, 0);
-          this.setRegisterValue(5, -3);
-        } else {
-          const parsed = parseStrictInteger(input);
-          if (parsed === null) {
-            this.setRegisterValue(4, 0);
-            this.setRegisterValue(5, -1);
-          } else {
-            this.setRegisterValue(4, clamp32(parsed));
-            this.setRegisterValue(5, 0);
-          }
-        }
-        return {};
-      }
-      case 52: {
-        const inputResult = promptInput(readMessage(4), "", { kind: "input-float", forcePopup: true });
-        if (inputResult.waitForInput) return inputResult;
-        const input = inputResult.value;
-        this.setFloat32(0, 0);
-        if (input == null) this.setRegisterValue(5, -2);
-        else if (input.length === 0) this.setRegisterValue(5, -3);
-        else {
-          const parsed = parseStrictFiniteFloat(input);
-          if (parsed === null) this.setRegisterValue(5, -1);
-          else {
-            this.setFloat32(0, parsed);
-            this.setRegisterValue(5, 0);
-          }
-        }
-        return {};
-      }
-      case 53: {
-        const inputResult = promptInput(readMessage(4), "", { kind: "input-double", forcePopup: true });
-        if (inputResult.waitForInput) return inputResult;
-        const input = inputResult.value;
-        this.setFloat64(0, 0);
-        if (input == null) this.setRegisterValue(5, -2);
-        else if (input.length === 0) this.setRegisterValue(5, -3);
-        else {
-          const parsed = parseStrictFiniteFloat(input);
-          if (parsed === null) this.setRegisterValue(5, -1);
-          else {
-            this.setFloat64(0, parsed);
-            this.setRegisterValue(5, 0);
-          }
-        }
-        return {};
-      }
-      case 54: {
-        const bufferAddress = this.registers[5] >>> 0;
-        const maxLength = this.registers[6] | 0;
-        this.assertBoundedSyscallAddressRange(
-          bufferAddress,
-          Math.max(0, maxLength),
-          "input string buffer"
-        );
-        const inputResult = promptInput(readMessage(4), "", { kind: "input-string", maxLength, forcePopup: true });
-        if (inputResult.waitForInput) return inputResult;
-        const input = inputResult.value;
-        if (input == null) {
-          this.setRegisterValue(5, -2);
-          return {};
-        }
-        if (input.length === 0) {
-          this.setRegisterValue(5, -3);
-          return {};
-        }
-        const maxChars = Math.max(0, maxLength - 1);
-        if (maxLength < 1) {
-          this.setRegisterValue(5, -4);
-          return {};
-        }
-        const payload = input.slice(0, maxChars);
-        const output = Array.from(
-          { length: payload.length },
-          (_unused, index) => payload.charCodeAt(index) & 0xff
-        );
-        if (payload.length < maxChars) output.push("\n".charCodeAt(0));
-        output.push(0);
-        writeBufferBytes(bufferAddress, output);
-        this.setRegisterValue(5, input.length > maxChars ? -4 : 0);
-        return {};
-      }
-      case 55:
-      case 56:
-      case 57:
-      case 58:
-      case 59: {
-        let message = readMessage(4);
-        if (service === 56) message += String(this.registers[5] | 0);
-        else if (service === 57) message += String(this.getFloat32(12));
-        else if (service === 58) message += String(this.getFloat64(12));
-        else if (service === 59) message += readMessage(5);
-
-        const messageType = service === 55
-          ? (() => {
-            const rawType = this.registers[5] | 0;
-            return (rawType >= 1 && rawType <= 4) ? rawType : 0;
-          })()
-          : 2;
-
-        const dialogResult = showMessageDialog(message, {
-          kind: "message-dialog",
-          forcePopup: true,
-          messageType
-        });
-        if (dialogResult.waitForInput) return dialogResult;
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.flush:
-        return {};
-      case WEBMARS_CUSTOM_SYSCALLS.eof:
-        this.setRegisterValue(2, this.stdinClosed === true ? 1 : 0);
-        return {};
-      case WEBMARS_CUSTOM_SYSCALLS.readline: {
-        const lineResult = consumeConsoleLine();
-        if (lineResult.waitForInput) return lineResult;
-        if (lineResult.eof) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("readline at end-of-file"));
-        }
-        this.setRegisterValue(2, clamp32(this.allocateCString(String(lineResult.value ?? ""))));
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.printf:
-      case WEBMARS_CUSTOM_SYSCALLS.format: {
-        const formatAddress = this.registers[4] >>> 0;
-        const argPointer = this.registers[5] >>> 0;
-        const argCount = Math.max(0, this.registers[6] | 0);
-        try {
-          const rendered = renderFormatString(formatAddress, argPointer, argCount);
-          if (service === WEBMARS_CUSTOM_SYSCALLS.printf) {
-            return { message: rendered, runIo: true };
-          }
-          this.setRegisterValue(2, clamp32(this.allocateCString(rendered)));
-          return {};
-        } catch (error) {
-          if (error instanceof MarsMemoryAccessError) throw error;
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, error instanceof Error ? error.message : String(error));
-        }
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.fileRead: {
-        const handle = openReadonlyManagedFile(readMessage(4));
-        this.setRegisterValue(2, clamp32(handle));
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.fileClosed:
-        this.setRegisterValue(2, isManagedFileClosed(this.registers[4] | 0) ? 1 : 0);
-        return {};
-      case WEBMARS_CUSTOM_SYSCALLS.fileClose: {
-        const fd = this.registers[4] | 0;
-        if (fd > STDERR_FD) {
-          this.markOpenFilesDirty(fd, null, { restoreDataFromVfs: true });
-          this.openFiles.delete(fd);
-        }
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.fileEof: {
-        const file = getManagedFile(this.registers[4] | 0);
-        this.setRegisterValue(2, (!file || file.cursor >= file.data.length) ? 1 : 0);
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.fileReadline: {
-        const file = getManagedFile(this.registers[4] | 0);
-        if (!file) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("invalid file handle"));
-        }
-        this.setRegisterValue(2, clamp32(this.allocateCString(readManagedFileLine(file))));
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.argsFlag:
-        this.writeWord(this.registers[5] >>> 0, 0);
-        registerArgumentBinding("flag", readMessage(4), this.registers[5] >>> 0);
-        return {};
-      case WEBMARS_CUSTOM_SYSCALLS.argsInt:
-        registerArgumentBinding("int", readMessage(4), this.registers[5] >>> 0);
-        return {};
-      case WEBMARS_CUSTOM_SYSCALLS.argsString:
-        registerArgumentBinding("string", readMessage(4), this.registers[5] >>> 0);
-        return {};
-      case WEBMARS_CUSTOM_SYSCALLS.argsParse: {
-        const remaining = performArgsParse();
-        this.setRegisterValue(2, clamp32(remaining == null ? 0 : buildArgsResult(remaining)));
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.stringLength:
-        this.setRegisterValue(2, clamp32(readMessage(4).length | 0));
-        return {};
-      case WEBMARS_CUSTOM_SYSCALLS.stringCharAt: {
-        const text = readMessage(4);
-        const index = this.registers[5] | 0;
-        if (index < 0 || index >= text.length) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("string_charat index out of bounds"));
-        }
-        this.setRegisterValue(2, text.charCodeAt(index) & 0xff);
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.stringJoin:
-        this.setRegisterValue(2, clamp32(this.allocateCString(readMessage(4) + readMessage(5))));
-        return {};
-      case WEBMARS_CUSTOM_SYSCALLS.stringSub: {
-        const text = readMessage(4);
-        const start = this.registers[5] | 0;
-        const end = this.registers[6] | 0;
-        if (start < 0 || end < start || end > text.length) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("invalid substring bounds"));
-        }
-        this.setRegisterValue(2, clamp32(this.allocateCString(text.slice(start, end))));
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.stringCompare: {
-        const left = readMessage(4);
-        const right = readMessage(5);
-        this.setRegisterValue(2, clamp32(left === right ? 0 : (left < right ? -1 : 1)));
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.stringFromInt:
-        this.setRegisterValue(2, clamp32(this.allocateCString(String(this.registers[4] | 0))));
-        return {};
-      case WEBMARS_CUSTOM_SYSCALLS.stringFromChar: {
-        const value = this.registers[4] & 0xff;
-        if (value === 0) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("string_fromchar requires non-null character"));
-        }
-        this.setRegisterValue(2, clamp32(this.allocateCString(String.fromCharCode(value))));
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.stringToLower:
-        this.setRegisterValue(2, clamp32(this.allocateCString(readMessage(4).replace(/[A-Z]/g, (match) => match.toLowerCase()))));
-        return {};
-      case WEBMARS_CUSTOM_SYSCALLS.stringTerminated: {
-        const address = this.registers[4] >>> 0;
-        const count = this.assertBoundedSyscallLength(
-          Math.max(0, this.registers[5] | 0),
-          this.getSyscallArrayLimitElements(),
-          "string array"
-        );
-        this.assertBoundedSyscallAddressRange(address, count * 4, "string array");
-        let terminated = false;
-        for (let i = 0; i < count; i += 1) {
-          if ((this.readWord((address + (i * 4)) >>> 0) | 0) === 0) {
-            terminated = true;
-            break;
-          }
-        }
-        this.setRegisterValue(2, terminated ? 1 : 0);
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.stringToCharArray: {
-        const text = readMessage(4);
-        const values = Array.from(text).map((ch) => ch.charCodeAt(0) & 0xff);
-        values.push(0);
-        this.setRegisterValue(2, clamp32(this.allocateWordArray(values)));
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.stringFromCharArray: {
-        const address = this.registers[4] >>> 0;
-        const length = this.assertBoundedSyscallLength(
-          Math.max(0, this.getArrayLength(address)),
-          this.getSyscallArrayLimitElements(),
-          "character array"
-        );
-        this.assertBoundedSyscallAddressRange(address, length * 4, "character array");
-        let output = "";
-        for (let i = 0; i < length; i += 1) {
-          const value = this.readWord((address + (i * 4)) >>> 0) & 0xff;
-          if (value === 0) break;
-          output += String.fromCharCode(value);
-        }
-        this.setRegisterValue(2, clamp32(this.allocateCString(output)));
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.cstrTerminated: {
-        const address = this.registers[4] >>> 0;
-        const count = this.assertBoundedSyscallLength(
-          Math.max(0, this.registers[5] | 0),
-          this.getSyscallStringLimitCharacters(),
-          "C string"
-        );
-        this.assertBoundedSyscallAddressRange(address, count, "C string");
-        let terminated = false;
-        for (let i = 0; i < count; i += 1) {
-          if ((this.readByte((address + i) >>> 0, false) & 0xff) === 0) {
-            terminated = true;
-            break;
-          }
-        }
-        this.setRegisterValue(2, terminated ? 1 : 0);
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.cstrFromString:
-        this.setRegisterValue(2, clamp32(this.allocateCString(readMessage(4))));
-        return {};
-      case WEBMARS_CUSTOM_SYSCALLS.stringFromCstr:
-        this.setRegisterValue(2, clamp32(this.allocateCString(this.readNullTerminatedString(this.registers[4] >>> 0))));
-        return {};
-      case WEBMARS_CUSTOM_SYSCALLS.charChr: {
-        const value = this.registers[4] | 0;
-        if (value < 0 || value > 127) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("char_chr argument out of ASCII range"));
-        }
-        this.setRegisterValue(2, value & 0xff);
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.parseBool: {
-        const text = readMessage(4);
-        if (text === "true") this.setRegisterValue(2, clamp32(this.allocateScalarWord(1)));
-        else if (text === "false") this.setRegisterValue(2, clamp32(this.allocateScalarWord(0)));
-        else this.setRegisterValue(2, 0);
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.parseInt: {
-        const parsed = parseStrictIntegerBase(readMessage(4), this.registers[5] | 0);
-        this.setRegisterValue(2, clamp32(parsed == null ? 0 : this.allocateScalarWord(parsed)));
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.numTokens:
-        this.setRegisterValue(2, clamp32(parseWhitespaceTokens(readMessage(4)).length | 0));
-        return {};
-      case WEBMARS_CUSTOM_SYSCALLS.intTokens: {
-        const tokens = parseWhitespaceTokens(readMessage(4));
-        const base = this.registers[5] | 0;
-        const ok = tokens.every((entry) => parseStrictIntegerBase(entry, base) != null);
-        this.setRegisterValue(2, ok ? 1 : 0);
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.parseTokens: {
-        const tokens = parseWhitespaceTokens(readMessage(4));
-        this.setRegisterValue(2, clamp32(allocateStringArray(tokens)));
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.parseInts: {
-        const tokens = parseWhitespaceTokens(readMessage(4));
-        const base = this.registers[5] | 0;
-        const values = [];
-        for (let i = 0; i < tokens.length; i += 1) {
-          const parsed = parseStrictIntegerBase(tokens[i], base);
-          if (parsed == null) {
-            return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("parse_ints received non-integer token"));
-          }
-          values.push(parsed | 0);
-        }
-        this.setRegisterValue(2, clamp32(this.allocateWordArray(values)));
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.int2Hex:
-        this.setRegisterValue(2, clamp32(this.allocateCString((this.registers[4] >>> 0).toString(16).padStart(8, "0"))));
-        return {};
-      case WEBMARS_CUSTOM_SYSCALLS.imageWidth: {
-        const handle = this.getImageHandle(this.registers[4] | 0);
-        this.setRegisterValue(2, clamp32(handle ? handle.width : 0));
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.imageHeight: {
-        const handle = this.getImageHandle(this.registers[4] | 0);
-        this.setRegisterValue(2, clamp32(handle ? handle.height : 0));
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.imageCreate: {
-        const width = this.registers[4] | 0;
-        const height = this.registers[5] | 0;
-        if (width <= 0 || height <= 0) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("image_create requires positive dimensions"));
-        }
-        const dimensions = this.getBoundedImageDimensions(width, height, "image_create");
-        const dataAddress = this.allocateWordArray(new Array(dimensions.pixelCount).fill(0));
-        this.setRegisterValue(2, clamp32(this.createImageHandle(dimensions.width, dimensions.height, dataAddress)));
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.imageClone: {
-        const sourceHandle = this.getImageHandle(this.registers[4] | 0);
-        if (!sourceHandle) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("invalid image handle"));
-        }
-        this.getBoundedImageDimensions(sourceHandle.width, sourceHandle.height, "image_clone");
-        const dataAddress = this.allocateWordArray(this.readImagePixels(sourceHandle.id));
-        this.setRegisterValue(2, clamp32(this.createImageHandle(sourceHandle.width, sourceHandle.height, dataAddress)));
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.imageSubimage: {
-        const sourceHandle = this.getImageHandle(this.registers[4] | 0);
-        const x = this.registers[5] | 0;
-        const y = this.registers[6] | 0;
-        const width = this.registers[7] | 0;
-        const height = this.readStackArgument(0);
-        if (!sourceHandle) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("invalid image handle"));
-        }
-        if (width <= 0 || height <= 0) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("image_subimage requires positive dimensions"));
-        }
-        const dimensions = this.getBoundedImageDimensions(width, height, "image_subimage");
-        this.getBoundedImageDimensions(sourceHandle.width, sourceHandle.height, "source image");
-        const sourcePixels = this.readImagePixels(sourceHandle.id);
-        const output = new Array(dimensions.pixelCount);
-        let outputIndex = 0;
-        for (let row = 0; row < dimensions.height; row += 1) {
-          for (let col = 0; col < dimensions.width; col += 1) {
-            const sx = x + col;
-            const sy = y + row;
-            if (sx < 0 || sy < 0 || sx >= sourceHandle.width || sy >= sourceHandle.height) {
-              output[outputIndex] = 0;
-            } else {
-              output[outputIndex] = sourcePixels[(sy * sourceHandle.width) + sx] | 0;
-            }
-            outputIndex += 1;
-          }
-        }
-        const dataAddress = this.allocateWordArray(output);
-        this.setRegisterValue(2, clamp32(this.createImageHandle(dimensions.width, dimensions.height, dataAddress)));
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.imageLoad: {
-        const path = readMessage(4);
-        const bytes = this.getVirtualFileBytes(path);
-        if (bytes === null) {
-          this.setRegisterValue(2, 0);
-          return {};
-        }
-        try {
-          const payload = parseImagePayload(bytes);
-          const dataAddress = this.allocateWordArray(payload.data);
-          this.setRegisterValue(2, clamp32(this.createImageHandle(payload.width, payload.height, dataAddress, path)));
-          return {};
-        } catch (error) {
-          if (error instanceof MarsMemoryAccessError) throw error;
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, error instanceof Error ? error.message : String(error));
-        }
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.imageSave: {
-        const handleValue = this.registers[4] | 0;
-        const path = readMessage(5);
-        const payload = this.serializeImageHandle(handleValue);
-        if (!payload) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("invalid image handle"));
-        }
-        const serialized = JSON.stringify(payload);
-        this.assertBoundedSyscallLength(
-          serialized.length,
-          this.getVirtualFileSystemStorageLimitBytes(),
-          "image_save payload"
-        );
-        if (!this.setVirtualFileBytes(path, textToBytes(serialized))) {
-          return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("image_save could not persist the virtual file"));
-        }
-        const imageHandle = this.getImageHandle(handleValue);
-        if (imageHandle) {
-          this.markImageHandlesDirty(handleValue);
-          imageHandle.path = path;
-        }
-        return {};
-      }
-      case WEBMARS_CUSTOM_SYSCALLS.imageData: {
-        const handle = this.getImageHandle(this.registers[4] | 0);
-        this.setRegisterValue(2, clamp32(handle ? handle.dataAddress : 0));
-        return {};
-      }
-      default:
-        return this.raiseException(EXCEPTION_CODES.SYSCALL, tx("invalid or unimplemented syscall service: {service}", { service }),
-          null, "run_unsupported_syscall");
-      }
-    } catch (error) {
-      rollbackSyscallTransaction();
       if (error instanceof MarsMemoryAccessError) throw error;
       return this.raiseException(
         EXCEPTION_CODES.SYSCALL,
-        error instanceof Error
-          ? error.message
-          : (error || tx("syscall resource limit exceeded"))
+        error instanceof Error ? error.message : (error || localizeSyscallText("syscall resource limit exceeded"))
       );
     } finally {
       if (this.activeSyscallJournal === syscallTransaction) {
@@ -9267,8 +6254,8 @@ class MarsEngine {
     if (["cvt.s.d", "cvt.s.w", "cvt.d.s", "cvt.d.w", "cvt.w.s", "cvt.w.d", "round.w.s", "round.w.d", "trunc.w.s", "trunc.w.d", "ceil.w.s", "ceil.w.d", "floor.w.s", "floor.w.d"].includes(opcode) && tokens.length >= 3) {
       const fd = freg(1), fs = freg(2);
       if (fd === null || fs === null) return {};
-      if (["cvt.d.s", "cvt.w.d", "round.w.d", "trunc.w.d", "ceil.w.d", "floor.w.d"].includes(opcode) && (fs & 1)) return this.raiseException(EXCEPTION_CODES.RESERVED, translateText("second register must be even-numbered"));
-      if (opcode.startsWith("cvt.d") && (fd & 1)) return this.raiseException(EXCEPTION_CODES.RESERVED, translateText("first register must be even-numbered"));
+      if (opcode.endsWith(".d") && (fs & 1)) return this.raiseException(EXCEPTION_CODES.RESERVED, translateText("second register must be even-numbered"));
+      if (opcode.startsWith("cvt.d.") && (fd & 1)) return this.raiseException(EXCEPTION_CODES.RESERVED, translateText("first register must be even-numbered"));
 
       if (opcode === "cvt.s.d") { this.setFloat32(fd, this.getFloat64(fs)); return {}; }
       if (opcode === "cvt.d.s") { this.setFloat64(fd, this.getFloat32(fs)); return {}; }

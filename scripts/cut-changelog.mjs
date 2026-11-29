@@ -20,9 +20,15 @@
 // Historical entries are never touched: "0.5.4 - MARS-OS desktop" is a record
 // of what shipped, and this script has no business rewriting it.
 
-import { readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { changelogFileOperations, changelogPath, readChangelogFile } from "./changelog-files.mjs";
+import { hasUnmaskedHtmlElement } from "./changelog-translation-safety.mjs";
+import { commitChangelogUpdates } from "./changelog-commit.mjs";
+import { parseChangelogArguments } from "./cut-changelog-arguments.mjs";
+import { readBoundedJson } from "./read-bounded-json.mjs";
+import { fetchTranslationWithTimeout, retryAfterDelayMs } from "./translation-http.mjs";
+import { newChangelogBullets } from "./changelog-bullets.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -45,15 +51,17 @@ const technicalTokenSource = /\b(?:webMARS|BackMars|Cloud|MARS|MIPS32?|Mini-C|Ja
 
 const delay = (milliseconds) => new Promise((done) => setTimeout(done, milliseconds));
 
-const [version, ...flags] = process.argv.slice(2);
-const checkOnly = flags.includes("--check");
-if (!version || !/^\d+\.\d+\.\d+$/.test(version)) {
+let options;
+try {
+  options = parseChangelogArguments(process.argv.slice(2));
+} catch {
   console.error("usage: node scripts/cut-changelog.mjs <major.minor.patch> [--check]");
   process.exit(1);
 }
+const { version, checkOnly } = options;
 
 function pathFor(language) {
-  return resolve(projectRoot, "help", language, "changelog.html");
+  return changelogPath(language);
 }
 
 function maskTechnicalText(text) {
@@ -90,20 +98,21 @@ async function requestTranslation(text, target, attempt = 0) {
   if (!useAlternate) url.searchParams.set("dt", "t");
   url.searchParams.set("q", text);
   try {
-    const response = await fetch(url, { headers: { "User-Agent": "webMARS locale generator" } });
+    const response = await fetchTranslationWithTimeout(url, { headers: { "User-Agent": "webMARS locale generator" } });
     if (!response.ok) {
       if (!useAlternate && response.status === 429) {
         primaryThrottledUntil = Date.now() + 10 * 60 * 1000;
       }
       const error = new Error(`HTTP ${response.status}`);
-      error.retryAfterMs = Math.max(0, Number(response.headers.get("retry-after") || 0) * 1000);
+      error.retryAfterMs = retryAfterDelayMs(response.headers.get("retry-after"));
       throw error;
     }
-    const translated = translatedPayload(await response.json());
+    const translated = translatedPayload(await readBoundedJson(response));
     if (!translated) throw new Error("empty translation response");
     await delay(600);
     return translated;
   } catch (error) {
+    if (error?.code === "ERR_RESPONSE_TOO_LARGE") throw error;
     if (attempt >= 5) throw error;
     const switchingEndpoint = !useAlternate && /^HTTP 429$/.test(String(error?.message || ""));
     const retryDelay = switchingEndpoint
@@ -121,13 +130,19 @@ async function translateLines(lines, target) {
   const output = [];
   for (const line of lines) {
     const { masked, tokens } = maskTechnicalText(line);
-    output.push(unmaskTechnicalText(await requestTranslation(masked, target), tokens).trim());
+    const translated = await requestTranslation(masked, target);
+    if (hasUnmaskedHtmlElement(translated)) {
+      console.warn("  skipped an unmasked HTML element from the translation service; keeping the English source line.");
+      output.push(line);
+      continue;
+    }
+    output.push(unmaskTechnicalText(translated, tokens).trim());
   }
   return output;
 }
 
 // The English file is the source of both the structure and the text.
-const englishSource = await readFile(pathFor("en"), "utf8");
+const englishSource = await readChangelogFile(projectRoot, pathFor("en"));
 const englishLead = englishSource.match(/<p class="lead">([\s\S]*?)<\/p>/);
 const englishHeading = englishSource.match(new RegExp(`<h2>${version.replaceAll(".", "\\.")} &mdash; ([^<]*)</h2>`));
 if (!englishLead || !englishHeading) {
@@ -143,11 +158,13 @@ let updated = 0;
 let needsCut = 0;
 const pending = [];
 const handTranslation = [];
+const plannedUpdates = new Map();
 
 for (const language of languages) {
   if (language.id === "en") continue;
   const path = pathFor(language.id);
-  let source = await readFile(path, "utf8");
+  let source = await readChangelogFile(projectRoot, path);
+  const originalSource = source;
 
   if (source.includes(`<h2>${version} &mdash;`)) {
     console.log(`${language.id}: already cut`);
@@ -176,7 +193,7 @@ for (const language of languages) {
   // The bullets already carried over from the unreleased section keep their
   // existing translation; only the ones English gained need translating.
   const carried = existingBullets.length;
-  const added = englishBullets.slice(0, englishBullets.length - carried);
+  const added = newChangelogBullets(englishBullets, existingBullets);
 
   let headingText = englishHeading[1];
   let leadText = englishLead[1];
@@ -201,9 +218,9 @@ for (const language of languages) {
     unreleased[0],
     `<h2>${version} &mdash; ${headingText}</h2>\n  <ul>\n${bulletMarkup}\n  </ul>`
   );
-  await writeFile(path, next, "utf8");
+  plannedUpdates.set(path, { original: originalSource, next });
   updated += 1;
-  console.log(`${language.id}: cut ${version} (${newBullets.length} new, ${carried} carried)`);
+  console.log(`${language.id}: prepared cut ${version} (${newBullets.length} new, ${carried} carried)`);
 }
 
 if (handTranslation.length) {
@@ -219,4 +236,5 @@ if (checkOnly && needsCut > 0) {
   console.error(`\n${needsCut} changelog(s) still need to be cut to ${version}.`);
   process.exit(1);
 }
+if (!checkOnly) await commitChangelogUpdates(plannedUpdates, pending, changelogFileOperations(projectRoot));
 console.log(checkOnly ? "\nAll changelogs are already cut." : `\n${updated} changelog(s) cut to ${version}.`);

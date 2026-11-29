@@ -5,9 +5,12 @@ are not style preferences: each one is load-bearing for a feature the user can
 see, and the sentence after each rule says which feature breaks when it is
 violated.
 
-Everything here concerns `assets/js/app-modules/00-core.js`. The Pipeline Lab
-does not execute programs and none of this applies to it; see
-[pipeline-lab.md](pipeline-lab.md).
+The MIPS engine in `assets/js/app-modules/00-core.js` executes instructions
+and restores machine state. `assets/js/app-modules/00-mips-history.js` stores
+inverse deltas and manages the backstep window. `00-mips-runtime-state.js`
+encodes saved state and checks incoming register banks, device collections
+and sparse memory. Timing is documented separately
+in [pipeline-lab.md](pipeline-lab.md).
 
 ## Memory
 
@@ -58,6 +61,14 @@ signedness before they reach a register or memory.
 > JavaScript numbers are doubles. An uncoerced result is right for small values
 > and wrong exactly at the boundary the test suite cares about.
 
+### An explicitly written zero can be an instruction
+
+With self-modifying code enabled, a write that leaves a previously unassembled
+text word at zero makes that address executable as `nop`. Its presence uses one
+unit of the sparse memory budget. Backstep restores the presence separately
+from the instruction bytes. Saved states record these addresses when needed.
+Untouched text gaps remain empty, and zero bytes in ordinary data are sparse.
+
 ## Snapshots
 
 ### A snapshot is a read-only view
@@ -90,6 +101,13 @@ handle both.
 Building one performs no I/O and calls nothing in the interface. That is what
 lets the whole engine run under Node in the test suite with no DOM.
 
+### State import validates before applying changes
+
+The engine prepares the memory, devices and program before replacing the
+running state. If the imported virtual files cannot be saved, the machine
+keeps its current state and history. An exported state includes any pending
+external interrupt. Older exports without that field start with none pending.
+
 ## Backstep
 
 ### Backstep replays inverse deltas, not saved states
@@ -102,18 +120,26 @@ those inverses in reverse order.
 > outside the register and memory APIs is not recorded, so backstepping past it
 > silently produces a machine state that never existed.
 
-### The history is bounded, twice
+### The step limit and the memory budget
 
-`maxBacksteps` limits the number of retained steps and
-`maxBackstepHistoryBytes` limits their total size; the smaller limit wins. A
-snapshot reports both `backstepDepth` and `backstepHistoryStartStep`, so a
-consumer can tell how far back the runtime can actually go.
+`maxBacksteps` limits the number of reversible instructions. A snapshot
+reports the oldest available step in `backstepHistoryStartStep` and the
+number of retained steps in `backstepDepth`. Reducing the limit evicts the
+oldest entries. Setting it to zero clears the history.
+
+`backstepHistoryBytes` estimates the memory occupied by the retained deltas.
+`maxBackstepHistoryBytes` sets the reporting budget. A single large write
+can exceed that budget and still be undone within the configured step window.
 
 > **A tool must not claim to rewind further than the runtime can.**
 > `createToolDeltaHistory` follows these fields for exactly this reason; see
 > [tool-api.md](tool-api.md).
 
 ### Syscalls are transactional
+
+`00-mips-syscalls.js` dispatches the service through the engine's memory and
+register APIs. `00-core.js` owns the syscall journal and restores it when a
+service throws, giving the engine control over rollback and exception handling.
 
 `executeSyscall` captures state before dispatching and can roll the whole
 service back. A syscall that suspends for input leaves the machine exactly as it
@@ -129,27 +155,61 @@ Running N steps forwards and then N steps backwards must reproduce the state
 before those steps, exactly - registers, memory, PC, and the runtime's own
 bookkeeping.
 
+When a step changes a virtual file, the engine persists the restored files
+before applying the inverse delta. A storage failure leaves the step in the
+history so the user can retry it.
+
 > This is the property `runtime-regression.test.mjs` and
 > `runtime-memory-invariants.test.mjs` exist to defend. If a change makes it
 > expensive to maintain, the change is wrong, not the invariant.
+
+### Repeated writes preserve the original byte
+
+The journal records each changed address once per transaction. A contiguous
+run stops before the next recorded address, including across the 32-bit
+address boundary. Both Backstep and syscall rollback restore the byte from
+before the first write, even when a later write crosses a recorded run.
+
+### Closing a file preserves the descriptor's bytes
+
+The close syscalls can restore an unchanged descriptor from its virtual
+file. If the file was replaced while the descriptor was open, the journal
+keeps the descriptor's original bytes so Backstep restores both the
+descriptor and its position.
+
+### Virtual file changes commit with browser storage
+
+The engine records a file write in the undo journal after the browser
+accepts it. If storage refuses a Backstep, all simulator state and the
+original history entry are available for retry. The file names used by
+the program are also preserved when the browser reloads the stored files.
 
 ## State import and export
 
 ### Export is complete; import is defensive
 
-`exportRuntimeState` produces everything needed to restore the machine.
-`importRuntimeState` accepts anything at all: state arrives from browser
-storage and user-supplied files, where truncation and corruption are ordinary.
+`exportRuntimeState` includes program data and breakpoints by default.
+Clients can leave either out. An execution plan is included when requested
+alongside the program. Backstep depth is reported, and a successful import
+starts a fresh local history.
+Pending device interrupts travel with the state. Older snapshots without
+that field begin with no pending interrupt.
 
-> **Import must never throw.** It refuses bad input and leaves a usable machine.
-> A raw `TypeError` escaping the importer reaches the user as a blank screen;
-> `robustness-fuzz.test.mjs` drives corrupted payloads through it for this
-> reason, and found exactly that bug on `null`.
+`importRuntimeState` uses `prepareImport` to check the shape and reconstruct
+little-endian memory. The last entry for a repeated word address wins, and
+zero bytes occupy no space. When a saved state includes explicitly written
+zero text words, the engine also checks and accounts for their presence. Older
+states can omit that field. The engine checks the heap boundary and the cost
+of reserved heap space and mapped memory before applying state.
 
 ### A refused import leaves the previous state intact
 
-After rejecting a payload, the engine must still be the machine it was, and a
-valid import must still work afterwards.
+Malformed fields rejected by the shape checks return `false`. Exceeding the
+heap boundary or memory budget raises a runtime error. Both checks precede
+changes to the live program, registers, memory and local revision. The
+engine also prepares saved devices and files before changing the active
+state. If their data is malformed or storage refuses the saved files, the
+import returns `false` and can be retried.
 
 ## Quick reference
 
@@ -164,4 +224,4 @@ valid import must still work afterwards.
 | Steps record inverse deltas | State changed outside the APIs | Backstep produces an impossible state |
 | History bounds are respected | A tool keeping its own unbounded log | A tool rewinds past what the runtime can restore |
 | Syscalls are transactional | Mutating state outside the APIs | A suspended syscall resumes half-applied |
-| Import never throws | Assuming a well-formed payload | Blank screen on a corrupted saved session |
+| Import validates before changing the machine | Applying fields before checking shape and memory limits | A corrupted saved session overwrites the running program |

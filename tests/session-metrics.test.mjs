@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { batchHarness, flushMetrics, memoryStorage } from "./helpers/session-metrics.mjs";
+import { batchHarness, flushMetrics, memoryStorage, responseWithText } from "./helpers/session-metrics.mjs";
 
 test("v4 sends one start only after runtime and script loading both succeed", () => {
   const env = batchHarness();
@@ -388,7 +388,7 @@ test("partial batch acknowledgements clear only accepted reports and quarantine 
     const [current, previous] = JSON.parse(request.body).reports;
     const body = JSON.stringify({ accepted: [{ session: current.session, seq: current.seq }],
       rejected: [{ session: previous.session, seq: previous.seq, status: 400 }] });
-    return Promise.resolve({ status: 200, clone: () => ({ text: async () => body }) });
+    return Promise.resolve(responseWithText(200, body));
   } }); next.ready(); await flushMetrics();
   const entry = next.api.getTransmissions().entries[0];
   assert.equal(entry.status, 200); assert.equal(entry.rejected_reports, 1); assert.equal(entry.error, "Reports rejected");
@@ -485,6 +485,60 @@ test("journal and payload budgets stay bounded through long visits", async () =>
   assert.ok(Buffer.byteLength(JSON.stringify(journal)) <= 256 * 1024);
   assert.ok(journal.every(row => !row.pending && row.status === 503 && row.response.length <= 2048));
   assert.ok(env.sent.every(row => Buffer.byteLength(row.request.body) <= 48 * 1024));
+});
+
+test("an oversized metrics acknowledgement is cancelled and not retained", async () => {
+  let cancelled = false;
+  let delivered = false;
+  const response = {
+    status: 200,
+    headers: { get: () => null },
+    body: { getReader: () => ({
+      async read() {
+        if (delivered) return { done: true };
+        delivered = true;
+        return { done: false, value: new Uint8Array(48 * 1024 + 1) };
+      },
+      async cancel() { cancelled = true; },
+      releaseLock() {}
+    }) }
+  };
+  const env = batchHarness({ fetch: () => Promise.resolve(response) });
+  env.ready();
+  await flushMetrics();
+  const entry = env.api.getTransmissions().entries[0];
+  assert.equal(cancelled, true);
+  assert.equal(entry.status, 200);
+  assert.equal(entry.response, null);
+  assert.equal(entry.error, "Response too large");
+});
+
+test("an oversized close acknowledgement does not resend the accepted report as a beacon", async () => {
+  let cancelled = false;
+  let delivered = false;
+  const oversized = {
+    status: 200,
+    headers: { get: () => null },
+    body: { getReader: () => ({
+      async read() {
+        if (delivered) return { done: true };
+        delivered = true;
+        return { done: false, value: new Uint8Array(48 * 1024 + 1) };
+      },
+      async cancel() { cancelled = true; },
+      releaseLock() {}
+    }) }
+  };
+  const env = batchHarness({ beacon: true, fetch: (_url, request) => JSON.parse(request.body).phase === "close"
+    ? Promise.resolve(oversized) : Promise.resolve(responseWithText(204)) });
+  env.ready();
+  await flushMetrics();
+  env.emit("pagehide");
+  await flushMetrics();
+  const close = env.api.getTransmissions().entries.find(entry => entry.phase === "close");
+  assert.equal(cancelled, true);
+  assert.equal(close.error, "Response too large");
+  assert.equal(env.beacons.length, 0);
 });
 
 test("unavailable storage never breaks batched collection and marketing pages emit nothing", () => {

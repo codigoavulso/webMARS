@@ -12,26 +12,10 @@
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import test from "node:test";
-import vm from "node:vm";
 import { resolve } from "node:path";
+import test from "node:test";
 import { projectRoot } from "./helpers/engines.mjs";
-
-async function loadCore() {
-  const source = await readFile(resolve(projectRoot, "tools/pipeline-lab.js"), "utf8");
-  const context = vm.createContext({});
-  vm.runInContext(source, context, { filename: "tools/pipeline-lab.js" });
-  return context.MarsPipelineLabCore;
-}
-
-function rows(statements, base = 0x00400000) {
-  return statements.map((basic, index) => ({
-    basic,
-    index,
-    address: base + index * 4,
-    addressHex: `0x${(base + index * 4).toString(16).padStart(8, "0")}`
-  }));
-}
+import { loadCore, rows } from "./helpers/pipeline.mjs";
 
 // The stage each instruction occupied, per cycle, as the book draws it.
 // Rebuilt in this realm: an array produced by the vm's own `map` is structurally

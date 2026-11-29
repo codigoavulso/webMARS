@@ -2,14 +2,17 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import test from "node:test";
-import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import vm from "node:vm";
-import { collectFindings } from "../scripts/check-i18n-coverage.mjs";
+import { collectFindings, listRuntimeScripts, readCatalogKeys } from "../scripts/check-i18n-coverage.mjs";
+import { loadCatalog, placeholders } from "../scripts/locale-catalogs.mjs";
 import { cleanWorkspace } from "../scripts/clean-workspace.mjs";
+import { listSourceFiles } from "../scripts/source-files.mjs";
+import { copyFixtureScripts } from "./helpers/script-fixture.mjs";
 import {
   collectReleaseInputs,
   collectTreeFiles,
@@ -19,7 +22,7 @@ import {
 
 const run = promisify(execFile);
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const expectedReleaseVersion = "0.7.5";
+const { version: expectedReleaseVersion } = JSON.parse(await readFile(resolve(projectRoot, "package.json"), "utf8"));
 const languages = [
   "en", "es", "pt", "zh", "hi", "ar", "fr", "bn", "ru", "id",
   "de", "ja", "ko", "tr", "vi", "ur", "it", "pl", "fa", "th"
@@ -63,15 +66,10 @@ async function writeMutationFixture(root, failingBaseline = false) {
   }
 }
 
-async function writeMutationScript(root, transform = (source) => source) {
-  const source = await readFile(resolve(projectRoot, "scripts", "mutation-test.mjs"), "utf8");
-  const rooted = source.replace(
-    'const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");',
-    `const projectRoot = ${JSON.stringify(root)};`
-  );
-  assert.notEqual(rooted, source, "the mutation helper must resolve its own project root");
-  const script = resolve(root, "mutation-test.mjs");
-  await writeFile(script, transform(rooted), "utf8");
+async function writeMutationScript(root, transform) {
+  await copyFixtureScripts(root);
+  const script = resolve(root, "scripts/mutation-test.mjs");
+  if (transform) await writeFile(script, transform(await readFile(script, "utf8")), "utf8");
   return script;
 }
 
@@ -90,57 +88,12 @@ async function exists(path) {
   }
 }
 
-async function walk(directory) {
-  const entries = await readdir(directory, { withFileTypes: true });
-  const files = [];
-  for (const entry of entries) {
-    if (
-      entry.name === ".git"
-      || entry.name === "dist"
-      || entry.name === "node_modules"
-      || entry.name === "test-results"
-    ) continue;
-    const path = resolve(directory, entry.name);
-    if (entry.isDirectory()) files.push(...await walk(path));
-    else files.push(path);
-  }
-  return files;
-}
-
-async function loadCatalog(language, englishCatalog = {}) {
-  const source = await readFile(resolve(projectRoot, "assets", "js", "i18n", `${language}.js`), "utf8");
-  let registered = null;
-  const i18n = {
-    getCatalog(requestedLanguage) {
-      return requestedLanguage === "en" ? { ...englishCatalog } : null;
-    },
-    registerLanguage(registeredLanguage, catalog) {
-      assert.equal(registeredLanguage, language);
-      registered = { ...catalog };
-    }
-  };
-  const context = {
-    window: { WebMarsI18n: i18n },
-    globalThis: { WebMarsI18n: i18n }
-  };
-  vm.runInNewContext(source, context, { filename: `${language}.js` });
-  assert.ok(registered, `${language} did not register an i18n catalog`);
-  return registered;
-}
-
-function placeholders(value) {
-  return [...String(value).matchAll(/\{([a-zA-Z0-9_]+)\}/g)]
-    .map((match) => match[1])
-    .sort();
-}
-
 test("the release version is coherent across runtime and release metadata", async () => {
-  const packageJson = JSON.parse(await readFile(resolve(projectRoot, "package.json"), "utf8"));
   const packageLock = JSON.parse(await readFile(resolve(projectRoot, "package-lock.json"), "utf8"));
   const appVersion = await readFile(resolve(projectRoot, "assets", "js", "app-version.js"), "utf8");
   const readme = await readFile(resolve(projectRoot, "README.md"), "utf8");
 
-  assert.equal(packageJson.version, expectedReleaseVersion);
+  assert.match(expectedReleaseVersion, /^\d+\.\d+\.\d+$/);
   assert.equal(packageLock.version, expectedReleaseVersion);
   assert.equal(packageLock.packages?.[""]?.version, expectedReleaseVersion);
   assert.match(appVersion, new RegExp(`APP_VERSION\\s*=\\s*"${expectedReleaseVersion.replaceAll(".", "\\.")}"`));
@@ -183,6 +136,7 @@ test("workspace cleanup previews first and preserves source, current ZIPs and un
     "dist/notes.txt", "docs/coverage-report.md", "test-results/preview.sqlite3"];
   const removable = ["dist/webmars-9.8.6/index.html", "dist/webmars-9.8.6.zip",
     "dist/webmars-9.8.6.zip.sha256", "dist/webmars-9.8.7/index.html",
+    "dist/webmars-9.8.7-rc.1/index.html", "dist/webmars-9.8.7-rc.1.zip", "dist/webmars-9.8.7-rc.1.zip.sha256",
     "manual/dist/index.html", "coverage/raw/old.json", "tmp/pdfs/page-1.png", "hs_err_pid123.log"];
   try {
     await fixture("package.json", JSON.stringify({ version: "9.8.7" }));
@@ -235,18 +189,12 @@ test("workspace cleanup refuses a nested Git checkout in a generated directory",
 test("changelog --check fails while any locale still needs to be cut", async () => {
   const sandbox = await mkdtemp(resolve(tmpdir(), "webmars-changelog-check-"));
   try {
-    const source = await readFile(resolve(projectRoot, "scripts", "cut-changelog.mjs"), "utf8");
-    const patched = source.replace(
-      'const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");',
-      `const projectRoot = ${JSON.stringify(sandbox)};`
-    );
-    assert.notEqual(patched, source, "the changelog helper must resolve its own project root");
-    const script = resolve(sandbox, "cut-changelog.mjs");
-    await writeFile(script, patched, "utf8");
+    const script = resolve(sandbox, "scripts/cut-changelog.mjs");
+    await copyFixtureScripts(sandbox);
 
     await writeChangelogFixture(sandbox, "es");
     await assert.rejects(
-      () => run("node", [script, "9.8.7", "--check"]),
+      () => run(process.execPath, [script, "9.8.7", "--check"]),
       (error) => {
         assert.equal(error.code, 1);
         assert.match(error.stdout, /es: would cut/);
@@ -256,14 +204,14 @@ test("changelog --check fails while any locale still needs to be cut", async () 
     );
 
     await writeChangelogFixture(sandbox);
-    const { stdout } = await run("node", [script, "9.8.7", "--check"]);
+    const { stdout } = await run(process.execPath, [script, "9.8.7", "--check"]);
     assert.match(stdout, /All changelogs are already cut/);
   } finally {
     await rm(sandbox, { recursive: true, force: true });
   }
 });
 
-test("mutation testing aborts on a broken baseline before writing a mutant", async () => {
+test("mutation testing runs its baseline even when called by a test worker and aborts before mutation on failure", async () => {
   const sandbox = await mkdtemp(resolve(tmpdir(), "webmars-mutation-baseline-"));
   try {
     await writeMutationFixture(sandbox, true);
@@ -274,7 +222,7 @@ test("mutation testing aborts on a broken baseline before writing a mutant", asy
     const script = await writeMutationScript(sandbox);
     await assert.rejects(
       () => run(process.execPath, [script, "--id", "core-signextend-off", "--no-write"], {
-        env: standaloneNodeEnvironment()
+        env: { ...process.env, NODE_TEST_CONTEXT: "child-v8" }
       }),
       (error) => {
         assert.equal(error.code, 1);
@@ -552,12 +500,13 @@ test("build stamps use Lisbon release time with zero padding and a 24-hour clock
 });
 
 test("release tree has no obsolete runtime or transient generated artifacts", async () => {
-  const files = (await walk(projectRoot))
+  const files = (await listSourceFiles())
     .map((path) => relative(projectRoot, path).replaceAll("\\", "/"));
   const gitignore = await readFile(resolve(projectRoot, ".gitignore"), "utf8");
 
   const forbidden = files.filter((path) => (
     path.startsWith("wasm/")
+    || path.startsWith(".openclaw/")
     || /^assets\/js\/app-modules\/00-core-wasm-/i.test(path)
     || /^tmp[_-].*\.generated\.[a-z0-9]+$/i.test(path)
     || /\.(?:bak|orig|rej|tmp)$/i.test(path)
@@ -644,18 +593,18 @@ test("the Online menu exposes Cloud and the Public Library", async () => {
 });
 
 test("no i18n catalog declares the same key twice", async () => {
-  // A repeated key is silently dropped by the object literal, so a translation
-  // can be edited in the file and still never reach the UI.
   for (const language of languages) {
     const source = await readFile(resolve(projectRoot, "assets", "js", "i18n", `${language}.js`), "utf8");
+    const keyPattern = language === "en"
+      ? /^[ \t]*\[?("(?:[^"\\]|\\.)*")(?=,|$)/gm
+      : /^[ \t]*,?[ \t]*("(?:[^"\\]|\\.)*")\s*:/gm;
+    const declared = [...source.matchAll(keyPattern)].map(match => JSON.parse(match[1]));
     const seen = new Set();
-    const duplicated = [];
-    for (const match of source.matchAll(/^\s*"((?:[^"\\]|\\.)*)":/gm)) {
-      const key = match[1];
-      if (seen.has(key)) duplicated.push(key);
-      else seen.add(key);
+    for (const key of declared) {
+      assert.ok(!seen.has(key), `${language}.js repeats ${JSON.stringify(key)}`);
+      seen.add(key);
     }
-    assert.deepEqual(duplicated, [], `${language}.js repeats these keys`);
+    assert.deepEqual(seen, await readCatalogKeys(language), `${language}.js key scan missed an entry`);
   }
 });
 
@@ -664,8 +613,8 @@ test("generated localizations contain no internal translation markers", async ()
   for (const language of localizedLanguages) {
     const roots = [
       resolve(projectRoot, "assets", "js", "i18n", `${language}.js`),
-      ...await walk(resolve(projectRoot, "examples", language)),
-      ...await walk(resolve(projectRoot, "help", language))
+      ...await listSourceFiles(resolve(projectRoot, "examples", language)),
+      ...await listSourceFiles(resolve(projectRoot, "help", language))
     ];
     for (const path of roots) {
       const extension = path.slice(path.lastIndexOf(".")).toLowerCase();
@@ -861,7 +810,6 @@ test("direct links and Welcome run before cloud authentication is restored after
     "utf8"
   );
 
-  assert.match(source, /credentials:\s*"include"/);
   assert.match(
     source,
     /void handleLaunchRoute\(\)\.then\(\(handled\) => \{\s*if \(!handled\) showWelcomeOnFirstVisit\(\);\s*\}\);[\s\S]*?void refreshCloudSession\(\{\s*silent:\s*true,\s*syncProjects:\s*true,\s*postSyncStatus:\s*false,\s*syncReason:\s*"startup"\s*\}\);/
@@ -905,7 +853,6 @@ test("release packaging and CI use the supported public commands", async () => {
     "utf8"
   );
   const packageScript = await readFile(resolve(projectRoot, "scripts", "package-release.mjs"), "utf8");
-  const validateScript = await readFile(resolve(projectRoot, "scripts", "validate.mjs"), "utf8");
 
   assert.equal(packageJson.scripts?.["package:release"], "node scripts/package-release.mjs");
   assert.match(workflow, /\brun:\s*npm ci\b/);
@@ -914,7 +861,8 @@ test("release packaging and CI use the supported public commands", async () => {
   assert.match(workflow, /\buses:\s*actions\/upload-artifact@v7\b/);
   assert.match(workflow, /\buses:\s*actions\/setup-node@v7\b/);
   assert.match(workflow, /\bnode-version:\s*24\b/);
-  assert.match(validateScript, /args:\s*\["test"\]/, "validate must run the complete npm test suite");
+  assert.equal(packageJson.scripts.validate, "node scripts/validate.mjs");
+  assert.equal(packageJson.scripts.test, "node scripts/run-tests.mjs");
   assert.match(packageScript, /\bvalidateZipArchive\b/);
 });
 
@@ -940,28 +888,30 @@ test("the deployment package carries the independently versioned Manual it links
   }
 });
 
-test("the validation runner invokes npm safely on Windows", async () => {
-  const { resolveNpmTestCommand } = await import("../scripts/validate.mjs");
-  const npmCli = "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js";
-  const viaNpm = resolveNpmTestCommand({
-    platform: "win32",
-    execPath: "C:\\Program Files\\nodejs\\node.exe",
-    npmExecPath: npmCli
-  });
+test("validation checks the source then runs all discovered suites with the current Node", async (t) => {
+  const root = await mkdtemp(resolve(tmpdir(), "webmars validation "));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(resolve(root, "scripts"));
+  await mkdir(resolve(root, "tests"));
+  for (const name of ["validate.mjs", "run-tests.mjs"]) {
+    await copyFile(resolve(projectRoot, "scripts", name), resolve(root, "scripts", name));
+  }
 
-  assert.equal(viaNpm.command, "C:\\Program Files\\nodejs\\node.exe");
-  assert.deepEqual(viaNpm.args, [npmCli, "test"]);
-  assert.notEqual(viaNpm.command, "npm.cmd", "Windows must not spawn a .cmd file directly");
-
-  const directNode = resolveNpmTestCommand({
-    platform: "win32",
-    execPath: "C:\\Program Files\\nodejs\\node.exe",
-    npmExecPath: ""
+  const runValidation = () => run(process.execPath, [resolve(root, "scripts/validate.mjs")], {
+    env: { ...standaloneNodeEnvironment(), npm_execpath: "missing-npm.js" }
   });
-  assert.deepEqual(directNode, {
-    command: "cmd.exe",
-    args: ["/d", "/s", "/c", "npm.cmd test"]
-  });
+  const checker = resolve(root, "scripts/check-static.mjs");
+  await writeFile(checker, 'console.log("source checked")');
+  for (const name of ["first", "second"]) {
+    await writeFile(resolve(root, "tests", `${name}.test.mjs`), `console.log("${name} executed")`);
+  }
+  const { stdout } = await runValidation();
+  assert.match(stdout, /source checked[\s\S]*first executed/);
+  assert.match(stdout, /second executed/);
+  await writeFile(resolve(root, "tests/second.test.mjs"), "throw new Error('failed suite')");
+  await assert.rejects(runValidation(), (error) => error.code === 1 && error.stdout.includes("failed suite"));
+  await writeFile(checker, "process.exit(29)");
+  await assert.rejects(runValidation(), (error) => error.code === 29 && !error.stdout.includes("executed"));
 });
 
 test("the theme follows the browser by default and resolves through shared tokens", async () => {
@@ -1009,7 +959,7 @@ test("the theme follows the browser by default and resolves through shared token
 
 test("interface colors resolve through theme tokens instead of literals", async () => {
   const themedSources = [
-    "assets/js/app-modules/10-ui.js",
+    "assets/css/styles.css",
     "assets/js/app-modules/11-ui-file-manager.js",
     "assets/js/app-modules/15-help-system.js",
     "assets/js/app-modules/18-runtime-browser-storage.js"
@@ -1020,9 +970,10 @@ test("interface colors resolve through theme tokens instead of literals", async 
 
   for (const relativePath of themedSources) {
     const source = await readFile(resolve(projectRoot, relativePath), "utf8");
-    const styleBlocks = [...source.matchAll(/style\.textContent = `(?<css>[\s\S]*?)`;/g)]
-      .map((match) => match.groups.css);
-    assert.ok(styleBlocks.length > 0, `${relativePath} declares no injected stylesheet`);
+    const styleBlocks = relativePath.endsWith(".css")
+      ? [source.replace(/^:root(?:\[data-theme="dark"\])? \{[\s\S]*?^\}/gm, "")]
+      : [...source.matchAll(/style\.textContent = `(?<css>[\s\S]*?)`;/g)].map((match) => match.groups.css);
+    assert.ok(styleBlocks.some((css) => css.trim()), `${relativePath} declares no interface styles`);
 
     for (const css of styleBlocks) {
       const literals = [...css.matchAll(/#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)/g)]
@@ -1034,39 +985,9 @@ test("interface colors resolve through theme tokens instead of literals", async 
 });
 
 test("every translatable runtime message has a catalog entry in all languages", async () => {
-  // Message keys reach the catalogs as decoded strings, so catalog keys are
-  // decoded too: comparing raw source text would never match a key holding an
-  // escape such as \n.
-  function catalogKeys(source) {
-    const keys = new Set();
-    for (const match of source.matchAll(/^\s+"((?:[^"\\]|\\.)*)"\s*:/gm)) {
-      try {
-        keys.add(JSON.parse(`"${match[1]}"`));
-      } catch {
-        keys.add(match[1]);
-      }
-    }
-    return keys;
-  }
-
   const catalogs = {};
   for (const language of ["en", "pt", "es"]) {
-    catalogs[language] = catalogKeys(
-      await readFile(resolve(projectRoot, `assets/js/i18n/${language}.js`), "utf8")
-    );
-  }
-
-  async function collectSources(directory, found = []) {
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
-      const full = resolve(directory, entry.name);
-      if (entry.isDirectory()) {
-        if (["dist", "node_modules", ".git", "i18n", "tests", "scripts", "docs", "manual"].includes(entry.name)) continue;
-        await collectSources(full, found);
-      } else if (entry.name.endsWith(".js")) {
-        found.push(full);
-      }
-    }
-    return found;
+    catalogs[language] = await readCatalogKeys(language);
   }
 
   const translatingCalls = [
@@ -1078,7 +999,7 @@ test("every translatable runtime message has a catalog entry in all languages", 
   );
 
   const missing = [];
-  for (const file of await collectSources(projectRoot)) {
+  for (const file of await listRuntimeScripts()) {
     const source = await readFile(file, "utf8");
     for (const match of source.matchAll(callPattern)) {
       let key;

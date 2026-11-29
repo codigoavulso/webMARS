@@ -57,30 +57,7 @@ webMARS moves the learning environment to the browser while retaining the visibi
 
 ### Interactive tools and devices
 
-webMARS currently includes 20 browser-native tools:
-
-- BHT Simulator
-- Bitmap Display
-- Bitmap Terminal Tool
-- Data Cache Simulator
-- Digital Lab Sim
-- Floating Point Representation
-- Instruction Counter
-- Instruction Statistics
-- Introduction to Tools
-- Keyboard and Display MMIO Simulator
-- Mars Bot
-- Memory Reference Visualization
-- MIPS X-Ray
-- Register Watch (example)
-- Pipeline Lab
-- Scavenger Hunt
-- Screen Magnifier
-- Stack Visualizer
-- System Clock and Timer
-- TTY Device + ANSI Terminal
-
-The device model includes external interrupts for the timer, keyboard, display, and hexadecimal keypad. Tool state is synchronized with execution, and stateful tools participate in backstep where applicable.
+Students can follow instructions through a pipeline, watch the stack grow, or draw on a memory-mapped display. Tool state follows the program as it runs, and tools with reversible state can follow it backwards. See the [tool guide](../README.md#a-lab-full-of-tools) and [tool catalog](../tools/tools.json).
 
 ### Learning content
 
@@ -186,25 +163,13 @@ webMARS is not positioned for production firmware validation, performance predic
 
 ## Technical overview
 
-- **Application model:** static single-page web application.
-- **Runtime:** one independent JavaScript assembler and simulator core; no native or WebAssembly execution backend.
-- **Architecture:** educational MIPS32, little-endian memory, COP0/COP1, exceptions, external interrupts, and configurable memory maps.
-- **Default addresses:** user text at `0x00400000`, static data at `0x10010000`, heap at `0x10040000`, exception handler at `0x80000180`, and MMIO at `0xffff0000`.
-- **Memory:** sparse allocation with a selectable practical limit from 0.25 to 2 GiB.
-- **Backstep:** configurable from 0 to 1,000,000 steps, bounded by a memory budget and stored as inverse deltas.
-- **Compiler:** teaching-focused Mini-C/C0 and C1-NATIVE profiles generating MIPS assembly with the o32 calling convention.
-- **Tool architecture:** dynamically registered browser tools receive compact runtime event batches and synchronized snapshots.
-- **Persistence:** local browser storage by default, with optional configurable cloud synchronization.
-- **Quality controls:** automated regression suites and reproducible conformance, coverage, mutation, benchmark and accessibility evidence. See `docs/evidence.md` for current measurements and limitations.
-- **Distribution:** MIT-licensed project distributed as static files; historical MARS material retains its original attribution and licensing.
+The [technical summary](technical-summary.md) describes the implementation and its scope. The [evidence index](evidence.md) links to current measurements and their limits.
 
 ## Privacy and deployment message
 
 webMARS is local-first. Source files, settings, virtual files, recovery state, and benchmark measurements remain on the device unless the user explicitly invokes cloud functionality. The product contains no advertising.
 
-First-party statistics are collected automatically on the official installation, independently of interface preferences. They measure visits, product resources and approximate active time, excluding source code and account identifiers. Their explanation is in the Help/About privacy area and public privacy pages. See `docs/usage-metrics.md` for the schema, retention and limitations. Hosting access logs are separate.
-
-A separate automatic heartbeat for the official installation sends only cumulative active seconds every 60 seconds while the app is visible, including when another tab or window has focus. It has no identifier, cookie or browser storage and does not display a prompt. The collector aggregates duration samples by UTC day and minute bucket; it cannot count unique visitors or measure completed-session duration from these samples.
+The official installation describes its automatic first-party statistics in Help/About and the [usage metrics guide](usage-metrics.md).
 
 Institutions can deploy it as a static site on an internal server or public host. The application does not require a database for local use. Optional cloud project features communicate only with the server configured for that purpose.
 
@@ -245,7 +210,7 @@ Write, assemble, run, and debug MIPS32 programs directly in your browser. Explor
 
 ### Short product description
 
-webMARS is a free, open-source, browser-native MIPS32 learning environment inspired by MARS 4.5. It combines an assembler, JavaScript simulator, debugger, Mini-C compiler, 20 interactive tools, curated examples, twenty-language interface and help, persistent projects, and responsive desktop/mobile workflows. Permanent links, versioned publications and a Teacher Kit support classroom use.
+webMARS is a free, open-source, browser-native MIPS32 learning environment inspired by MARS 4.5. It combines an assembler, JavaScript simulator, debugger, Mini-C compiler, interactive tools, curated examples, twenty-language interface and help, persistent projects, and responsive desktop/mobile workflows. Permanent links, versioned publications and a Teacher Kit support classroom use.
 
 ### Institutional description
 

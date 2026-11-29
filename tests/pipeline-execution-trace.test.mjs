@@ -15,40 +15,11 @@
 // not produce, which is worse than showing none.
 
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
-import vm from "node:vm";
-import { resolve } from "node:path";
-import { projectRoot } from "./helpers/engines.mjs";
-
-const pipelineLabPath = resolve(projectRoot, "tools/pipeline-lab.js");
-
-async function loadCore() {
-  const source = await readFile(pipelineLabPath, "utf8");
-  const context = vm.createContext({});
-  vm.runInContext(source, context, { filename: "tools/pipeline-lab.js" });
-  return context.MarsPipelineLabCore;
-}
-
-// Objects built inside the VM realm are structurally equal but not
-// prototype-equal, so comparisons round-trip through JSON first.
-function plain(value) {
-  return JSON.parse(JSON.stringify(value));
-}
-
-const BASE = 0x00400000;
-
-function rows(statements) {
-  return statements.map((basic, index) => ({
-    basic,
-    index,
-    address: BASE + index * 4,
-    addressHex: `0x${(BASE + index * 4).toString(16).padStart(8, "0")}`
-  }));
-}
+import { loadCore, plain, rows } from "./helpers/pipeline.mjs";
 
 function at(index) {
-  return BASE + index * 4;
+  return 0x00400000 + index * 4;
 }
 
 // A counted loop: three iterations, so the backward branch is taken twice and

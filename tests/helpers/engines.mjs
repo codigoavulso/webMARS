@@ -1,18 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { startupStages } from "../../assets/js/startup.mjs";
 
-export const projectRoot = resolve(new URL("../..", import.meta.url).pathname.replace(/^\/(?:([A-Za-z]:))/, "$1"));
+export const projectRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
-const coreScripts = [
-  "assets/js/app-modules/00-i18n.js",
-  "assets/js/reference/pseudo-ops.generated.js",
-  "assets/js/reference/instructions.generated.js",
-  "assets/js/reference/syscalls.generated.js",
-  "assets/js/i18n/en.js",
-  "assets/js/app-modules/00-core-store.js",
-  "assets/js/app-modules/00-core.js"
-];
+const coreScripts = [...startupStages.engine.sources, "assets/js/i18n/en.js"];
 
 function createLocalStorage() {
   const values = new Map();
@@ -32,20 +26,23 @@ function createLocalStorage() {
   };
 }
 
-async function createCoreContext(environment = {}) {
-  const sandbox = {
+export async function loadScripts(paths, sandbox = {}) {
+  sandbox.window = sandbox;
+  const context = vm.createContext(sandbox);
+  for (const filename of paths) {
+    const source = await readFile(resolve(projectRoot, filename), "utf8");
+    vm.runInContext(source, context, { filename });
+  }
+  return context;
+}
+
+function createCoreContext(environment = {}) {
+  return loadScripts(coreScripts, {
     console,
     localStorage: environment.localStorage || createLocalStorage(),
     setTimeout,
     clearTimeout
-  };
-  sandbox.window = sandbox;
-  const context = vm.createContext(sandbox);
-  for (const relativePath of coreScripts) {
-    const source = await readFile(resolve(projectRoot, relativePath), "utf8");
-    vm.runInContext(source, context, { filename: relativePath });
-  }
-  return context;
+  });
 }
 
 export async function createJavaScriptEngine(options = {}, environment = {}) {
@@ -54,36 +51,39 @@ export async function createJavaScriptEngine(options = {}, environment = {}) {
   return vm.runInContext("createMarsEngine(__webMarsTestOptions)", context);
 }
 
+export async function loadMipsHistory() {
+  const context = await loadScripts(["assets/js/app-modules/00-mips-history.js"]);
+  return context.WebMarsModules.mipsHistory;
+}
+
 export async function loadInitialSource() {
   const context = await createCoreContext();
   return vm.runInContext("INITIAL_SOURCE", context);
 }
 
+export async function loadExampleCatalog(dependencies) {
+  const { WebMarsModules } = await loadScripts([
+    "assets/js/app-modules/19-http-response.js",
+    "assets/js/app-modules/19-public-library.js",
+    "assets/js/app-modules/19-example-catalog.js"
+  ], { URL, URLSearchParams, TextDecoder });
+  return WebMarsModules.createExampleCatalog({ publicLibrary: WebMarsModules.publicLibrary, ...dependencies });
+}
+
 export async function loadRuntimeSettings() {
-  const sandbox = {};
-  sandbox.window = sandbox;
-  const context = vm.createContext(sandbox);
-  const source = await readFile(resolve(projectRoot, "assets/js/app-modules/19-runtime-settings.js"), "utf8");
-  vm.runInContext(source, context, { filename: "19-runtime-settings.js" });
-  return sandbox.WebMarsModules.runtimeSettings;
+  const context = await loadScripts(["assets/js/app-modules/19-runtime-settings.js"]);
+  return context.WebMarsModules.runtimeSettings;
 }
 
 export async function loadRuntimeBenchmarks() {
-  const sandbox = {};
-  sandbox.window = sandbox;
-  const context = vm.createContext(sandbox);
-  const source = await readFile(resolve(projectRoot, "assets/js/app-modules/19-runtime-benchmarks.js"), "utf8");
-  vm.runInContext(source, context, { filename: "19-runtime-benchmarks.js" });
-  return sandbox.WebMarsModules.runtimeBenchmarks;
+  const context = await loadScripts(["assets/js/app-modules/19-runtime-benchmarks.js"]);
+  return context.WebMarsModules.runtimeBenchmarks;
 }
 
 export async function loadMiniCCompiler() {
-  const sandbox = { console };
-  sandbox.window = sandbox;
-  const context = vm.createContext(sandbox);
-  const source = await readFile(resolve(projectRoot, "assets/js/app-modules/17-mini-c-compiler.js"), "utf8");
-  const metadata = await readFile(resolve(projectRoot, "assets/js/app-modules/17-mini-c-interface.js"), "utf8");
-  vm.runInContext(metadata, context, { filename: "17-mini-c-interface.js" });
-  vm.runInContext(source, context, { filename: "17-mini-c-compiler.js" });
-  return sandbox.WebMarsModules.miniCCompiler;
+  const context = await loadScripts([
+    "assets/js/app-modules/17-mini-c-interface.js",
+    ...startupStages.compiler.sources
+  ], { console });
+  return context.WebMarsModules?.miniCCompiler || context.MiniCCompiler;
 }

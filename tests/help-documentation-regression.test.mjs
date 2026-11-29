@@ -2,10 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { access, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { loadScripts, projectRoot } from "./helpers/engines.mjs";
 
-const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const helpBase = resolve(projectRoot, "help");
 const helpSystemPath = resolve(projectRoot, "assets", "js", "app-modules", "15-help-system.js");
 const locales = [
@@ -22,22 +21,23 @@ async function exists(path) {
   }
 }
 
-function currentHelpHtmlFiles(helpSystem) {
-  return [...new Set([
-    ...[...helpSystem.matchAll(/file:\s*"([^"]+\.html)"/g)].map((match) => match[1]),
-    "about-card.html"
-  ])];
-}
+const { WebMarsModules } = await loadScripts(["assets/js/app-modules/15-help-resources.js"]);
+const loadText = path => readFile(resolve(projectRoot, path), "utf8");
+const help = WebMarsModules.createHelpResources({ getLanguage: () => "en", loadText });
+const htmlFiles = [...new Set([
+  ...help.sections.flatMap(section => section.pages.filter(page => page.type === "html").map(page => page.file)),
+  "about-card.html"
+])];
 
 test("every localized in-app help page exists and uses current branding", async () => {
   const helpSystem = await readFile(helpSystemPath, "utf8");
-  const htmlFiles = currentHelpHtmlFiles(helpSystem);
   const functionalFiles = htmlFiles.filter((file) => file !== "MIPSInstructionSetSong.html");
 
   assert.ok(htmlFiles.length >= 16, "expected the complete localized help page catalogue");
   assert.match(helpSystem, /const MARS_HELP_TITLE = "webMARS Help"/);
-  assert.match(helpSystem, /label: "Mini-C"/);
-  assert.match(helpSystem, /label: "Workspace"/);
+  const workspace = help.getSection("mars");
+  assert.equal(workspace.label, "Workspace");
+  assert.equal(help.getPage(workspace, "command").label, "Mini-C");
   assert.match(
     helpSystem,
     /WebMarsAppVersion\?\.applyVersionTokens\?\.\(doc\)/,
@@ -76,9 +76,6 @@ test("every localized in-app help page exists and uses current branding", async 
 });
 
 test("all local links and assets in localized help resolve", async () => {
-  const helpSystem = await readFile(helpSystemPath, "utf8");
-  const htmlFiles = currentHelpHtmlFiles(helpSystem);
-
   for (const locale of locales) {
     for (const file of htmlFiles) {
       const path = resolve(helpBase, locale, file);
@@ -98,8 +95,7 @@ test("all local links and assets in localized help resolve", async () => {
 });
 
 test("localized pages preserve the English document structure", async () => {
-  const helpSystem = await readFile(helpSystemPath, "utf8");
-  const files = currentHelpHtmlFiles(helpSystem).filter((file) => file !== "MIPSInstructionSetSong.html");
+  const files = htmlFiles.filter((file) => file !== "MIPSInstructionSetSong.html");
   const structuralTags = ["h1", "h2", "h3", "table", "pre"];
 
   for (const file of files) {
@@ -121,7 +117,10 @@ test("localized pages preserve the English document structure", async () => {
 test("localized reference metadata has parity and points at active JavaScript sources", async () => {
   const references = new Map();
   for (const locale of locales) {
-    const reference = JSON.parse(await readFile(resolve(helpBase, locale, "help-reference.json"), "utf8"));
+    const resources = WebMarsModules.createHelpResources({ getLanguage: () => locale, loadText });
+    const reference = await resources.getReference();
+    assert.deepEqual(JSON.parse(JSON.stringify(reference)), JSON.parse(await loadText(`./help/${locale}/help-reference.json`)));
+    for (const page of htmlFiles) assert.equal(await resources.resolvePath(page), `./help/${locale}/${page}`);
     references.set(locale, reference);
     assert.equal(reference.source.basicInstructions, "../../assets/js/reference/instructions.generated.js");
     assert.equal(reference.source.extendedInstructions, "../../assets/js/reference/pseudo-ops.generated.js");
@@ -135,6 +134,96 @@ test("localized reference metadata has parity and points at active JavaScript so
     assert.equal(reference.extendedInstructions.length, english.extendedInstructions.length, `${locale} pseudo instruction count`);
     assert.equal(reference.directives.length, english.directives.length, `${locale} directive count`);
   }
+});
+
+test("help resolves locale directories and preserves already-resolved document URLs", async () => {
+  let language = "pt-BR";
+  let requests = 0;
+  const resources = WebMarsModules.createHelpResources({ getLanguage: () => language, async loadText(path) {
+    assert.equal(path, "./help/languages.json");
+    requests += 1;
+    return '\uFEFF{"defaultLanguage":"en","languages":["en",{"lang":"pt-PT","path":"portugues"}]}';
+  } });
+  const absolute = "https://school.example/lab/help/fr/info.html?b=123#details";
+  assert.equal(await resources.resolvePath(absolute), absolute);
+  assert.equal(await resources.resolvePath("./help/fr/info.html?b=123#details", { alreadyResolved: true }), "./help/fr/info.html?b=123#details");
+  assert.equal(await resources.resolvePath("./manual/index.html#inicio"), "./manual/index.html#inicio");
+  assert.equal(requests, 0);
+  assert.equal(await resources.resolvePath("./help/en/info.html#details"), "./help/portugues/info.html#details");
+  language = "pt-PT";
+  assert.equal(await resources.resolvePath("help\\en\\SyscallHelp.html"), "./help/portugues/SyscallHelp.html");
+  language = "unknown";
+  assert.equal(await resources.resolvePath("info.html"), "./help/en/info.html");
+  assert.equal(requests, 1);
+  const section = resources.getSection("nonexistent");
+  assert.equal(section.id, "webmars");
+  assert.equal(resources.getPage(section, "nonexistent").id, "info");
+});
+
+test("help links block active schemes and isolate external named windows", async () => {
+  const helpSystem = await readFile(helpSystemPath, "utf8");
+  const classifierSource = helpSystem.match(/  function classifyHelpLink\(anchor, resolvedUrl\) \{[\s\S]*?\n  \}/)?.[0];
+  const openerSource = helpSystem.match(/  function openExternalHelpLink\(resolvedUrl, anchor\) \{[\s\S]*?\n  \}/)?.[0];
+  assert.ok(classifierSource, "help link classification is available");
+  assert.ok(openerSource, "external help link handling is available");
+  assert.match(helpSystem, /const disposition = classifyHelpLink\(anchor, resolved\);/);
+  assert.match(helpSystem, /if \(disposition !== "internal"\) \{/);
+  assert.match(helpSystem, /if \(disposition === "external"\) openExternalHelpLink\(resolved, anchor\);/);
+
+  const context = vm.createContext({
+    URL,
+    HTMLAnchorElement: class HTMLAnchorElement {
+      constructor({ target = "", download = false } = {}) { this.target = target; this.download = download; }
+      getAttribute(name) { return name === "target" ? this.target : null; }
+      hasAttribute(name) { return name === "download" && this.download; }
+    },
+    window: {
+      location: { origin: "https://webmars.example", href: "https://webmars.example/help/en/info.html" },
+      open(href, target, features) {
+        this.lastOpen = { href, target, features };
+        return { focus() {} };
+      }
+    }
+  });
+  vm.runInContext(`${classifierSource}\n${openerSource}`, context);
+  const classify = context.classifyHelpLink;
+  const Anchor = context.HTMLAnchorElement;
+
+  assert.equal(classify(new Anchor(), new URL("javascript:alert(1)")), "blocked");
+  assert.equal(classify(new Anchor(), new URL("data:text/html,hello")), "blocked");
+  assert.equal(classify(new Anchor(), new URL("file:///tmp/private.txt")), "blocked");
+  assert.equal(classify(new Anchor(), new URL("https://webmars.example/help/en/info.html")), "internal");
+  assert.equal(classify(new Anchor(), new URL("https://outside.example/")), "external");
+  assert.equal(classify(new Anchor({ target: "report-window" }), new URL("https://outside.example/")), "external");
+  assert.equal(classify(new Anchor(), new URL("mailto:help@example.test")), "external");
+
+  context.openExternalHelpLink(new URL("https://outside.example/"), new Anchor({ target: "report-window" }));
+  assert.equal(context.window.lastOpen.target, "report-window");
+  assert.equal(context.window.lastOpen.features, "noopener,noreferrer");
+  assert.equal(context.openExternalHelpLink(new URL("javascript:alert(1)"), new Anchor()), false);
+});
+
+test("concurrent help requests cache each locale and use the root reference when its copy fails", async () => {
+  let language = "en";
+  const calls = [];
+  const resources = WebMarsModules.createHelpResources({ getLanguage: () => language, async loadText(path) {
+    calls.push(path);
+    if (path.endsWith("languages.json")) return '{"languages":["en","fr"]}';
+    if (path.includes("/fr/")) return "malformed";
+    return JSON.stringify({ source: path });
+  } });
+  const [first, concurrent] = await Promise.all([resources.getReference(), resources.getReference()]);
+  assert.equal(first, concurrent);
+  assert.equal(first.source, "./help/en/help-reference.json");
+  language = "fr";
+  const fallback = await resources.getReference();
+  assert.equal(fallback.source, "./help/help-reference.json");
+  assert.equal(await resources.getReference(), fallback);
+  assert.deepEqual(calls, ["./help/languages.json", "./help/en/help-reference.json", "./help/fr/help-reference.json", "./help/help-reference.json"]);
+
+  const offline = WebMarsModules.createHelpResources({ getLanguage: () => "fr", async loadText() { throw new Error("offline"); } });
+  assert.equal(await offline.resolvePath("info.html"), "./help/en/info.html");
+  assert.deepEqual(JSON.parse(JSON.stringify(await offline.getReference())), { basicInstructions: [], extendedInstructions: [], directives: [] });
 });
 
 test("localized syscall help covers standard and webMARS library services", async () => {

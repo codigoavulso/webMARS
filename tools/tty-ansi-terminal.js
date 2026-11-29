@@ -1,8 +1,20 @@
 ﻿(() => {
   const host = window.MarsWebTools;
   if (!host || typeof host.register !== "function") return;
+  function formatFallback(message, variables = {}) {
+    return String(message ?? "").replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key) => (
+      Object.prototype.hasOwnProperty.call(variables, key) ? String(variables[key]) : match
+    ));
+  }
+
+  const i18n = host.i18n || window.WebMarsI18n;
+  const t = i18n?.t?.bind(i18n)
+    || (typeof translateText === "function" ? translateText : formatFallback);
+  const subscribeLanguageChange = (listener) => i18n?.subscribe?.(listener) || (() => {});
 
   const STYLE_ID = "mars-web-tool-tty-ansi-style";
+  const MAX_INPUT_QUEUE_BYTES = 8192;
+  const MAX_CSI_SEQUENCE_BYTES = 256;
   if (!document.getElementById(STYLE_ID)) {
     const style = document.createElement("style");
     style.id = STYLE_ID;
@@ -325,25 +337,6 @@
     218: "\u250c"
   });
 
-  function formatFallback(message, variables = {}) {
-    return String(message ?? "").replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key) => (
-      Object.prototype.hasOwnProperty.call(variables, key) ? String(variables[key]) : match
-    ));
-  }
-
-  function t(message, variables = {}) {
-    if (typeof translateText === "function") return translateText(message, variables);
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (i18n && typeof i18n.t === "function") return i18n.t(message, variables);
-    return formatFallback(message, variables);
-  }
-
-  function subscribeLanguageChange(listener) {
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (!i18n || typeof i18n.subscribe !== "function" || typeof listener !== "function") return () => {};
-    return i18n.subscribe(listener);
-  }
-
   function toHex32(value) {
     return `0x${(value >>> 0).toString(16).padStart(8, "0")}`;
   }
@@ -423,10 +416,42 @@
     };
   }
 
+  function appendBoundedInputBytes(queue, bytes, limit) {
+    const available = Math.max(0, Math.floor(limit) - queue.length);
+    const accepted = Math.min(bytes.length, available);
+    for (let index = 0; index < accepted; index += 1) queue.push(bytes[index] & 0xff);
+    return bytes.length - accepted;
+  }
+
+  function encodeTerminalInput(value, crlfTranslationEnabled, limit) {
+    const text = String(value ?? "");
+    const capacity = Math.max(0, Math.floor(limit));
+    const bytes = [];
+    for (let index = 0; index < text.length; index += 1) {
+      const code = text.charCodeAt(index);
+      if (code === 13 || code === 10) {
+        if (code === 13 && text.charCodeAt(index + 1) === 10) index += 1;
+        const newlineBytes = crlfTranslationEnabled ? 2 : 1;
+        if (bytes.length + newlineBytes > capacity) return { bytes, truncated: true };
+        bytes.push(13);
+        if (crlfTranslationEnabled) bytes.push(10);
+      } else {
+        if (bytes.length >= capacity) return { bytes, truncated: true };
+        bytes.push(code & 0xff);
+      }
+    }
+    return { bytes, truncated: false };
+  }
+
   host.register({
     id: "tty-ansi-terminal",
     label: "TTY Device + ANSI Terminal",
     create(ctx) {
+      const escapeHtml = typeof ctx.escapeHtml === "function"
+        ? ctx.escapeHtml
+        : (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
+            "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+          })[character]);
       const shell = ctx.createToolWindowShell("tty-ansi-terminal", "TTY Device + ANSI Terminal", 980, 720, `
         <div class="mars-tool-shell tty-ansi-tool">
           <h2 class="mars-tool-heading">TTY Device + ANSI Terminal</h2>
@@ -559,6 +584,7 @@
       let dirty = new Set();
       let cursorOverlayIndex = -1;
       let inputQueue = [];
+      let inputOverflow = false;
       const activeMousePointers = new Map();
       let savedCursor = { row: 0, col: 0 };
       let terminalState = null;
@@ -643,23 +669,6 @@
         };
       }
 
-      function readWordSafe(address) {
-        try {
-          return ctx.engine.readWord(address >>> 0) | 0;
-        } catch {
-          return 0;
-        }
-      }
-
-      function writeWordSafe(address, value) {
-        try {
-          ctx.engine.writeWord(address >>> 0, value | 0);
-          return true;
-        } catch {
-          return false;
-        }
-      }
-
       function readByteSafe(address) {
         try {
           return ctx.engine.readByte(address >>> 0, false) & 0xff;
@@ -742,8 +751,10 @@
           currentInverse: !!state.currentInverse,
           wrapPending: !!state.wrapPending,
           cursorVisible: state.cursorVisible !== false,
-          parserState: String(state.parserState || "normal"),
-          csiBuffer: String(state.csiBuffer || ""),
+          parserState: ["normal", "esc", "charset", "csi", "csi-discard"].includes(state.parserState)
+            ? state.parserState
+            : "normal",
+          csiBuffer: String(state.csiBuffer || "").slice(0, MAX_CSI_SEQUENCE_BYTES),
           charsetMode: String(state.charsetMode || "ascii"),
           mouseTrackingMode: state.mouseTrackingMode | 0,
           mouseSgrMode: !!state.mouseSgrMode
@@ -766,8 +777,10 @@
           currentInverse: !!terminalState.currentInverse,
           wrapPending: !!terminalState.wrapPending,
           cursorVisible: terminalState.cursorVisible !== false,
-          parserState: String(terminalState.parserState || "normal"),
-          csiBuffer: String(terminalState.csiBuffer || ""),
+          parserState: ["normal", "esc", "charset", "csi", "csi-discard"].includes(terminalState.parserState)
+            ? terminalState.parserState
+            : "normal",
+          csiBuffer: String(terminalState.csiBuffer || "").slice(0, MAX_CSI_SEQUENCE_BYTES),
           charsetMode: String(terminalState.charsetMode || "ascii"),
           mouseTrackingMode: terminalState.mouseTrackingMode | 0,
           mouseSgrMode: !!terminalState.mouseSgrMode
@@ -1225,10 +1238,22 @@
           return;
         }
 
+        if (terminalState.parserState === "csi-discard") {
+          if (byte === 27) terminalState.parserState = "esc";
+          else if (byte >= 0x40 && byte <= 0x7e) terminalState.parserState = "normal";
+          terminalState.csiBuffer = "";
+          return;
+        }
+
         if (terminalState.parserState === "csi") {
           if (byte >= 0x40 && byte <= 0x7e) {
             handleCsi(String.fromCharCode(byte), terminalState.csiBuffer);
             terminalState.parserState = "normal";
+            terminalState.csiBuffer = "";
+            return;
+          }
+          if (terminalState.csiBuffer.length >= MAX_CSI_SEQUENCE_BYTES) {
+            terminalState.parserState = "csi-discard";
             terminalState.csiBuffer = "";
             return;
           }
@@ -1364,8 +1389,13 @@
 
       function appendInputBytes(bytes) {
         if (!bytes?.length) return;
-        ensureHistoryDelta(getSnapshotStep());
-        bytes.forEach((value) => inputQueue.push(value & 0xff));
+        const accepted = Math.min(bytes.length, Math.max(0, MAX_INPUT_QUEUE_BYTES - inputQueue.length));
+        if (accepted) ensureHistoryDelta(getSnapshotStep());
+        const discarded = appendBoundedInputBytes(inputQueue, bytes, MAX_INPUT_QUEUE_BYTES);
+        if (discarded && !inputOverflow) {
+          inputOverflow = true;
+          ctx.messagesPane.postMars(`${t("[warning] TTY input queue limit reached; excess input was discarded.")}\n`);
+        }
         feedReceiverFromQueue();
         scheduleStatusUpdate();
       }
@@ -1508,7 +1538,7 @@
         const { RECEIVER_DATA, TRANSMITTER_DATA } = addresses();
         const items = [
           [t("Cursor"), `${terminalState.cursorCol + 1}, ${terminalState.cursorRow + 1}`],
-          [t("Input queue"), `${inputQueue.length + mouseMotionCoalescer.pendingByteCount()}`],
+          [t("Input queue"), `${inputQueue.length + mouseMotionCoalescer.pendingByteCount()}${inputOverflow ? " (limit reached)" : ""}`],
           [t("Local echo"), localEchoEnabled ? t("on") : t("off")],
           [t("CRLF"), crlfTranslationEnabled ? t("on") : t("off")],
           [t("RX"), toHex32(RECEIVER_DATA)],
@@ -1516,8 +1546,8 @@
         ];
         const nextHtml = items.map(([label, value]) => `
           <div class="tty-ansi-status-item">
-            <span class="tty-ansi-status-label">${label}</span>
-            <span class="tty-ansi-status-value">${value}</span>
+            <span class="tty-ansi-status-label">${escapeHtml(label)}</span>
+            <span class="tty-ansi-status-value">${escapeHtml(value)}</span>
           </div>
         `).join("");
         if (nextHtml === lastStatusHtml) return;
@@ -1551,6 +1581,7 @@
         history.clear(getSnapshotStep());
         suppressHistory = true;
         inputQueue = [];
+        inputOverflow = false;
         observerReadCount = 0;
         observerWriteCount = 0;
         snapshotReadCount = 0;
@@ -1651,16 +1682,16 @@
         if (!connected) return;
         const text = String(value || "");
         if (!text) return;
-        const bytes = [];
-        for (let index = 0; index < text.length; index += 1) {
-          const code = text.charCodeAt(index);
-          if (code === 13 || code === 10) {
-            if (code === 13 && text.charCodeAt(index + 1) === 10) index += 1;
-            bytes.push(...(crlfTranslationEnabled ? [13, 10] : [13]));
-          } else {
-            bytes.push(code & 0xff);
-          }
+        mouseMotionCoalescer.flush(true);
+        mouseMotionCoalescer.clearDedupe();
+        const capacity = Math.max(0, MAX_INPUT_QUEUE_BYTES - inputQueue.length);
+        const { bytes, truncated } = encodeTerminalInput(text, crlfTranslationEnabled, capacity);
+        if (truncated && !inputOverflow) {
+          inputOverflow = true;
+          ctx.messagesPane.postMars(`${t("[warning] TTY input queue limit reached; excess input was discarded.")}\n`);
+          scheduleStatusUpdate();
         }
+        if (!bytes.length) return;
         queueInputBytes(bytes);
         echoInputBytes(bytes);
       }

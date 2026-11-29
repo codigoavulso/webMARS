@@ -14,8 +14,8 @@ import { projectRoot } from "./helpers/engines.mjs";
 import { AUTOMATED_CRITERIA, MANUAL_CRITERIA, audit, buildReport, contrastRatio, readTokens } from "../scripts/audit-accessibility.mjs";
 
 test("menus remain scrollable inside short and narrow viewports", async () => {
-  const ui = await readFile(resolve(projectRoot, "assets/js/app-modules/10-ui.js"), "utf8");
-  const menu = ui.match(/\.menu-popup \{([\s\S]*?)\}/)?.[1];
+  const css = await readFile(resolve(projectRoot, "assets/css/styles.css"), "utf8");
+  const menu = css.match(/\.menu-popup \{([\s\S]*?)\}/)?.[1];
   assert.ok(menu, "menu styles should exist");
   assert.match(menu, /max-height:\s*calc\(100vh - 8px\)/);
   assert.match(menu, /max-width:\s*calc\(100vw - 8px\)/);
@@ -70,7 +70,7 @@ test("the editor gutter clears text contrast and dialog messages have an accessi
   const light = readTokens(css, ":root {");
   const dark = readTokens(css, ':root[data-theme="dark"]');
 
-  assert.match(ui, /\.editor-gutter\s*\{[\s\S]*?color:\s*var\(--text-muted\)/);
+  assert.match(css, /\.editor-gutter\s*\{[\s\S]*?color:\s*var\(--text-muted\)/);
   for (const [theme, tokens] of [["light", light], ["dark", dark]]) {
     const ratio = contrastRatio(tokens["--text-muted"], tokens["--surface-sunken"]);
     assert.ok(ratio >= 4.5, `${theme} editor gutter contrast is ${ratio?.toFixed(2)}:1`);
@@ -136,7 +136,7 @@ test("animation is gated on the reduced-motion preference everywhere it appears"
   );
   assert.ok(result.animated.includes("index.html"), "inline startup CSS must be checked");
   assert.ok(
-    result.animated.includes("assets/js/app-modules/10-ui.js"),
-    "CSS injected by the desktop UI must be checked"
+    result.animated.includes("assets/css/styles.css"),
+    "the desktop stylesheet must be checked"
   );
 });

@@ -3,12 +3,12 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
 import { resolve } from "node:path";
-import { projectRoot } from "./helpers/engines.mjs";
+import { loadScripts, projectRoot } from "./helpers/engines.mjs";
+import { loadCore, pipelineLabPath } from "./helpers/pipeline.mjs";
 
 const managerPath = resolve(projectRoot, "assets/js/app-modules/12-ui-tool-manager.js");
 const runtimePath = resolve(projectRoot, "assets/js/app-modules/20-app-runtime.js");
 const uiPath = resolve(projectRoot, "assets/js/app-modules/10-ui.js");
-const pipelineLabPath = resolve(projectRoot, "tools/pipeline-lab.js");
 
 test("a failed tool script can be retried without retaining a failed placeholder", async () => {
   const source = await readFile(managerPath, "utf8");
@@ -53,6 +53,133 @@ test("a failed tool script can be retried without retaining a failed placeholder
   assert.equal(typeof definition.factory, "function");
 });
 
+test("tool manifests can load only the same-origin script assigned to a valid tool id", async () => {
+  const source = await readFile(managerPath, "utf8");
+  const normalizer = sourceBetween(source,
+    "  function normalizeManifestTool(raw)",
+    "  // Tool modules are fetched when a tool is first opened");
+  const context = vm.createContext({});
+  vm.runInContext(`${normalizer}\nthis.normalizeTool = normalizeManifestTool;`, context);
+
+  assert.deepEqual(JSON.parse(JSON.stringify(context.normalizeTool({
+    id: "stack-visualizer", label: "Stack Visualizer", script: "./tools/stack-visualizer.js"
+  }))), { id: "stack-visualizer", label: "Stack Visualizer", script: "./tools/stack-visualizer.js" });
+  assert.deepEqual(JSON.parse(JSON.stringify(context.normalizeTool({
+    id: "registered-plugin", label: "Registered plugin", script: ""
+  }))), { id: "registered-plugin", label: "Registered plugin", script: "" });
+
+  for (const script of [
+    "https://attacker.example/payload.js",
+    "//attacker.example/payload.js",
+    "data:text/javascript,alert(1)",
+    "../payload.js",
+    "./tools/other-tool.js",
+    "./tools/stack-visualizer.js?cache=1"
+  ]) {
+    assert.equal(context.normalizeTool({ id: "stack-visualizer", label: "Stack Visualizer", script }), null, script);
+  }
+  assert.equal(context.normalizeTool({ id: "../payload", label: "Invalid tool", script: "" }), null);
+});
+
+test("translated status labels are escaped before tool HTML insertion", async () => {
+  const stackSource = await readFile(resolve(projectRoot, "tools/stack-visualizer.js"), "utf8");
+  const ttySource = await readFile(resolve(projectRoot, "tools/tty-ansi-terminal.js"), "utf8");
+  const stackStatus = sourceBetween(stackSource, "      function renderStatus()", "      // The numbers a reader wants");
+  const ttyStatus = sourceBetween(ttySource, "      function updateStatus()", "      function scheduleStatusUpdate()");
+
+  for (const key of ["depth", "in use", "deepest"]) {
+    assert.ok(stackStatus.includes(`escapeHtml(t("${key}"))`), `${key} translation must be escaped`);
+  }
+  assert.match(ttySource, /const escapeHtml = typeof ctx\.escapeHtml === "function"/);
+  assert.match(ttyStatus, /\$\{escapeHtml\(label\)\}/);
+  assert.match(ttyStatus, /\$\{escapeHtml\(value\)\}/);
+  assert.match(ttyStatus, /statusNode\.innerHTML = nextHtml;/);
+});
+
+test("translated BHT and memory-base labels are escaped before HTML insertion", async () => {
+  const bhtSource = await readFile(resolve(projectRoot, "tools/bht-simulator.js"), "utf8");
+  const memorySource = await readFile(resolve(projectRoot, "tools/memory-reference-visualization.js"), "utf8");
+  const renderTable = sourceBetween(bhtSource, "      function renderTable()", "      function renderInstructionInfo()");
+  const fillBaseOptions = sourceBetween(memorySource, "      function fillBaseOptions()", "      function grid()");
+  const maliciousTranslation = "</td><img src=x onerror=alert(1)>";
+  const escapeHtml = (value) => String(value ?? "").replace(/[&<>\"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[character]);
+
+  const bhtContext = vm.createContext({
+    model: [{
+      historyText: () => "NT", predictionText: () => maliciousTranslation,
+      correct: 0, incorrect: 0, precision: () => 0
+    }],
+    activeIndex: -1,
+    activeClass: "",
+    rowsBody: { innerHTML: "" },
+    escapeHtml
+  });
+  vm.runInContext(`${renderTable}\nrenderTable();`, bhtContext);
+  assert.ok(bhtContext.rowsBody.innerHTML.includes("&lt;/td&gt;&lt;img"));
+  assert.ok(!bhtContext.rowsBody.innerHTML.includes("<img"));
+
+  const memoryContext = vm.createContext({
+    BASE_OPTIONS: [{ value: 0x10010000, label: "translated base" }],
+    baseAddress: 0x10010000,
+    baseSelect: { innerHTML: "" },
+    t: () => maliciousTranslation,
+    escapeHtml
+  });
+  vm.runInContext(`${fillBaseOptions}\nfillBaseOptions();`, memoryContext);
+  assert.ok(memoryContext.baseSelect.innerHTML.includes("&lt;/td&gt;&lt;img"));
+  assert.ok(!memoryContext.baseSelect.innerHTML.includes("<img"));
+});
+
+test("translated bitmap base labels are escaped before HTML insertion", async () => {
+  const [terminalSource, displaySource] = await Promise.all([
+    readFile(resolve(projectRoot, "tools/bitmap-terminal-tool.js"), "utf8"),
+    readFile(resolve(projectRoot, "tools/bitmap-display.js"), "utf8")
+  ]);
+  const terminalOptions = sourceBetween(terminalSource, "  function buildBaseOptions(selected)", "  function ensureSelectOption(");
+  const displayOptions = sourceBetween(displaySource, "  function buildBaseOptions(selected)", "  function ensureSelectOption(");
+  const maliciousTranslation = "</option><img src=x onerror=alert(1)>";
+  const escapeHtml = (value) => String(value ?? "").replace(/[&<>\"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[character]);
+  for (const buildOptions of [terminalOptions, displayOptions]) {
+    const context = vm.createContext({
+      BASE_OPTIONS: [{ value: 0x10010000, label: "translated base" }],
+      t: () => maliciousTranslation,
+      escapeHtml
+    });
+    vm.runInContext(`${buildOptions}\nglobalThis.html = buildBaseOptions(0x10010000);`, context);
+    assert.ok(context.html.includes("&lt;/option&gt;&lt;img"));
+    assert.ok(!context.html.includes("<img"));
+  }
+});
+
+test("session test uploads reject redirects and have a bounded timeout", async () => {
+  const source = await readFile(resolve(projectRoot, "assets/js/app-modules/20-app-runtime.js"), "utf8");
+  const method = sourceBetween(source, "    async testUpload(url =", "\n  };");
+  const calls = [];
+  const timeouts = [];
+  const timeoutSignal = { kind: "bounded-timeout" };
+  const context = vm.createContext({
+    resolveCloudApiBase: () => "https://api.example",
+    preferences: {},
+    AbortSignal: { timeout(milliseconds) { timeouts.push(milliseconds); return timeoutSignal; } },
+    fetch: async (url, options) => {
+      calls.push({ url, options });
+      return { ok: true, status: 204 };
+    }
+  });
+  vm.runInContext(`this.bridge = ({ exportDraft() { return { source: "sample" }; }, ${method} });`, context);
+
+  const result = await context.bridge.testUpload("https://api.example/custom-endpoint");
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), { ok: true, status: 204, message: "Upload accepted." });
+  assert.equal(calls[0].url, "https://api.example/custom-endpoint");
+  assert.equal(calls[0].options.redirect, "error");
+  assert.equal(calls[0].options.signal, timeoutSignal);
+  assert.deepEqual(timeouts, [8000]);
+});
+
 
 function sourceBetween(source, startMarker, endMarker) {
   const start = source.indexOf(startMarker);
@@ -62,22 +189,9 @@ function sourceBetween(source, startMarker, endMarker) {
   return source.slice(start, end);
 }
 
-async function loadPipelineLabCore() {
-  const source = await readFile(pipelineLabPath, "utf8");
-  const context = vm.createContext({});
-  vm.runInContext(source, context, { filename: "tools/pipeline-lab.js" });
-  assert.ok(context.MarsPipelineLabCore, "Pipeline Lab exposes its deterministic core");
-  return context.MarsPipelineLabCore;
-}
-
-test("browser MIDI synthesis uses the requested General MIDI family", async () => {
-  const source = await readFile(runtimePath, "utf8");
-  const midiSource = sourceBetween(
-    source,
-    "let audioContext = null;",
-    "function parseConfirmChoice"
-  );
+test("browser MIDI synthesis selects the instrument family and limits polyphony", async () => {
   const createdOscillators = [];
+  let audioContexts = 0;
 
   class FakeParam {
     setValueAtTime(value) { this.value = value; }
@@ -92,14 +206,16 @@ test("browser MIDI synthesis uses the requested General MIDI family", async () =
       super();
       this.frequency = new FakeParam();
       this.detune = new FakeParam();
+      this.stops = [];
       createdOscillators.push(this);
     }
     start() {}
-    stop() {}
+    stop(time) { this.stops.push(time); }
     addEventListener() {}
   }
   class FakeAudioContext {
     constructor() {
+      audioContexts += 1;
       this.state = "running";
       this.currentTime = 0;
       this.destination = new FakeNode();
@@ -119,23 +235,27 @@ test("browser MIDI synthesis uses the requested General MIDI family", async () =
     }
   }
 
-  const context = vm.createContext({ window: { AudioContext: FakeAudioContext } });
-  vm.runInContext(
-    `${midiSource}\nglobalThis.play = playMidiTone; globalThis.voices = activeMidiVoices;`,
-    context,
-    { filename: "midi-runtime.js" }
-  );
-  context.play({ pitch: 60, duration: 250, instrument: 0, volume: 100 });
-  context.play({ pitch: 60, duration: 250, instrument: 40, volume: 100 });
+  const { WebMarsModules } = await loadScripts(["assets/js/app-modules/19-midi-audio.js"]);
+  const { playMidiTone } = WebMarsModules.midiAudio.createMidiAudio({
+    getAudioContextConstructor: () => FakeAudioContext
+  });
+  assert.equal(audioContexts, 0);
+  const note = { pitch: 60, duration: 250, instrument: 0, volume: 100 };
+  playMidiTone(note);
+  playMidiTone({ ...note, instrument: 40 });
 
   assert.deepEqual(createdOscillators.map((oscillator) => oscillator.type), [
     "triangle", "sine", "sawtooth", "triangle"
   ]);
-  assert.equal(context.voices.length, 2);
+  for (let index = 2; index < 33; index++) playMidiTone(note);
+  assert.equal(audioContexts, 1);
+  assert.equal(createdOscillators.length, 66);
+  assert.deepEqual(createdOscillators.slice(0, 2).map(oscillator => oscillator.stops.at(-1)), [0.005, 0.005]);
+  assert(createdOscillators.slice(2).every(oscillator => oscillator.stops.length === 1));
 });
 
 test("Pipeline Lab decodes load dependencies", async () => {
-  const core = await loadPipelineLabCore();
+  const core = await loadCore();
   const instruction = core.decodeInstruction({ basic: "lw $t0, 8($t1)", address: 0x00400000 });
 
   assert.equal(instruction.opcode, "lw");
@@ -145,7 +265,7 @@ test("Pipeline Lab decodes load dependencies", async () => {
 });
 
 test("Pipeline Lab models RAW stalls and configurable forwarding", async () => {
-  const core = await loadPipelineLabCore();
+  const core = await loadCore();
   const rows = [
     { basic: "add $t0, $t1, $t2" },
     { basic: "sub $t3, $t0, $t4" },
@@ -166,7 +286,7 @@ test("Pipeline Lab models RAW stalls and configurable forwarding", async () => {
 });
 
 test("Pipeline Lab inserts one load-use stall with forwarding", async () => {
-  const core = await loadPipelineLabCore();
+  const core = await loadCore();
   const simulator = core.createSimulator([
     { basic: "lw $t0, 0($t1)" },
     { basic: "add $t2, $t0, $t3" }
@@ -180,7 +300,7 @@ test("Pipeline Lab inserts one load-use stall with forwarding", async () => {
 });
 
 test("Pipeline Lab can restore the exact previous cycle", async () => {
-  const core = await loadPipelineLabCore();
+  const core = await loadCore();
   const simulator = core.createSimulator([
     { basic: "add $t0, $t1, $t2" },
     { basic: "sub $t3, $t0, $t4" }
@@ -195,7 +315,7 @@ test("Pipeline Lab can restore the exact previous cycle", async () => {
 });
 
 test("Pipeline Lab keeps large-program timelines persistent and bounded in the UI", async () => {
-  const core = await loadPipelineLabCore();
+  const core = await loadCore();
   const rows = Array.from({ length: 12000 }, (_, index) => ({
     index,
     basic: "add $t0, $t1, $t2"
@@ -545,8 +665,7 @@ test("stateful tools use central deltas and expose active runtime consumers", as
 
 test("high-frequency analytical tools consume decoded instruction batches", async () => {
   const batchedTools = [
-    "tools/instruction-counter.js",
-    "tools/instruction-statistics.js",
+    "assets/js/app-modules/12-ui-tool-manager.js",
     "tools/bht-simulator.js",
     "tools/cache-simulator.js",
     "tools/mips-xray.js"
@@ -613,6 +732,9 @@ test("System Clock starts on enable and reverses its local tick state", async ()
     requestAnimationFrame(callback) { callback(); }
   };
   const context = vm.createContext({ window, document, Map, console });
+  const languageSource = await readFile(resolve(projectRoot, "assets/js/app-modules/00-i18n.js"), "utf8");
+  vm.runInContext(languageSource, context);
+  window.MarsWebTools.i18n = window.WebMarsI18n;
   const historySource = sourceBetween(
     managerSource,
     "function createToolDeltaHistory",
@@ -967,23 +1089,23 @@ test("interactive Run sleeps until the next instruction instead of polling every
 test("no-interaction Run yields without the nested timer clamp", async () => {
   const source = await readFile(runtimePath, "utf8");
 
-  assert.match(source, /new window\.MessageChannel\(\)/);
-  assert.match(source, /runLoopTaskChannel\.port2\.postMessage\(runScheduleGeneration\)/);
   assert.match(source, /speed === RUN_SPEED_UNLIMITED[\s\S]*?scheduleRunLoop\(0, true\)/);
   assert.match(source, /const RUN_LOOP_MAX_BATCH_UNLIMITED = 2048/);
   assert.match(source, /else \{\s*result = engine\.step\(RUN_STEP_OPTIONS_PLAIN\);/);
 });
 
 test("interactive Run updates the PC without rebuilding the full text segment", async () => {
-  const [runtimeSource, uiSource] = await Promise.all([
+  const [runtimeSource, uiSource, { WebMarsModules }] = await Promise.all([
     readFile(runtimePath, "utf8"),
-    readFile(uiPath, "utf8")
+    readFile(uiPath, "utf8"),
+    loadScripts(["assets/js/app-modules/19-runtime-snapshots.js"])
   ]);
 
   assert.match(runtimeSource, /includeTextRows:\s*false,[\s\S]*?includeLabels:\s*false/);
   assert.match(runtimeSource, /incrementalRuntime:\s*true/);
-  assert.match(runtimeSource, /function snapshotHasProgramRows\(snapshot\)/);
-  assert.match(runtimeSource, /Number\(snapshot\.textRowCount\)/);
+  const { snapshotHasProgramRows } = WebMarsModules.runtimeSnapshots;
+  assert.equal(snapshotHasProgramRows({ assembled: true, textRowCount: 1, textRows: [] }), true);
+  assert.equal(snapshotHasProgramRows({ assembled: false, textRowCount: 1, textRows: [] }), false);
   assert.match(uiSource, /options\.incrementalRuntime === true/);
   assert.match(uiSource, /snapshot\?\.textRowsIncluded === false/);
   assert.match(uiSource, /Number\(snapshot\?\.runtimeRevision\) === Number\(lastSnapshot\?\.runtimeRevision\)/);
@@ -1056,40 +1178,109 @@ test("an assembled program never loses its text segment mid-assembly", async () 
   assert.equal(observed.freshTable.incrementalRuntime, true);
 });
 
-test("the runtime asks the engine again before rendering a program without rows", async () => {
-  const runtimeSource = await readFile(runtimePath, "utf8");
-  const helperSource = sourceBetween(runtimeSource, "function withProgramRows(snapshot)", "\nfunction syncSnapshot");
-  const context = vm.createContext({});
-  vm.runInContext(`
-    function chooseFresherSnapshot(preferred, live) {
-      const preferredRows = Array.isArray(preferred.textRows) ? preferred.textRows.length : 0;
-      const liveRows = Array.isArray(live.textRows) ? live.textRows.length : 0;
-      return liveRows > preferredRows ? live : preferred;
-    }
-    let reads = 0;
-    const rows = [{ address: 4194304 }];
-    const engine = {
-      getSnapshot() {
-        reads += 1;
-        return { assembled: true, runtimeRevision: 2, steps: 5, textRows: rows };
-      }
-    };
-    ${helperSource}
-    globalThis.observed = {
-      recovered: withProgramRows({ assembled: true, runtimeRevision: 2, steps: 5, textRows: [] }).textRows.length,
-      readsAfterRecovery: reads,
-      lightweightUntouched: withProgramRows({ assembled: true, textRowsIncluded: false, textRows: [] }).textRows.length,
-      populatedUntouched: withProgramRows({ assembled: true, textRows: rows }).textRows.length,
-      readsTotal: reads
-    };
-  `, context);
+async function createSnapshotHarness(overrides) {
+  const { WebMarsModules } = await loadScripts(["assets/js/app-modules/19-runtime-snapshots.js"], { Error, Map });
+  return WebMarsModules.runtimeSnapshots.createRuntimeSnapshots({
+    readSnapshot() { assert.fail("Unexpected engine snapshot read"); },
+    hasAvailableBackstep: snapshot => snapshot?.backstepDepth > 0,
+    getPreferences: () => ({}),
+    updateControls() {},
+    executePane: { render() {} },
+    registersPane: { render() {} },
+    renderStatus() {},
+    deliverToTools() {},
+    updateStore() {},
+    recoverControls() {},
+    logError(error) { throw error; },
+    ...overrides
+  });
+}
 
-  const observed = context.observed;
-  assert.equal(observed.recovered, 1, "an assembled snapshot without rows is repaired from the engine");
-  assert.equal(observed.readsAfterRecovery, 1);
-  assert.equal(observed.lightweightUntouched, 0, "a deliberately lightweight snapshot is left alone");
-  assert.equal(observed.populatedUntouched, 1);
-  assert.equal(observed.readsTotal, 1, "the engine is only queried when rows are unexpectedly missing");
+test("the runtime asks the engine again before rendering a program without rows", async () => {
+  const rows = [{ address: 0x00400000 }];
+  const authoritative = { assembled: true, runtimeRevision: 2, steps: 5, textRows: rows, registers: [] };
+  const missing = { ...authoritative, textRows: [] };
+  const lightweight = { ...missing, textRowsIncluded: false };
+  const delivered = [];
+  let reads = 0;
+  const runtime = await createSnapshotHarness({
+    readSnapshot() { reads += 1; return authoritative; },
+    executePane: { render(snapshot) { assert.equal(snapshot.textRows, rows); } },
+    deliverToTools(snapshot) { delivered.push(snapshot); }
+  });
+
+  runtime.syncSnapshot(missing);
+  runtime.syncSnapshot(lightweight, { skipHeavyRender: true });
+  runtime.syncSnapshot(authoritative);
+  assert.deepEqual(delivered, [authoritative, lightweight, authoritative]);
+  assert.equal(reads, 1, "the engine is only queried when rows are unexpectedly missing");
+});
+
+test("the backstep snapshot retries stay bounded and keep the freshest candidate", async () => {
+  const preferred = { steps: 4, backstepDepth: 0, textRows: [{ address: 0x00400000 }] };
+  const older = { steps: 3, backstepDepth: 2, textRows: preferred.textRows };
+  const recovered = { ...preferred, backstepDepth: 1, textRows: [] };
+  const live = [older, recovered, older];
+  let reads = 0;
+  const runtime = await createSnapshotHarness({
+    readSnapshot() { reads += 1; return live.shift() ?? older; }
+  });
+
+  assert.equal(runtime.resolveStableRuntimeSnapshot(preferred, { expectBackstep: true }), recovered);
+  assert.equal(reads, 2);
+  assert.equal(runtime.resolveStableRuntimeSnapshot(preferred, { expectBackstep: true }), preferred);
+  assert.equal(reads, 7, "a missing history stays unresolved after one initial read and four retries");
+});
+
+test("snapshot publication isolates a failed pane and keeps a stable diff across lightweight updates", async () => {
+  const records = [];
+  const paneError = new Error("execution pane failed");
+  let failExecution = false;
+  const runtime = await createSnapshotHarness({
+    updateControls() { records.push("controls"); },
+    executePane: {
+      render(snapshot, options) {
+        records.push(["execution", [...options.changedDataAddresses]]);
+        if (failExecution) throw paneError;
+      }
+    },
+    registersPane: {
+      render(snapshot, changed) { records.push(["registers", [...changed]]); }
+    },
+    renderStatus(snapshot, diff, options) { records.push(["status", options.suppressPulse]); },
+    deliverToTools(snapshot, options) { records.push(["tools", options?.snapshotOnly]); },
+    updateStore() { records.push("store"); },
+    recoverControls() { records.push("recover"); },
+    logError(error) { records.push(error); }
+  });
+  const address = 0x10010000;
+  const memoryWords = new Map([[address, 1]]);
+  const registers = [{ index: 8, name: "$t0", value: 1 }];
+  const initial = { steps: 3, memoryWords, registers };
+  runtime.syncSnapshot(initial);
+  records.length = 0;
+  registers[0].value = 2;
+  memoryWords.set(address, 2);
+  const changed = { ...initial, steps: 4, lastMemoryWriteAddress: address };
+  runtime.syncSnapshot(changed, { skipHeavyRender: true, preservePreviousSnapshot: true, skipToolSync: true });
+  assert.deepEqual(records, ["controls", ["status", true], ["tools", true], "store", "recover"]);
+
+  records.length = 0;
+  failExecution = true;
+  runtime.syncSnapshot(changed);
+  assert.deepEqual(records, [
+    "controls", ["execution", [address]], paneError, ["registers", ["8", "$t0"]],
+    ["status", false], ["tools", undefined], "store", "recover"
+  ]);
+  assert.match(runtime.getLastError(), /execution pane failed/);
+
+  records.length = 0;
+  failExecution = false;
+  runtime.resetBaseline();
+  memoryWords.set(address, 3);
+  runtime.syncSnapshot(changed);
+  assert.deepEqual(records[1], ["execution", []]);
+  assert.equal(runtime.getLastError(), null);
 });
 
 test("runtime UI recovery reuses the delivered snapshot and skips reads while Run is busy", async () => {
@@ -1101,7 +1292,7 @@ test("runtime UI recovery reuses the delivered snapshot and skips reads while Ru
   );
   assert.match(helperSource, /if \(runBusy\) \{\s*refs\.buttons\.backstep\.disabled = true;\s*return;/);
   assert.match(helperSource, /snapshot && typeof snapshot === "object"/);
-  assert.match(source, /scheduleBackstepButtonRecovery\(snapshot\)/);
+  assert.match(source, /recoverControls: scheduleBackstepButtonRecovery/);
 });
 
 test("runtime memory validation keeps the dialog open and preserves its selection", async () => {
@@ -1175,13 +1366,38 @@ test("runtime memory validation keeps the dialog open and preserves its selectio
   );
 });
 
-test("instruction counters accept consecutive executions at the same PC", async () => {
-  for (const relativePath of ["tools/instruction-counter.js", "tools/instruction-statistics.js"]) {
-    const source = await readFile(resolve(projectRoot, relativePath), "utf8");
-    assert.doesNotMatch(source, /\blastAddress\b/, `${relativePath} still deduplicates by PC`);
-    assert.match(source, /onRuntimeEvent\(event,\s*delivery\s*=\s*\{\}\)/);
-    assert.match(source, /onRuntimeBatchEnd\(\)/);
-    assert.match(source, /delivery\.retainHistory !== false/);
+test("instruction counters count repeated PCs and keep only backsteppable deltas", async () => {
+  const source = await readFile(managerPath, "utf8");
+  const context = vm.createContext({});
+  vm.runInContext(sourceBetween(source, "function createInstructionCounterEvents", "function createToolDeltaHistory"), context);
+  const counted = [], pruned = [], rewound = [];
+  let connected = true;
+  let renders = 0;
+  const hooks = context.createInstructionCounterEvents({
+    isConnected: () => connected,
+    history: { pruneBefore: (step) => pruned.push(step), rewind: (step) => rewound.push(step) },
+    countInstruction: (...args) => counted.push(args),
+    render: () => { renders++; }
+  });
+  const instruction = { type: "instruction", pc: 0x400000, instructionTokens: ["b"], historyStartStep: 0 };
+  hooks.onRuntimeEvent({ ...instruction, stepAfter: 1 }, { retainHistory: false });
+  hooks.onRuntimeEventBatch([null, { ...instruction, stepAfter: 2 }, { ...instruction, stepAfter: 3, opcode: "beq" }], { finalHistoryStartStep: 2 });
+  hooks.onRuntimeBatchEnd();
+  hooks.onBackstep({ stepAfter: 2 });
+  hooks.onRuntimeEvent({ type: "backstep", stepAfter: 1 });
+  connected = false;
+  hooks.onRuntimeEvent(instruction);
+  hooks.onRuntimeEventBatch([instruction]);
+  hooks.onRuntimeBatchEnd();
+  hooks.onBackstep({ stepAfter: 0 });
+  assert.deepEqual(counted, [["b", 1, false], ["b", 2, false], ["beq", 3, true]]);
+  assert.deepEqual(pruned, [0, 2]);
+  assert.deepEqual(rewound, [2, 1]);
+  assert.equal(renders, 2);
+
+  for (const name of ["instruction-counter", "instruction-statistics"]) {
+    const tool = await readFile(resolve(projectRoot, "tools", name + ".js"), "utf8");
+    assert.match(tool, /ctx\.createInstructionCounterEvents\(/);
   }
 });
 
@@ -1235,14 +1451,14 @@ test("every tool speaks the selected language and refreshes when it changes", as
       `'${label}' is missing from the English catalog, so the Tools menu cannot translate it`
     );
 
-    // A tool that rewrites text at runtime must own a t() helper and re-run it
+    // A tool that rewrites text at runtime must use a translator and re-run it
     // on a language change; one that only ships static markup needs neither.
     const rewritesAtRuntime = /\.(?:textContent|innerHTML)\s*=|postMars\(/.test(source);
     if (!rewritesAtRuntime) continue;
 
     assert.match(
       source,
-      /function t\(message/,
+      /\bhost\.i18n\b|function t\(message/,
       `'${label}' writes text at runtime but has no t() helper`
     );
     assert.doesNotMatch(
@@ -1598,10 +1814,11 @@ test("fitting a window to a virtual display removes scrollbars without leaving s
 test("the display fit is desktop-only, undone by hand and routed through the window manager", async () => {
   const source = await readFile(managerPath, "utf8");
   const uiSource = await readFile(uiPath, "utf8");
+  const css = await readFile(resolve(projectRoot, "assets/css/styles.css"), "utf8");
 
   // Stacked panels span the screen, so there is no window geometry to fit.
   assert.match(source, /desktop\?\.classList\?\.contains\("desktop-stacked"\) !== true/);
-  assert.match(uiSource, /\.desktop-stacked \.tool-window \.mars-tool-display-fit \{\s*display: none;/);
+  assert.match(css, /\.desktop-stacked \.tool-window \.mars-tool-display-fit \{\s*display: none;/);
 
   // Sizing goes through the manager so the result is clamped to the desktop and
   // remembered like any other window geometry.
@@ -1632,11 +1849,13 @@ test("the display fit is desktop-only, undone by hand and routed through the win
 
 test("TTY terminal defers right-margin wrap and preserves VT display state", async () => {
   const source = await readFile(resolve(projectRoot, "tools/tty-ansi-terminal.js"), "utf8");
+  const terminalLimits = sourceBetween(source, "  const MAX_INPUT_QUEUE_BYTES", "\n  if (!document.getElementById");
   const createCellSource = sourceBetween(source, "  function createCell()", "\n\n  // Pointer motion is lossy");
   const terminalCoreSource = sourceBetween(source, "      function cloneCell(", "\n      function updateMetrics()");
   const context = vm.createContext({});
 
   vm.runInContext(`
+    ${terminalLimits}
     const TERMINAL_GEOMETRY = { columns: 80, rows: 25 };
     const DEC_SPECIAL_GRAPHICS = Object.freeze({});
     const CP437_BOX_DRAWING = Object.freeze({});

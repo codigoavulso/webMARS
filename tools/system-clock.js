@@ -1,6 +1,16 @@
 (() => {
   const host = window.MarsWebTools;
   if (!host || typeof host.register !== "function") return;
+  function formatFallback(template, variables = {}) {
+    return String(template ?? "").replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key) => (
+      Object.prototype.hasOwnProperty.call(variables, key) ? String(variables[key]) : match
+    ));
+  }
+
+  const i18n = host.i18n || window.WebMarsI18n;
+  const t = i18n?.t?.bind(i18n)
+    || (typeof translateText === "function" ? translateText : formatFallback);
+  const subscribeLanguageChange = (listener) => i18n?.subscribe?.(listener) || (() => {});
 
   const STYLE_ID = "mars-web-tool-system-clock-style";
   if (!document.getElementById(STYLE_ID)) {
@@ -70,25 +80,6 @@
   const MAX_LOG_ROWS = 120;
   // mars.tools.DigitalLabSim.EXTERNAL_INTERRUPT_TIMER
   const TIMER_INTERRUPT_CAUSE = (globalThis.WebMarsExternalInterrupts?.timer ?? 0x100) | 0;
-
-  function formatFallback(template, variables = {}) {
-    return String(template ?? "").replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key) => (
-      Object.prototype.hasOwnProperty.call(variables, key) ? String(variables[key]) : match
-    ));
-  }
-
-  function t(message, variables = {}) {
-    if (typeof translateText === "function") return translateText(message, variables);
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (i18n && typeof i18n.t === "function") return i18n.t(message, variables);
-    return formatFallback(message, variables);
-  }
-
-  function subscribeLanguageChange(listener) {
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (!i18n || typeof i18n.subscribe !== "function" || typeof listener !== "function") return () => {};
-    return i18n.subscribe(listener);
-  }
 
   function toHex32(value) {
     return `0x${(value >>> 0).toString(16).padStart(8, "0")}`;
@@ -284,7 +275,12 @@
       }
 
       function periodFromUi() {
-        return Math.min(0xffffffff, Math.max(1, Number.parseInt(periodInput.value, 10) || DEFAULT_PERIOD));
+        const raw = String(periodInput.value ?? "").trim();
+        const parsed = Number(raw);
+        if (!raw || !Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed === 0) {
+          return DEFAULT_PERIOD;
+        }
+        return Math.min(0xffffffff, Math.max(1, parsed));
       }
 
       function usesWallClock() {

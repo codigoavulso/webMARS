@@ -29,11 +29,11 @@ import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { MARS_REFERENCE, referenceStatus } from "./fetch-mars-reference.mjs";
+import { writeDocumentationReport } from "./write-documentation-report.mjs";
 
 const run = promisify(execFile);
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const programsRoot = resolve(projectRoot, "tests/differential/programs");
-const reportPath = resolve(projectRoot, "docs/mars-conformance.md");
 
 // MARS names its 32 general-purpose registers in this order; webMARS exports
 // them by index, so the mapping has to be explicit rather than assumed.
@@ -589,9 +589,17 @@ ${exceptions}
 }
 
 async function main() {
-  const write = !process.argv.includes("--no-write");
-  const onlyIndex = process.argv.indexOf("--only");
-  const only = onlyIndex === -1 ? null : process.argv[onlyIndex + 1];
+  let options;
+  try {
+    const programs = (await readdir(programsRoot)).filter((name) => name.endsWith(".asm"));
+    options = parseDifferentialArguments(process.argv.slice(2), programs);
+  } catch (error) {
+    console.error(`[differential] ${error.message}`);
+    console.error("Usage: node scripts/differential-mars.mjs [--no-write] [--only <program.asm>]");
+    process.exitCode = 2;
+    return;
+  }
+  const { write, only } = options;
 
   const result = await runDifferential({ only });
   if (result.skipped) {
@@ -602,7 +610,7 @@ async function main() {
   }
 
   const version = JSON.parse(await readFile(resolve(projectRoot, "package.json"), "utf8")).version;
-  if (write && !only) await writeFile(reportPath, buildReport(result, version), "utf8");
+  if (write && !only) await writeDocumentationReport(projectRoot, "mars-conformance.md", buildReport(result, version));
 
   const disagreed = result.cases.filter((entry) => !entry.conformant);
   const identical = result.cases.filter((entry) => entry.agreed);
@@ -613,6 +621,37 @@ async function main() {
   });
   process.stdout.write(`\n${identical.length} byte-identical, ${result.cases.length - identical.length - disagreed.length} identical apart from a declared difference, ${disagreed.length} unexplained.\n`);
   if (disagreed.length) process.exitCode = 1;
+}
+
+export function parseDifferentialArguments(args, availablePrograms = []) {
+  if (!Array.isArray(args) || !Array.isArray(availablePrograms)) {
+    throw new TypeError("Differential arguments and available programs must be arrays.");
+  }
+  let write = true;
+  let noWriteSeen = false;
+  let only = null;
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index];
+    if (argument === "--no-write") {
+      if (noWriteSeen) throw new TypeError("--no-write may be supplied only once.");
+      noWriteSeen = true;
+      write = false;
+      continue;
+    }
+    if (argument === "--only") {
+      if (only !== null) throw new TypeError("--only may be supplied only once.");
+      const name = args[index + 1];
+      if (typeof name !== "string" || !name || name.startsWith("-")) {
+        throw new TypeError("--only requires a program filename.");
+      }
+      if (!availablePrograms.includes(name)) throw new TypeError(`Unknown differential program: ${name}`);
+      only = name;
+      index += 1;
+      continue;
+    }
+    throw new TypeError(`Unknown differential argument: ${String(argument)}`);
+  }
+  return { write, only };
 }
 
 if (process.argv[1] && basename(process.argv[1]) === "differential-mars.mjs") {

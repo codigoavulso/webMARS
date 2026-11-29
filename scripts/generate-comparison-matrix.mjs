@@ -6,14 +6,22 @@
 // backs it: the test files that exercise the opcode, directive or syscall.
 // A capability with no evidence is reported as such instead of being omitted.
 
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open, readFile } from "node:fs/promises";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { readDocumentationReport, writeDocumentationReport } from "./write-documentation-report.mjs";
+import { listSourceFiles } from "./source-files.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const corePath = resolve(projectRoot, "assets/js/app-modules/00-core.js");
-const outputPath = resolve(projectRoot, "docs/comparison-matrix.md");
+const MAX_EVIDENCE_FILE_BYTES = 16 * 1024 * 1024;
+const MAX_EVIDENCE_TOTAL_BYTES = 128 * 1024 * 1024;
+const MAX_EVIDENCE_FILE_COUNT = 16_384;
+const EVIDENCE_OPEN_FLAGS = constants.O_RDONLY
+  | (constants.O_NOFOLLOW || 0)
+  | (constants.O_NONBLOCK || 0);
 
 const referenceScripts = [
   "assets/js/reference/pseudo-ops.generated.js",
@@ -85,40 +93,76 @@ function opcodeOfExample(example) {
   return String(example || "").trim().split(/\s+/)[0].toLowerCase();
 }
 
-async function collectEvidenceSources() {
-  const roots = [
+export async function readEvidenceSource(path, maximumBytes = MAX_EVIDENCE_FILE_BYTES) {
+  if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1) {
+    throw new TypeError("Evidence source size limit must be a positive safe integer.");
+  }
+  const before = await lstat(path);
+  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) {
+    throw new Error(`Evidence source is not an unlinked regular file: ${path}`);
+  }
+  if (before.size > maximumBytes) {
+    throw new Error(`Evidence source exceeds the ${maximumBytes}-byte limit: ${path}`);
+  }
+  const handle = await open(path, EVIDENCE_OPEN_FLAGS);
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== before.dev || opened.ino !== before.ino) {
+      throw new Error(`Evidence source changed while opening: ${path}`);
+    }
+    const chunks = [];
+    let size = 0;
+    let position = 0;
+    while (true) {
+      const buffer = Buffer.alloc(Math.min(64 * 1024, maximumBytes - size + 1));
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, position);
+      if (!bytesRead) break;
+      size += bytesRead;
+      if (size > maximumBytes) throw new Error(`Evidence source exceeds the ${maximumBytes}-byte limit: ${path}`);
+      chunks.push(buffer.subarray(0, bytesRead));
+      position += bytesRead;
+    }
+    const after = await handle.stat();
+    const current = await lstat(path);
+    if (after.size !== opened.size || after.mtimeMs !== opened.mtimeMs
+        || current.isSymbolicLink() || !current.isFile() || current.nlink !== 1
+        || current.dev !== before.dev || current.ino !== before.ino) {
+      throw new Error(`Evidence source changed while reading: ${path}`);
+    }
+    return Buffer.concat(chunks, size).toString("utf8");
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function collectEvidenceSources(roots = [
     { path: "tests", kind: "test" },
     { path: "examples/en", kind: "example" }
-  ];
+  ]) {
   const files = [];
-
-  async function visit(directory, kind) {
-    let entries;
-    try {
-      entries = await readdir(directory, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    entries.sort((left, right) => left.name.localeCompare(right.name, "en"));
-    for (const entry of entries) {
-      const path = resolve(directory, entry.name);
-      if (entry.isDirectory()) {
-        await visit(path, kind);
-        continue;
+  let totalBytes = 0;
+  for (const root of roots) {
+    const paths = (await listSourceFiles(resolve(projectRoot, root.path)))
+      .filter((path) => /\.(mjs|asm|s)$/.test(path))
+      .sort((left, right) => left.localeCompare(right, "en"));
+    for (const path of paths) {
+      if (files.length >= MAX_EVIDENCE_FILE_COUNT) {
+        throw new Error(`Comparison evidence exceeds the ${MAX_EVIDENCE_FILE_COUNT}-file limit.`);
       }
-      if (!entry.isFile()) continue;
-      if (!/\.(mjs|asm|s)$/.test(entry.name)) continue;
+      const text = await readEvidenceSource(path);
+      totalBytes += Buffer.byteLength(text, "utf8");
+      if (totalBytes > MAX_EVIDENCE_TOTAL_BYTES) {
+        throw new Error(`Comparison evidence exceeds the ${MAX_EVIDENCE_TOTAL_BYTES}-byte total limit.`);
+      }
       const relativePath = relative(projectRoot, path).replace(/\\/g, "/");
       files.push({
         path: relativePath,
-        text: await readFile(path, "utf8"),
-        kind,
-        automatedTest: kind === "test" && relativePath.endsWith(".test.mjs")
+        text,
+        kind: root.kind,
+        automatedTest: root.kind === "test" && relativePath.endsWith(".test.mjs")
       });
     }
   }
-
-  for (const root of roots) await visit(resolve(projectRoot, root.path), root.kind);
   return files;
 }
 
@@ -416,10 +460,11 @@ ${table(mmio.offsets.map((entry) => [`\`${entry.name}\``, `\`${entry.offset}\``]
   // Verification runs alongside readers on Windows. Avoid rewriting an
   // unchanged report and retry transient locks without accepting drift.
   let previous;
-  try { previous = await readFile(outputPath, "utf8"); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  try { previous = await readDocumentationReport(projectRoot, "comparison-matrix.md"); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
   if (previous !== document) {
     for (let attempt = 0; ; attempt += 1) {
-      try { await writeFile(outputPath, document, "utf8"); break; }
+      try { await writeDocumentationReport(projectRoot, "comparison-matrix.md", document); break; }
       catch (error) {
         if (attempt >= 5 || !["EBUSY", "EPERM", "EACCES", "UNKNOWN"].includes(error.code)) throw error;
         await new Promise(resolve => setTimeout(resolve, 50 * (attempt + 1)));
@@ -429,5 +474,7 @@ ${table(mmio.offsets.map((entry) => [`\`${entry.name}\``, `\`${entry.offset}\``]
   return { basic: basicRows.length, extensions: extraOpcodes.length, syscalls: syscallRows.length };
 }
 
-const summary = await build();
-if (summary) console.log(`comparison matrix written: ${summary.basic} basic instructions, ${summary.extensions} extensions, ${summary.syscalls} syscalls`);
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const summary = await build();
+  if (summary) console.log(`comparison matrix written: ${summary.basic} basic instructions, ${summary.extensions} extensions, ${summary.syscalls} syscalls`);
+}

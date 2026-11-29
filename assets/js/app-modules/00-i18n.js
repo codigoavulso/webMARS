@@ -120,7 +120,7 @@
     const pending = new Promise((settle) => {
       const script = documentRef.createElement("script");
       script.src = languageModuleUrl(key);
-      script.async = false;
+      script.async = true;
       script.onload = () => settle(state.catalogs.has(key));
       script.onerror = () => settle(false);
       host.appendChild(script);

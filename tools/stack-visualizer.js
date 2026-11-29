@@ -1,6 +1,16 @@
 (() => {
   const host = window.MarsWebTools;
   if (!host || typeof host.register !== "function") return;
+  function formatFallback(template, variables = {}) {
+    return String(template ?? "").replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key) => (
+      Object.prototype.hasOwnProperty.call(variables, key) ? String(variables[key]) : match
+    ));
+  }
+
+  const i18n = host.i18n || window.WebMarsI18n;
+  const t = i18n?.t?.bind(i18n)
+    || (typeof translateText === "function" ? translateText : formatFallback);
+  const subscribeLanguageChange = (listener) => i18n?.subscribe?.(listener) || (() => {});
 
   const STYLE_ID = "mars-web-tool-stack-visualizer-style";
   if (!document.getElementById(STYLE_ID)) {
@@ -213,25 +223,6 @@
   const MAX_SP_SAMPLES = 720;
   const MAX_DENSITY_SCAN = 60000;
   const DENSITY_REFRESH_MS = 250;
-
-  function formatFallback(template, variables = {}) {
-    return String(template ?? "").replace(/\{([a-zA-Z0-9_]+)\}/g, (match, key) => (
-      Object.prototype.hasOwnProperty.call(variables, key) ? String(variables[key]) : match
-    ));
-  }
-
-  function t(message, variables = {}) {
-    if (typeof translateText === "function") return translateText(message, variables);
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (i18n && typeof i18n.t === "function") return i18n.t(message, variables);
-    return formatFallback(message, variables);
-  }
-
-  function subscribeLanguageChange(listener) {
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (!i18n || typeof i18n.subscribe !== "function" || typeof listener !== "function") return () => {};
-    return i18n.subscribe(listener);
-  }
 
   function toHex32(value) {
     return `0x${(value >>> 0).toString(16).padStart(8, "0")}`;
@@ -2266,9 +2257,9 @@
         statusBox.innerHTML = [
           `$sp <b>${toHex32(sp)}</b>`,
           fp !== 0 ? `$fp <b>${toHex32(fp)}</b>` : null,
-          `${t("depth")} <b>${frames.length}</b>`,
-          `${t("in use")} <b>${used == null ? "—" : `${used} B`}</b>`,
-          `${t("deepest")} <b>${deepest} B</b>`
+          `${escapeHtml(t("depth"))} <b>${frames.length}</b>`,
+          `${escapeHtml(t("in use"))} <b>${used == null ? "—" : `${used} B`}</b>`,
+          `${escapeHtml(t("deepest"))} <b>${deepest} B</b>`
         ].filter(Boolean).join(" ");
       }
 

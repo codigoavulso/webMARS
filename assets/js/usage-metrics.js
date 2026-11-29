@@ -36,7 +36,11 @@
   const MAX_MS = Number.MAX_SAFE_INTEGER;
   const MAX_DURATION_MS = 35 * DAY;
   const MAX_BODY_BYTES = 48 * 1024;
+  const MAX_RESPONSE_BYTES = 48 * 1024;
   const MAX_JOURNAL_BYTES = 256 * 1024;
+  const MAX_OUTBOX_RECORD_CHARS = MAX_BODY_BYTES + 4096;
+  const MAX_SESSION_RECORD_CHARS = 32 * 1024;
+  const MAX_BUILD_MARKER_CHARS = 4096;
   const MAX_OUTBOX_SESSIONS = 20;
   const MAX_OUTBOX_BYTES = 512 * 1024;
   const MAX_RECOVERY_REPORTS = 8;
@@ -57,7 +61,51 @@
   function read(store, key) { try { return store?.getItem(key); } catch { return null; } }
   function write(store, key, value) { try { store?.setItem(key, value); } catch { /* Memory-only collection is sufficient. */ } }
   function remove(store, key) { try { store?.removeItem(key); } catch {} }
-  function parse(value) { try { return JSON.parse(value); } catch { return null; } }
+  function parseBounded(value, maximumCharacters) {
+    if (typeof value !== "string" || value.length > maximumCharacters) return null;
+    try { return JSON.parse(value); } catch { return null; }
+  }
+  async function readBoundedResponseText(response) {
+    const body = response?.body;
+    const contentLength = response?.headers?.get?.("content-length");
+    const tooLarge = () => {
+      const error = new RangeError(`Metrics response exceeds the ${MAX_RESPONSE_BYTES}-byte limit.`);
+      error.code = "ERR_RESPONSE_TOO_LARGE";
+      return error;
+    };
+    if (typeof contentLength === "string" && /^\d+$/.test(contentLength)
+        && Number(contentLength) > MAX_RESPONSE_BYTES) {
+      try { await body?.cancel(); } catch { /* preserve the size-limit error */ }
+      throw tooLarge();
+    }
+    if (!body || typeof body.getReader !== "function") {
+      throw new TypeError("Metrics response has no readable body.");
+    }
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    const chunks = [];
+    let size = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunkSize = value?.byteLength;
+        if (!Number.isSafeInteger(chunkSize) || chunkSize < 0) {
+          throw new TypeError("Metrics response stream yielded a non-byte chunk.");
+        }
+        if (size + chunkSize > MAX_RESPONSE_BYTES) throw tooLarge();
+        size += chunkSize;
+        chunks.push(decoder.decode(value, { stream: true }));
+      }
+      chunks.push(decoder.decode());
+      return chunks.join("");
+    } catch (error) {
+      try { await reader.cancel(error); } catch { /* preserve the original error */ }
+      throw error;
+    } finally {
+      reader.releaseLock();
+    }
+  }
   function integer(value, maximum = MAX_MS) { return Number.isSafeInteger(value) && value >= 0 && value <= maximum; }
   function clone(value) { return JSON.parse(JSON.stringify(value)); }
   function emit(name) { try { scope.dispatchEvent?.(new Event(name)); } catch { /* UI diagnostics are optional. */ } }
@@ -96,7 +144,7 @@
       for (let index = 0; index < local.length; index++) {
         const key = local.key(index);
         if (typeof key === "string" && key.startsWith(OUTBOX_PREFIX)) {
-          found.set(key, preferredPending(key, found.get(key), parse(read(local, key))));
+          found.set(key, preferredPending(key, found.get(key), parseBounded(read(local, key), MAX_OUTBOX_RECORD_CHARS)));
         }
       }
     } catch { /* Storage can be unavailable; current-document recovery still works. */ }
@@ -127,7 +175,7 @@
   function settleReports(reports, rejected = false) {
     for (const report of reports) {
       const key = OUTBOX_PREFIX + report.session;
-      const value = preferredPending(key, memoryOutbox.get(key), parse(read(local, key)));
+      const value = preferredPending(key, memoryOutbox.get(key), parseBounded(read(local, key), MAX_OUTBOX_RECORD_CHARS));
       // An old acknowledgement must not discard a more recent cumulative report.
       if (value?.endpoint !== endpoint || value.report?.seq !== report.seq) continue;
       if (rejected) {
@@ -244,7 +292,8 @@
   function freshSession(now) {
     const id = randomId();
     if (!id) return null;
-    const last = Number(read(local, VISIT_KEY));
+    const storedLast = read(local, VISIT_KEY);
+    const last = typeof storedLast === "string" && storedLast.length <= 32 ? Number(storedLast) : NaN;
     const days = last > 0 && last <= now ? Math.floor((now - last) / DAY) : null;
     write(local, VISIT_KEY, String(now));
     return {
@@ -256,7 +305,7 @@
     };
   }
   function restoredSession(now) {
-    const value = parse(read(tab, SESSION_KEY));
+    const value = parseBounded(read(tab, SESSION_KEY), MAX_SESSION_RECORD_CHARS);
     if (!value || !/^[a-f0-9]{32}$/.test(value.id) || !integer(value.started_ms)
         || !integer(value.seq) || value.seq === MAX_MS || !sourceKinds.has(value.source) || !returnKinds.has(value.returning)) return null;
     return {
@@ -277,7 +326,7 @@
   function isBuildReload() {
     try {
       const directTarget = new URL(scope.location.href).searchParams.get("__webmars_update");
-      const marker = parse(read(tab, "webmars:build-update"));
+      const marker = parseBounded(read(tab, "webmars:build-update"), MAX_BUILD_MARKER_CHARS);
       // The synchronous updater cleans its URL before this deferred script runs.
       const handoff = scope.WebMarsBuildUpdate?.arrival;
       const target = directTarget || (scope.WebMarsBuildUpdate?.isReload === true && handoff?.to === marker?.to
@@ -303,7 +352,7 @@
     write(tab, JOURNAL_KEY, JSON.stringify({ session: session.id, entries }));
   }
   function journalChanged() { saveJournal(); emit("webmars:transmissions"); }
-  const previousJournal = resumed ? parse(read(tab, JOURNAL_KEY)) : null;
+  const previousJournal = resumed ? parseBounded(read(tab, JOURNAL_KEY), MAX_JOURNAL_BYTES) : null;
   if (previousJournal?.session === session.id && Array.isArray(previousJournal.entries)) {
     entries = previousJournal.entries.filter(entry => entry && integer(entry.id) && entry.destination === endpoint
       && ((entry.payload?.v === 4 && entry.payload.session === session.id)
@@ -435,11 +484,11 @@
       entry.status = Number.isInteger(response?.status) ? response.status : null;
       const reports = payload.v === 5 ? payload.reports : [payload];
       if (response?.status === 204) settleReports(reports);
-      if (response?.status !== 204 && typeof response?.clone === "function") {
-        return response.clone().text().then(text => {
+      if (response?.status !== 204 && typeof response?.body?.getReader === "function") {
+        return readBoundedResponseText(response).then(text => {
           entry.response = String(text).slice(0, 2048);
           if (response.status !== 200 || payload.v !== 5) return;
-          const result = parse(text);
+          const result = parseBounded(text, MAX_RESPONSE_BYTES);
           if (!Array.isArray(result?.accepted) || !Array.isArray(result?.rejected)) {
             entry.error = "Invalid delivery acknowledgement"; return;
           }
@@ -451,9 +500,10 @@
           if (rejected.length) entry.error = "Reports rejected";
         });
       }
-    }).catch(() => {
-      entry.error ||= "Network error";
-      if (report.phase === "close" && session.id === sessionId && typeof scope.navigator?.sendBeacon === "function") {
+    }).catch(error => {
+      entry.error ||= error?.code === "ERR_RESPONSE_TOO_LARGE" ? "Response too large" : "Network error";
+      if (entry.status === null && report.phase === "close" && session.id === sessionId
+          && typeof scope.navigator?.sendBeacon === "function") {
         recordAttempt(payload, body, "beacon", true, report);
       }
     }).finally(finish);

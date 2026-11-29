@@ -9,35 +9,9 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import vm from "node:vm";
 import { resolve } from "node:path";
 import { projectRoot } from "./helpers/engines.mjs";
-
-const pipelineLabPath = resolve(projectRoot, "tools/pipeline-lab.js");
-
-// Objects built inside the VM realm are structurally equal but not
-// prototype-equal, so comparisons round-trip through JSON first.
-function plain(value) {
-  return JSON.parse(JSON.stringify(value));
-}
-
-async function loadCore() {
-  const source = await readFile(pipelineLabPath, "utf8");
-  const context = vm.createContext({});
-  // Naming the script lets V8 coverage attribute it to the real file.
-  vm.runInContext(source, context, { filename: "tools/pipeline-lab.js" });
-  return context.MarsPipelineLabCore;
-}
-
-// Assembled rows carry real addresses so branch targets resolve to indexes.
-function rows(statements, base = 0x00400000) {
-  return statements.map((basic, index) => ({
-    basic,
-    index,
-    address: base + index * 4,
-    addressHex: `0x${(base + index * 4).toString(16).padStart(8, "0")}`
-  }));
-}
+import { loadCore, pipelineLabPath, plain, rows } from "./helpers/pipeline.mjs";
 
 const branchProgram = rows([
   "beq $t0,$t1,0x00400010",

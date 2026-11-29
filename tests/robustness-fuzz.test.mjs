@@ -13,10 +13,8 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import vm from "node:vm";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import { createJavaScriptEngine, projectRoot } from "./helpers/engines.mjs";
+import { createJavaScriptEngine } from "./helpers/engines.mjs";
+import { loadCore } from "./helpers/pipeline.mjs";
 
 // mulberry32: small, fast and exactly reproducible from a 32-bit seed.
 function createRandom(seed) {
@@ -287,10 +285,7 @@ test("extreme memory addresses are diagnosed, not silently accepted", async () =
 });
 
 test("the Pipeline Lab survives malformed instruction rows", async () => {
-  const source = await readFile(resolve(projectRoot, "tools/pipeline-lab.js"), "utf8");
-  const context = vm.createContext({});
-  vm.runInContext(source, context, { filename: "tools/pipeline-lab.js" });
-  const core = context.MarsPipelineLabCore;
+  const core = await loadCore();
 
   const malformed = [
     {},
@@ -332,10 +327,7 @@ test("the Pipeline Lab survives malformed instruction rows", async () => {
 });
 
 test("fuzzed programs that assemble also survive the Pipeline Lab model", async () => {
-  const source = await readFile(resolve(projectRoot, "tools/pipeline-lab.js"), "utf8");
-  const context = vm.createContext({});
-  vm.runInContext(source, context, { filename: "tools/pipeline-lab.js" });
-  const core = context.MarsPipelineLabCore;
+  const core = await loadCore();
 
   let modelled = 0;
   for (let seed = 900; seed <= 940; seed += 1) {

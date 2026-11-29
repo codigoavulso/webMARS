@@ -889,7 +889,6 @@
 
         // A control instruction resolves as it leaves the configured stage.
         const resolutionStage = config.branchResolution;
-        const successorStage = resolutionStage === "ID" ? "EX" : "MEM";
         const resolver = previous[resolutionStage];
         const resolverAdvances = resolutionStage === "EX" ? true : !hazard;
         let flushStages = [];
@@ -1598,6 +1597,10 @@
 
   const host = root.MarsWebTools;
   if (!host || typeof host.register !== "function" || typeof document === "undefined") return;
+  const i18n = host.i18n || root.WebMarsI18n;
+  const t = i18n?.t?.bind(i18n) || ((message, params = {}) =>
+    String(message).replace(/\{([a-zA-Z0-9_]+)\}/g, (_, key) => String(params[key] ?? "")));
+  const subscribeLanguageChange = (listener) => i18n?.subscribe?.(listener) || (() => {});
 
   const STYLE_ID = "mars-web-tool-pipeline-lab-style";
   if (!document.getElementById(STYLE_ID)) {
@@ -1806,18 +1809,6 @@
       .desktop-stacked .pipeline-lab-datapath-wrap { max-height:56vh; }
     `;
     document.head.appendChild(style);
-  }
-
-  function t(message, params = {}) {
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (i18n && typeof i18n.t === "function") return i18n.t(message, params);
-    return String(message).replace(/\{([a-zA-Z0-9_]+)\}/g, (_, key) => String(params[key] ?? ""));
-  }
-
-  function subscribeLanguageChange(listener) {
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (!i18n || typeof i18n.subscribe !== "function" || typeof listener !== "function") return () => {};
-    return i18n.subscribe(listener);
   }
 
   function programSignature(rows) {

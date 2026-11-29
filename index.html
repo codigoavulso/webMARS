@@ -26,12 +26,12 @@
   <meta name="twitter:image" content="https://webmars.nfiles.top/assets/images/screenshot-main.png">
 
   <link rel="icon" id="webmars-favicon" href="data:," />
-  <link rel="stylesheet" href="./assets/css/styles.css?v=0.7.5&amp;b=202611.20.0231" />
-  <script src="./webmars-config.js?b=202611.20.0231"></script>
-  <script defer src="./assets/js/usage-metrics.js?b=202611.20.0231"></script>
-  <script defer src="./assets/js/active-heartbeat.js?b=202611.20.0231"></script>
-  <script src="./assets/js/app-version.js?v=0.7.5&amp;b=202611.20.0231"></script>
-  <script src="./assets/js/build-update.js?b=202611.20.0231"></script>
+  <link rel="stylesheet" href="./assets/css/styles.css?v=0.8.1&amp;b=202611.29.0024" />
+  <script src="./webmars-config.js?b=202611.29.0024"></script>
+  <script defer src="./assets/js/usage-metrics.js?b=202611.29.0024"></script>
+  <script defer src="./assets/js/active-heartbeat.js?b=202611.29.0024"></script>
+  <script src="./assets/js/app-version.js?v=0.8.1&amp;b=202611.29.0024"></script>
+  <script src="./assets/js/build-update.js?b=202611.29.0024"></script>
   <script>
     /*
      * Pick the theme before first paint so the splash and the interface never
@@ -163,6 +163,18 @@
         if (loaderTitle) loaderTitle.textContent = String(message || "");
       }
 
+      function showLoaderRetry() {
+        if (loader && !document.getElementById("webmars-loader-retry")) {
+          const retry = document.createElement("button");
+          retry.id = "webmars-loader-retry";
+          retry.className = "tool-btn";
+          retry.type = "button";
+          retry.textContent = window.WebMarsI18n?.t?.("Refresh") || "Refresh";
+          retry.addEventListener("click", () => window.location.reload());
+          loader.appendChild(retry);
+        }
+      }
+
       function showLoaderFailure(title, message) {
         if (window.__webMarsStartupFailed !== true) {
           window.__webMarsStartupFailed = true;
@@ -174,15 +186,7 @@
         if (splashTimer !== null) { window.clearTimeout(splashTimer); splashTimer = null; }
         setLoaderTitle(title || "Startup error");
         setLoaderText(message || "webMARS failed to start. Check browser console for details.");
-        if (loader && !document.getElementById("webmars-loader-retry")) {
-          const retry = document.createElement("button");
-          retry.id = "webmars-loader-retry";
-          retry.className = "tool-btn";
-          retry.type = "button";
-          retry.textContent = window.WebMarsI18n?.t?.("Refresh") || "Refresh";
-          retry.addEventListener("click", () => window.location.reload());
-          loader.appendChild(retry);
-        }
+        showLoaderRetry();
       }
 
       function hideLoader() {
@@ -254,6 +258,7 @@
       splashTimer = window.setTimeout(() => {
         if (loaderFailed || loaderHidden) return;
         setLoaderTitle("Still starting");
+        showLoaderRetry();
       }, SLOW_START_MS);
       loadAppBundle();
     })();

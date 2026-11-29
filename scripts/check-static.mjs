@@ -1,34 +1,18 @@
 import { spawnSync } from "node:child_process";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { listSourceFiles } from "./source-files.mjs";
+import { englishCatalogPath, startupStages } from "../assets/js/startup.mjs";
 
 const projectRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const failures = [];
-
-async function walk(directory) {
-  const entries = await readdir(directory, { withFileTypes: true });
-  const files = [];
-  for (const entry of entries) {
-    if (
-      entry.name === ".git"
-      || entry.name === "dist"
-      || (directory === projectRoot && entry.name === "tmp")
-      || entry.name === "node_modules"
-      || entry.name === "test-results"
-    ) continue;
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) files.push(...await walk(path));
-    else files.push(path);
-  }
-  return files;
-}
 
 function fail(message) {
   failures.push(message);
 }
 
-const files = await walk(projectRoot);
+const files = await listSourceFiles();
 const relativeFiles = new Set(files.map((file) => file.slice(projectRoot.length + 1).replaceAll("\\", "/")));
 
 for (const relativePath of relativeFiles) {
@@ -43,20 +27,10 @@ for (const required of [
   "examples/stable-ids.json",
   "assets/js/app.bundle.js",
   "assets/js/build-update.js",
-  "assets/js/app-modules/00-core.js"
+  englishCatalogPath,
+  ...Object.values(startupStages).flatMap(stage => stage.sources)
 ]) {
   if (!relativeFiles.has(required)) fail(`Missing required file: ${required}`);
-}
-
-const bundleSource = await readFile(join(projectRoot, "assets/js/app.bundle.js"), "utf8");
-const generatedStartupScripts = new Set([
-  "assets/js/app-modules/startup-engine.js",
-  "assets/js/app-modules/startup-ui.js"
-]);
-for (const match of bundleSource.matchAll(/["']\.\/([^"']+\.js)["']/g)) {
-  if (!relativeFiles.has(match[1]) && !generatedStartupScripts.has(match[1])) {
-    fail(`Bundle references missing script: ${match[1]}`);
-  }
 }
 
 for (const file of files) {

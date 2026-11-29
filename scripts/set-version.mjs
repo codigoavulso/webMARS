@@ -3,40 +3,23 @@
 //   node scripts/set-version.mjs 0.6.0
 //   node scripts/set-version.mjs 0.6.0 --check
 //
-// The version lives in eleven declarations. `tests/release-readiness.test.mjs` already
-// fails when they disagree, but detecting a mismatch after the fact is not the
-// same as not being able to create one: cutting a release meant eleven manual
-// edits, and the test only said which one had been forgotten.
-//
-// A browser cannot read package.json, so `assets/js/app-version.js` cannot
-// import it and the duplication cannot be removed outright. It can be reduced
-// to one command with one argument, which is what this script is. Everything
-// downstream already derives from these:
-//
-//   - the evidence generators read package.json;
-//   - the help pages that state the current version use the
-//     __WEBMARS_APP_VERSION__ token, substituted at runtime by app-version.js;
-//   - the release-readiness suite reads the version rather than declaring it.
-//
-// Changelog headings are deliberately not touched. "0.5.4 - MARS-OS desktop"
-// is a historical fact, not a statement about the current build, and rewriting
-// it on every bump would falsify the record.
+// Changelog entries are historical. Only current-version declarations belong here.
 
-import { readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseVersionArguments, planVersionUpdates } from "./version-plan.mjs";
+import { readRegularLocaleFile, writeRegularLocaleFile } from "./locale-input-safety.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-const [rawVersion, ...flags] = process.argv.slice(2);
-const checkOnly = flags.includes("--check");
-
-if (!rawVersion || !/^\d+\.\d+\.\d+$/.test(rawVersion)) {
+let versionOptions;
+try {
+  versionOptions = parseVersionArguments(process.argv.slice(2));
+} catch {
   console.error("usage: node scripts/set-version.mjs <major.minor.patch> [--check]");
   process.exit(1);
 }
-const version = rawVersion;
-const escaped = version.replaceAll(".", "\\.");
+const { version, checkOnly } = versionOptions;
 
 // Every declaration, as a pattern that matches any version and a replacement
 // that writes this one. A file whose pattern stops matching is reported rather
@@ -83,11 +66,6 @@ const declarations = [
     pattern: /^(version:\s*)"\d+\.\d+\.\d+"$/m,
     replace: `$1"${version}"`
   },
-  {
-    file: "tests/release-readiness.test.mjs",
-    pattern: /(const expectedReleaseVersion = )"\d+\.\d+\.\d+"/,
-    replace: `$1"${version}"`
-  },
   // Hand-written documents that state which build they describe. The generated
   // reports are not listed: their generators already stamp them from
   // package.json, so they follow this on the next regeneration.
@@ -110,34 +88,15 @@ const declarations = [
   }
 ];
 
-let changed = 0;
-let alreadyCorrect = 0;
-const problems = [];
-
+const sources = new Map();
 for (const declaration of declarations) {
-  const path = resolve(projectRoot, declaration.file);
-  const source = await readFile(path, "utf8");
-  const matches = source.match(declaration.pattern);
-  const found = matches ? (declaration.pattern.global ? matches.length : 1) : 0;
-
-  if (found === 0) {
-    problems.push(`${declaration.file}: no version declaration matched`);
-    continue;
+  if (!sources.has(declaration.file)) {
+    const contents = await readRegularLocaleFile(projectRoot, declaration.file);
+    sources.set(declaration.file, contents.toString("utf8"));
   }
-  if (declaration.expect && found !== declaration.expect) {
-    problems.push(`${declaration.file}: expected ${declaration.expect} declarations, found ${found}`);
-    continue;
-  }
-
-  const next = source.replace(declaration.pattern, declaration.replace);
-  if (next === source) {
-    alreadyCorrect += 1;
-    continue;
-  }
-  if (!checkOnly) await writeFile(path, next, "utf8");
-  changed += 1;
-  console.log(`${checkOnly ? "would set" : "set"} ${declaration.file}`);
 }
+const plan = planVersionUpdates(version, sources, declarations);
+const { changed, alreadyCorrect, problems } = plan;
 
 if (problems.length) {
   console.error("\nProblems:");
@@ -152,6 +111,19 @@ if (checkOnly) {
   }
   console.log(`All ${declarations.length} declarations already say ${version}.`);
 } else {
+  // Recheck the entire write set before mutation to preserve edits made while
+  // planning. Each write then revalidates the path chain and atomically replaces
+  // a regular, unlinked file rather than following a swapped link.
+  for (const file of plan.changedFiles) {
+    const current = (await readRegularLocaleFile(projectRoot, file)).toString("utf8");
+    if (current !== sources.get(file)) {
+      throw new Error(`Version target changed while planning: ${file}`);
+    }
+  }
+  for (const file of plan.changedFiles) {
+    await writeRegularLocaleFile(projectRoot, file, plan.updates.get(file), "utf8");
+    console.log(`set ${file}`);
+  }
   console.log(`\n${changed} updated, ${alreadyCorrect} already correct. Version is now ${version}.`);
   console.log("Remaining by hand: the changelog entry in help/<lang>/changelog.html and the release notes in README.md.");
 }

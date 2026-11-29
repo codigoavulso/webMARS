@@ -11,16 +11,9 @@ import test from "node:test";
 import vm from "node:vm";
 import { resolve } from "node:path";
 import { projectRoot } from "./helpers/engines.mjs";
+import { loadCore, rows } from "./helpers/pipeline.mjs";
 
-const pipelinePath = resolve(projectRoot, "tools/pipeline-lab.js");
 const bhtPath = resolve(projectRoot, "tools/bht-simulator.js");
-
-async function loadPipelineCore() {
-  const source = await readFile(pipelinePath, "utf8");
-  const context = vm.createContext({});
-  vm.runInContext(source, context, { filename: "tools/pipeline-lab.js" });
-  return context.MarsPipelineLabCore;
-}
 
 // The BHT Simulator has no exported core, so its entry class is lifted out of
 // the source. If that extraction stops working, the comparison below is
@@ -36,17 +29,8 @@ async function loadBhtEntryClass() {
   return context.BHTEntry;
 }
 
-function rows(statements, base = 0x00400000) {
-  return statements.map((basic, index) => ({
-    basic,
-    index,
-    address: base + index * 4,
-    addressHex: `0x${(base + index * 4).toString(16).padStart(8, "0")}`
-  }));
-}
-
 test("both tools index the table the same way", async () => {
-  const core = await loadPipelineCore();
+  const core = await loadCore();
   const bhtSource = await readFile(bhtPath, "utf8");
 
   // The BHT Simulator computes ((address >>> 2) % entries).
@@ -62,7 +46,7 @@ test("both tools index the table the same way", async () => {
 });
 
 test("the two predictors agree on every step of an outcome sequence", async () => {
-  const core = await loadPipelineCore();
+  const core = await loadCore();
   const BHTEntry = await loadBhtEntryClass();
 
   // Patterns chosen to exercise the rule that matters: a wrong prediction only
@@ -105,7 +89,7 @@ test("the two predictors agree on every step of an outcome sequence", async () =
 test("a settled pattern is not overturned by a single surprise", async () => {
   // With a two-deep history, one contrary outcome must not flip the entry;
   // two in a row must. This is the property the shared update rule exists for.
-  const core = await loadPipelineCore();
+  const core = await loadCore();
   const table = core.createBranchTable({ bhtEntries: 8, bhtHistorySize: 2, bhtInitialTaken: true });
   const address = 0x00400000;
 
@@ -117,7 +101,7 @@ test("a settled pattern is not overturned by a single surprise", async () => {
 });
 
 test("the model learns across iterations of a loop", async () => {
-  const core = await loadPipelineCore();
+  const core = await loadCore();
   // A backward branch taken several times: a static not-taken predictor
   // mispredicts every iteration, while the table should stop mispredicting once
   // it has learned the pattern.
@@ -141,7 +125,7 @@ test("the model learns across iterations of a loop", async () => {
 });
 
 test("the table is restored exactly by backstep", async () => {
-  const core = await loadPipelineCore();
+  const core = await loadCore();
   const simulator = core.createSimulator(rows([
     "add $t0,$t0,$t1",
     "bne $t0,$t2,0x00400000",
@@ -159,7 +143,7 @@ test("the table is restored exactly by backstep", async () => {
 });
 
 test("the table is reported only when the table is in use", async () => {
-  const core = await loadPipelineCore();
+  const core = await loadCore();
   const program = rows(["beq $t0,$t1,0x00400000", "add $t2,$t3,$t4"]);
 
   assert.equal(core.createSimulator(program, { profile: "forwarding" }).run(100).branchTable, null,
@@ -173,7 +157,7 @@ test("the table is reported only when the table is in use", async () => {
 });
 
 test("the configuration choices match the ones the BHT Simulator offers", async () => {
-  const core = await loadPipelineCore();
+  const core = await loadCore();
   const bhtSource = await readFile(bhtPath, "utf8");
 
   core.BHT_ENTRY_CHOICES.forEach((entries) => {

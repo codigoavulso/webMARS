@@ -1,4 +1,5 @@
 const MAX_EVENTS = 100_000;
+export const MAX_TRACKS = 1_024;
 export const MAX_TICK = 0x7fffffff;
 const MAX_VLQ = 0x0fffffff;
 
@@ -44,6 +45,17 @@ function midiInteger(value, min, max, label) {
   return value;
 }
 
+function validateDivision(value) {
+  const division = midiInteger(value, 1, 65535, "Time division");
+  if (division & 0x8000) {
+    const frames = 256 - (division >>> 8);
+    if (![24, 25, 29, 30].includes(frames) || !(division & 255)) {
+      throw new Error("Invalid SMPTE time division.");
+    }
+  }
+  return division;
+}
+
 function channelLength(status) {
   return (status & 0xe0) === 0xc0 ? 1 : 2;
 }
@@ -74,6 +86,7 @@ export function readMidi(bytes) {
   const count = header.data.number(2);
   const division = header.data.number(2);
   if (format > 1 || !count || (format === 0 && count !== 1)) throw new Error("Use a Standard MIDI File of format 0 or 1.");
+  if (count > MAX_TRACKS) throw new Error(`MIDI files cannot exceed ${MAX_TRACKS} tracks.`);
   createClock({ division, tracks: [] });
   const tracks = [];
   let total = 0;
@@ -136,8 +149,8 @@ export function sortedEvents(events) {
 export function writeMidi(song) {
   const header = [77, 84, 104, 100, 0, 0, 0, 6];
   appendNumber(header, song.tracks.length === 1 && song.format === 0 ? 0 : 1, 2);
-  appendNumber(header, midiInteger(song.tracks.length, 1, 65535, "Track count"), 2);
-  appendNumber(header, song.division, 2);
+  appendNumber(header, midiInteger(song.tracks.length, 1, MAX_TRACKS, "Track count"), 2);
+  appendNumber(header, validateDivision(song.division), 2);
   const chunks = [Uint8Array.from(header)];
 
   for (const track of song.tracks) {
@@ -247,12 +260,11 @@ export function sequenceNotes(events) {
 }
 
 export function createClock(song) {
-  const division = midiInteger(song.division, 1, 65535, "Time division");
+  const division = validateDivision(song.division);
   const segments = [{ tick: 0, seconds: 0, rate: 0.5 / division }];
   if (division & 0x8000) {
     const frames = 256 - (division >>> 8);
     const ticks = division & 255;
-    if (![24, 25, 29, 30].includes(frames) || !ticks) throw new Error("Invalid SMPTE time division.");
     segments[0].rate = 1 / (ticks * (frames === 29 ? 30000 / 1001 : frames));
   } else {
     const tempos = sortedEvents(song.tracks.flatMap((track) => track.events.filter(

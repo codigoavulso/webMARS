@@ -1,6 +1,8 @@
 (function () {
   const id = "tty-midi-daw";
   const label = "TTY MIDI DAW";
+  const MAX_PIANO_SOURCE_BYTES = 1024 * 1024;
+  const PIANO_SOURCE_TIMEOUT_MS = 15_000;
   const script = new URL(document.currentScript.src);
   function asset(path) {
     const url = new URL(path, script);
@@ -242,9 +244,30 @@
             const [file, title] = movements[Number(key.split("-")[1])];
             report(tr("Loading score…", "A carregar a partitura…"));
             try {
-              const response = await fetch(asset("../examples/" + file));
-              if (!response.ok) throw new Error(tr("Could not load the score.", "Não foi possível carregar a partitura."));
-              const source = await response.text();
+              const controller = new AbortController();
+              const timeout = window.setTimeout(() => controller.abort(), PIANO_SOURCE_TIMEOUT_MS);
+              let response;
+              let source;
+              try {
+                response = await fetch(asset("../examples/" + file), {
+                  redirect: "error",
+                  signal: controller.signal
+                });
+                if (!response.ok) throw new Error(tr("Could not load the score.", "Não foi possível carregar a partitura."));
+                const readBoundedResponseText = window.WebMarsModules?.httpResponse?.readBoundedResponseText;
+                if (typeof readBoundedResponseText !== "function") {
+                  throw new Error(tr("The score reader is unavailable.", "O leitor da partitura não está disponível."));
+                }
+                source = await readBoundedResponseText(response, MAX_PIANO_SOURCE_BYTES);
+              } catch (error) {
+                controller.abort();
+                if (error?.name === "AbortError") {
+                  throw new Error(tr("Loading the score timed out.", "O carregamento da partitura excedeu o tempo limite."));
+                }
+                throw error;
+              } finally {
+                window.clearTimeout(timeout);
+              }
               if (request !== openRequest) return;
               newDocument(key, title, midi.readPianoMovement(source, title));
             } catch (error) {
@@ -652,6 +675,9 @@
             if ((operation === "add" || operation === "name") && name.length) {
               const event = midi.metaText(0, 3, name.join(" "));
               if (operation === "add") {
+                if (song.tracks.length >= midi.MAX_TRACKS) {
+                  throw new Error(tr("The MIDI project cannot exceed 1,024 tracks.", "O projeto MIDI não pode exceder 1 024 pistas."));
+                }
                 changeSong({ ...song, tracks: [...song.tracks, { endTick: 0, events: [event] }] }, song.tracks.length);
               } else {
                 const first = track().events.findIndex((item) => item.status === 0xff && item.meta === 3);

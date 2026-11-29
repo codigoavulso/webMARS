@@ -19,11 +19,11 @@
 
 import { execFile } from "node:child_process";
 import { cpus, freemem, platform, release, totalmem } from "node:os";
-import { access, copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import vm from "node:vm";
+import { createJavaScriptEngine, loadMiniCCompiler } from "../tests/helpers/engines.mjs";
 
 const run = promisify(execFile);
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -32,6 +32,11 @@ const historyPath = resolve(projectRoot, "docs/benchmark-history.json");
 const EXECUTION_ITERATIONS = 20000;
 const EXECUTION_STEP_LIMIT = 500000;
 const TOOL_SNAPSHOT_INTERVAL = 64;
+const MAX_BENCHMARK_HISTORY_BYTES = 1024 * 1024;
+// This CLI drives every workload, so a typo must not request an effectively
+// unbounded run. The cap is deliberately far above the published default.
+export const MAX_BENCHMARK_REPETITIONS = 100;
+const MAX_BENCHMARK_WARMUP_RUNS = 100;
 
 // The protocol. Changing any of these invalidates comparison with previously
 // published results, so they are declared here and printed in the report.
@@ -205,8 +210,8 @@ async function describeEnvironment() {
 export function normalizeRepetitions(value) {
   if (value === undefined) return PROTOCOL.repetitions;
   const repetitions = Number(value);
-  if (!Number.isInteger(repetitions) || repetitions < 5) {
-    throw new TypeError("--repetitions must be an integer greater than or equal to 5");
+  if (!Number.isSafeInteger(repetitions) || repetitions < 5 || repetitions > MAX_BENCHMARK_REPETITIONS) {
+    throw new TypeError(`--repetitions must be an integer greater than or equal to 5 and no greater than ${MAX_BENCHMARK_REPETITIONS}`);
   }
   return repetitions;
 }
@@ -234,20 +239,9 @@ export function parseBenchmarkArguments(argv) {
 
 // --- workloads --------------------------------------------------------------
 
-async function loadMiniCCompiler() {
-  // The compiler is a browser global; load it into a sandbox the same way the
-  // application does, so the measurement covers the real code path.
-  const source = await readFile(resolve(projectRoot, "assets/js/app-modules/17-mini-c-compiler.js"), "utf8");
-  const sandbox = { console };
-  sandbox.window = sandbox;
-  const context = vm.createContext(sandbox);
-  const metadata = await readFile(resolve(projectRoot, "assets/js/app-modules/17-mini-c-interface.js"), "utf8");
-  vm.runInContext(metadata, context, { filename: "17-mini-c-interface.js" });
-  vm.runInContext(source, context, { filename: "assets/js/app-modules/17-mini-c-compiler.js" });
-  const registry = context.WebMarsModules || {};
-  const compiler = registry.miniCCompiler || context.MiniCCompiler || null;
-  if (!compiler) return null;
-  const compile = compiler.compile || compiler.compileSource || null;
+async function loadBenchmarkCompiler() {
+  const compiler = await loadMiniCCompiler();
+  const compile = compiler?.compile || compiler?.compileSource;
   return typeof compile === "function" ? (text) => compile.call(compiler, text, { sourceName: "bench.c" }) : null;
 }
 
@@ -267,72 +261,55 @@ function reusableEngine(createEngine, options) {
 // loading, assembly and observer registration happen here, before the timer is
 // started by collectWorkloadSamples().
 export async function buildBenchmarkRunners(dependencies = {}) {
-  const createEngine = dependencies.createEngine || (
-    await import("../tests/helpers/engines.mjs")
-  ).createJavaScriptEngine;
+  const createEngine = dependencies.createEngine || createJavaScriptEngine;
   const compileMiniC = Object.hasOwn(dependencies, "compileMiniC")
     ? dependencies.compileMiniC
-    : await loadMiniCCompiler();
+    : await loadBenchmarkCompiler();
   const executionSource = tightLoopProgram(EXECUTION_ITERATIONS);
-  const standardSettings = () => ({ settings: { startAtMain: true, maxMemoryBytes: 0x7fffffff } });
-  const getSmallAssemblyEngine = reusableEngine(createEngine, { settings: { startAtMain: true } });
-  const getLargeAssemblyEngine = reusableEngine(createEngine, standardSettings());
-  const getTightLoopEngine = reusableEngine(createEngine, standardSettings());
-  const getMemoryEngine = reusableEngine(createEngine, standardSettings());
-  const getToolEngine = reusableEngine(createEngine, standardSettings());
+  const standardSettings = { startAtMain: true, maxMemoryBytes: 0x7fffffff };
 
-  return {
-    async "assemble-small"() {
-      const engine = await getSmallAssemblyEngine();
-      const source = assemblyProgram(40);
+  function assemblyWorkload(count, sourceName, settings) {
+    const source = assemblyProgram(count);
+    const getEngine = reusableEngine(createEngine, { settings });
+    return async () => {
+      const engine = await getEngine();
       return prepared(() => {
-        engine.assemble(source, { sourceName: "small.s" });
+        engine.assemble(source, { sourceName });
         return engine.getSnapshot().textRows.length;
       });
-    },
-    async "assemble-large"() {
-      const engine = await getLargeAssemblyEngine();
-      const source = assemblyProgram(8000);
-      return prepared(() => {
-        engine.assemble(source, { sourceName: "large.s" });
-        return engine.getSnapshot().textRows.length;
-      });
-    },
-    async "execute-tight-loop"() {
-      const engine = await getTightLoopEngine();
-      const assembled = engine.assemble(executionSource, { sourceName: "tight.s" });
-      if (assembled?.ok === false) throw new Error("Could not assemble execute-tight-loop benchmark workload");
-      return prepared(() => {
-        engine.go(EXECUTION_STEP_LIMIT);
-        return engine.getSnapshot().steps;
-      });
-    },
-    async "execute-memory-bound"() {
-      const engine = await getMemoryEngine();
-      const assembled = engine.assemble(memoryProgram(8000), { sourceName: "memory.s" });
-      if (assembled?.ok === false) throw new Error("Could not assemble execute-memory-bound benchmark workload");
-      return prepared(() => {
-        engine.go(EXECUTION_STEP_LIMIT);
-        return engine.getSnapshot().steps;
-      });
-    },
-    async "execute-with-tool"() {
-      const engine = await getToolEngine();
-      const assembled = engine.assemble(executionSource, { sourceName: "tooled.s" });
-      if (assembled?.ok === false) throw new Error("Could not assemble execute-with-tool benchmark workload");
-      if (typeof engine.registerInstructionObserver !== "function") return null;
-      let observedInstructions = 0;
-      const detach = engine.registerInstructionObserver(() => {
-        observedInstructions += 1;
-        if (observedInstructions % TOOL_SNAPSHOT_INTERVAL === 0) {
-          engine.getSnapshot({ includeDataRows: false, shareMemoryWords: true });
-        }
-      });
+    };
+  }
+
+  function executionWorkload(source, sourceName, id, withTool = false) {
+    const getEngine = reusableEngine(createEngine, { settings: { ...standardSettings } });
+    return async () => {
+      const engine = await getEngine();
+      const assembled = engine.assemble(source, { sourceName });
+      if (assembled?.ok === false) throw new Error(`Could not assemble ${id} benchmark workload`);
+      let detach;
+      if (withTool) {
+        if (typeof engine.registerInstructionObserver !== "function") return null;
+        let observedInstructions = 0;
+        detach = engine.registerInstructionObserver(() => {
+          observedInstructions += 1;
+          if (observedInstructions % TOOL_SNAPSHOT_INTERVAL === 0) {
+            engine.getSnapshot({ includeDataRows: false, shareMemoryWords: true });
+          }
+        });
+      }
       return prepared(() => {
         engine.go(EXECUTION_STEP_LIMIT);
         return engine.getSnapshot().steps;
       }, detach);
-    },
+    };
+  }
+
+  return {
+    "assemble-small": assemblyWorkload(40, "small.s", { startAtMain: true }),
+    "assemble-large": assemblyWorkload(8000, "large.s", standardSettings),
+    "execute-tight-loop": executionWorkload(executionSource, "tight.s", "execute-tight-loop"),
+    "execute-memory-bound": executionWorkload(memoryProgram(8000), "memory.s", "execute-memory-bound"),
+    "execute-with-tool": executionWorkload(executionSource, "tooled.s", "execute-with-tool", true),
     async "compile-mini-c"() {
       if (!compileMiniC) return null;
       return prepared(() => { compileMiniC(MINI_C_SOURCE); return 0; });
@@ -340,42 +317,29 @@ export async function buildBenchmarkRunners(dependencies = {}) {
   };
 }
 
-function normalizePreparedWorkload(value) {
-  if (!value || typeof value.measure !== "function") return null;
-  return value;
-}
-
-async function disposePreparedWorkload(value) {
-  if (typeof value?.cleanup === "function") await value.cleanup();
-}
-
 export async function collectWorkloadSamples(prepareWorkload, options = {}) {
   const repetitions = normalizeRepetitions(options.repetitions);
   const warmupRuns = options.warmupRuns === undefined ? PROTOCOL.warmupRuns : Number(options.warmupRuns);
   const measureTime = typeof options.measureTime === "function" ? options.measureTime : timeIt;
-  if (!Number.isInteger(warmupRuns) || warmupRuns < 0) throw new TypeError("warmupRuns must be a non-negative integer");
-
-  let units = 0;
-  for (let index = 0; index < warmupRuns; index += 1) {
-    const workload = normalizePreparedWorkload(await prepareWorkload());
-    if (!workload) return null;
-    try {
-      units = Number(await workload.measure()) || units;
-    } finally {
-      await disposePreparedWorkload(workload);
-    }
+  if (!Number.isSafeInteger(warmupRuns) || warmupRuns < 0 || warmupRuns > MAX_BENCHMARK_WARMUP_RUNS) {
+    throw new TypeError(`warmupRuns must be a non-negative integer no greater than ${MAX_BENCHMARK_WARMUP_RUNS}`);
   }
 
+  let units = 0;
   const samples = [];
-  for (let index = 0; index < repetitions; index += 1) {
-    const workload = normalizePreparedWorkload(await prepareWorkload());
-    if (!workload) return null;
+  for (let index = 0; index < warmupRuns + repetitions; index += 1) {
+    const workload = await prepareWorkload();
+    if (typeof workload?.measure !== "function") return null;
     try {
-      const { ms, result } = await measureTime(workload.measure);
-      samples.push(ms);
-      units = Number(result) || units;
+      if (index < warmupRuns) {
+        units = Number(await workload.measure()) || units;
+      } else {
+        const { ms, result } = await measureTime(workload.measure);
+        samples.push(ms);
+        units = Number(result) || units;
+      }
     } finally {
-      await disposePreparedWorkload(workload);
+      if (typeof workload.cleanup === "function") await workload.cleanup();
     }
   }
   return { samples, units };
@@ -391,12 +355,7 @@ export async function benchmark(options = {}) {
 
   for (const workload of WORKLOADS) {
     const prepareWorkload = runners[workload.id];
-    if (!prepareWorkload) {
-      results.push({ ...workload, skipped: true, reason: "workload unavailable in this environment" });
-      continue;
-    }
-
-    const collected = await collectWorkloadSamples(prepareWorkload, { repetitions });
+    const collected = prepareWorkload ? await collectWorkloadSamples(prepareWorkload, { repetitions }) : null;
     if (!collected) {
       results.push({ ...workload, skipped: true, reason: "workload unavailable in this environment" });
       continue;
@@ -558,23 +517,78 @@ export function validateBenchmarkHistory(value) {
 }
 
 export async function readBenchmarkHistory(path = historyPath) {
+  const pathInfo = await inspectBenchmarkTarget(path);
+  if (!pathInfo) return { schema: "webmars.benchmark-history/1", runs: [] };
+  if (pathInfo.size > MAX_BENCHMARK_HISTORY_BYTES) {
+    throw new Error(`Benchmark history exceeds ${MAX_BENCHMARK_HISTORY_BYTES} bytes`);
+  }
+
+  let handle;
   let source;
   try {
-    source = await readFile(path, "utf8");
+    handle = await open(path, "r");
+    const openedInfo = await handle.stat();
+    if (!openedInfo.isFile() || openedInfo.nlink !== 1 || !samePathIdentity(pathInfo, openedInfo)) {
+      throw new Error("Benchmark history changed while it was opened");
+    }
+
+    const chunks = [];
+    let totalBytes = 0;
+    while (totalBytes <= MAX_BENCHMARK_HISTORY_BYTES) {
+      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, MAX_BENCHMARK_HISTORY_BYTES - totalBytes + 1));
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      totalBytes += bytesRead;
+      if (totalBytes > MAX_BENCHMARK_HISTORY_BYTES) {
+        throw new Error(`Benchmark history exceeds ${MAX_BENCHMARK_HISTORY_BYTES} bytes`);
+      }
+      chunks.push(chunk.subarray(0, bytesRead));
+    }
+    source = Buffer.concat(chunks, totalBytes).toString("utf8");
   } catch (error) {
-    if (error?.code === "ENOENT") return { schema: "webmars.benchmark-history/1", runs: [] };
     throw error;
+  } finally {
+    await handle?.close();
   }
   return validateBenchmarkHistory(JSON.parse(source));
 }
 
-async function pathExists(path, accessFile = access) {
+async function existingPathInfo(path, lstatFile = lstat) {
   try {
-    await accessFile(path);
-    return true;
+    return await lstatFile(path);
   } catch (error) {
-    if (error?.code === "ENOENT") return false;
+    if (error?.code === "ENOENT") return null;
     throw error;
+  }
+}
+
+function samePathIdentity(left, right) {
+  return left === null ? right === null : Boolean(right && left.dev === right.dev && left.ino === right.ino);
+}
+
+async function inspectBenchmarkDirectory(path, expected = null, lstatFile = lstat) {
+  const info = await lstatFile(path);
+  if (!info.isDirectory() || info.isSymbolicLink()) {
+    throw new Error("Refusing an unsafe benchmark destination directory: " + path);
+  }
+  if (expected && !samePathIdentity(expected, info)) {
+    throw new Error("Benchmark destination directory changed during publication.");
+  }
+  return info;
+}
+
+async function inspectBenchmarkTarget(path, lstatFile = lstat) {
+  const info = await existingPathInfo(path, lstatFile);
+  if (info && (info.isSymbolicLink() || !info.isFile() || info.nlink !== 1)) {
+    throw new Error("Refusing an unsafe benchmark artifact target: " + path);
+  }
+  return info;
+}
+
+async function assertBenchmarkTargetUnchanged(path, expected, lstatFile = lstat) {
+  const current = await inspectBenchmarkTarget(path, lstatFile);
+  if (!samePathIdentity(expected, current)) {
+    throw new Error("Benchmark artifact target changed during publication: " + path);
   }
 }
 
@@ -585,23 +599,29 @@ export async function publishBenchmarkArtifacts(contents, destinations = {}, ope
   if (typeof contents?.history !== "string" || typeof contents?.report !== "string") {
     throw new TypeError("Benchmark history and report contents must be strings");
   }
-  const historyDestination = destinations.historyPath || historyPath;
-  const reportDestination = destinations.reportPath || reportPath;
+  const historyDestination = resolve(destinations.historyPath || historyPath);
+  const reportDestination = resolve(destinations.reportPath || reportPath);
   const destinationRoot = dirname(historyDestination);
   if (dirname(reportDestination) !== destinationRoot) {
     throw new TypeError("Benchmark history and report must share a directory for atomic publication");
   }
 
   const io = {
-    access: operations.access || access,
     copyFile: operations.copyFile || copyFile,
-    mkdir: operations.mkdir || mkdir,
+    lstat: operations.lstat || lstat,
     mkdtemp: operations.mkdtemp || mkdtemp,
     rename: operations.rename || rename,
     rm: operations.rm || rm,
     writeFile: operations.writeFile || writeFile
   };
-  await io.mkdir(destinationRoot, { recursive: true });
+  const destinationInfo = await inspectBenchmarkDirectory(destinationRoot, null, io.lstat);
+  const originalHistoryInfo = await inspectBenchmarkTarget(historyDestination, io.lstat);
+  const originalReportInfo = await inspectBenchmarkTarget(reportDestination, io.lstat);
+  const assertOriginalTargetsUnchanged = async () => {
+    await inspectBenchmarkDirectory(destinationRoot, destinationInfo, io.lstat);
+    await assertBenchmarkTargetUnchanged(historyDestination, originalHistoryInfo, io.lstat);
+    await assertBenchmarkTargetUnchanged(reportDestination, originalReportInfo, io.lstat);
+  };
   const temporaryRoot = await io.mkdtemp(resolve(destinationRoot, ".benchmark-publish-"));
   const nextHistory = resolve(temporaryRoot, "next-history.json");
   const nextReport = resolve(temporaryRoot, "next-report.md");
@@ -612,32 +632,41 @@ export async function publishBenchmarkArtifacts(contents, destinations = {}, ope
   try {
     await io.writeFile(nextHistory, contents.history, "utf8");
     await io.writeFile(nextReport, contents.report, "utf8");
-    const [hadHistory, hadReport] = await Promise.all([
-      pathExists(historyDestination, io.access),
-      pathExists(reportDestination, io.access)
-    ]);
+    await assertOriginalTargetsUnchanged();
+    const hadHistory = Boolean(originalHistoryInfo);
+    const hadReport = Boolean(originalReportInfo);
     if (hadHistory) await io.copyFile(historyDestination, previousHistory);
     if (hadReport) await io.copyFile(reportDestination, previousReport);
 
     let historyPublished = false;
     let reportPublished = false;
+    let publishedHistoryInfo = null;
+    let publishedReportInfo = null;
     try {
+      await assertOriginalTargetsUnchanged();
       await io.rename(nextHistory, historyDestination);
       historyPublished = true;
+      publishedHistoryInfo = await inspectBenchmarkTarget(historyDestination, io.lstat);
+      await inspectBenchmarkDirectory(destinationRoot, destinationInfo, io.lstat);
+      await assertBenchmarkTargetUnchanged(reportDestination, originalReportInfo, io.lstat);
       await io.rename(nextReport, reportDestination);
       reportPublished = true;
+      publishedReportInfo = await inspectBenchmarkTarget(reportDestination, io.lstat);
     } catch (publicationError) {
       const recoveryErrors = [];
-      const restore = async (hadPrevious, backup, destination, wasPublished) => {
+      const restore = async (hadPrevious, backup, destination, wasPublished, publishedInfo) => {
+        if (!wasPublished) return;
         try {
+          await inspectBenchmarkDirectory(destinationRoot, destinationInfo, io.lstat);
+          await assertBenchmarkTargetUnchanged(destination, publishedInfo, io.lstat);
           if (hadPrevious) await io.rename(backup, destination);
-          else if (wasPublished) await io.rm(destination, { force: true });
+          else await io.rm(destination, { force: true });
         } catch (error) {
           recoveryErrors.push(error);
         }
       };
-      await restore(hadReport, previousReport, reportDestination, reportPublished);
-      await restore(hadHistory, previousHistory, historyDestination, historyPublished);
+      await restore(hadReport, previousReport, reportDestination, reportPublished, publishedReportInfo);
+      await restore(hadHistory, previousHistory, historyDestination, historyPublished, publishedHistoryInfo);
       if (recoveryErrors.length) {
         preserveRecoveryFiles = true;
         throw new AggregateError(

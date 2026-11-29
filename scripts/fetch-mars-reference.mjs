@@ -16,12 +16,14 @@
 //   node scripts/fetch-mars-reference.mjs --verify    check what is already there
 //   node scripts/fetch-mars-reference.mjs --status    print machine-readable status
 
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { access, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, lstat, mkdir, mkdtemp, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { fetchWithTimeout } from "./translation-http.mjs";
 
 const run = promisify(execFile);
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -51,36 +53,120 @@ async function exists(path) {
   }
 }
 
-export async function hashFile(path) {
-  const hash = createHash("sha256");
-  hash.update(await readFile(path));
-  return hash.digest("hex");
-}
-
-export async function atomicReplaceFile(path, bytes) {
-  const temporaryPath = `${path}.tmp-${randomUUID()}`;
-  const backupPath = `${path}.bak-${randomUUID()}`;
-  const hadPrevious = await exists(path);
-  let previousMoved = false;
-  await writeFile(temporaryPath, bytes, { flag: "wx" });
+async function pathInfo(path) {
   try {
-    if (hadPrevious) {
-      await rename(path, backupPath);
-      previousMoved = true;
-    }
-    await rename(temporaryPath, path);
-    if (previousMoved) await rm(backupPath, { force: true });
+    return await lstat(path);
   } catch (error) {
-    await rm(temporaryPath, { force: true });
-    if (previousMoved) {
-      await rm(path, { force: true });
-      await rename(backupPath, path);
-    }
+    if (error?.code === "ENOENT") return null;
     throw error;
   }
 }
 
-export async function buildSourceManifest(root) {
+function assertPhysicalDirectory(info, path) {
+  if (!info || info.isSymbolicLink() || !info.isDirectory()) {
+    throw new Error(`Reference path must be a real directory: ${path}`);
+  }
+}
+
+function assertRegularFile(info, path) {
+  if (!info || info.isSymbolicLink() || !info.isFile() || info.nlink !== 1) {
+    throw new Error(`Reference path must be a regular, unlinked file: ${path}`);
+  }
+}
+
+async function ensureVendorRoot(create = false) {
+  assertPhysicalDirectory(await pathInfo(projectRoot), projectRoot);
+  let directory = projectRoot;
+  for (const segment of ["vendor", "mars"]) {
+    directory = resolve(directory, segment);
+    let info = await pathInfo(directory);
+    if (!info && create) {
+      try {
+        await mkdir(directory);
+      } catch (error) {
+        if (error?.code !== "EEXIST") throw error;
+      }
+      info = await pathInfo(directory);
+    }
+    if (!info) return false;
+    assertPhysicalDirectory(info, directory);
+  }
+  return true;
+}
+
+async function openRegularFile(path) {
+  const before = await lstat(path);
+  assertRegularFile(before, path);
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0);
+  const handle = await open(path, flags);
+  try {
+    const opened = await handle.stat();
+    assertRegularFile(opened, path);
+    if (opened.dev !== before.dev || opened.ino !== before.ino) {
+      throw new Error(`Reference file changed while opening: ${path}`);
+    }
+    return handle;
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
+async function readRegularFile(path, maximumBytes = 16 * 1024 * 1024) {
+  const handle = await openRegularFile(path);
+  try {
+    const chunks = [];
+    let size = 0;
+    while (true) {
+      const chunk = Buffer.alloc(Math.min(64 * 1024, maximumBytes - size + 1));
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+      if (!bytesRead) break;
+      size += bytesRead;
+      if (size > maximumBytes) throw new Error(`Reference file exceeds ${maximumBytes} bytes: ${path}`);
+      chunks.push(chunk.subarray(0, bytesRead));
+    }
+    return Buffer.concat(chunks, size);
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function hashFile(path) {
+  const handle = await openRegularFile(path);
+  try {
+    const digest = createHash("sha256");
+    while (true) {
+      const chunk = Buffer.alloc(1024 * 1024);
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+      if (!bytesRead) break;
+      digest.update(chunk.subarray(0, bytesRead));
+    }
+    return digest.digest("hex");
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function atomicReplaceFile(path, bytes) {
+  const parent = dirname(path);
+  assertPhysicalDirectory(await pathInfo(parent), parent);
+  const target = await pathInfo(path);
+  if (target && (target.isSymbolicLink() || !target.isFile() || target.nlink !== 1)) {
+    throw new Error(`Refusing to replace an unsafe reference target: ${path}`);
+  }
+  // Stage beside the target so a single rename publishes the complete file.
+  const directory = await mkdtemp(`${path}.tmp-`);
+  try {
+    const staged = resolve(directory, "download");
+    await writeFile(staged, bytes);
+    await rename(staged, path);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+export async function buildSourceManifest(root, { allowReservedManifest = false } = {}) {
+  assertPhysicalDirectory(await pathInfo(root), root);
   const files = [];
   async function visit(directory) {
     const entries = await readdir(directory, { withFileTypes: true });
@@ -88,12 +174,19 @@ export async function buildSourceManifest(root) {
     for (const entry of entries) {
       const path = resolve(directory, entry.name);
       const name = relative(root, path).split(sep).join("/");
-      if (name === sourceManifestName) continue;
       if (entry.isSymbolicLink()) throw new Error(`Extracted reference contains a symbolic link: ${name}`);
+      if (name === sourceManifestName) {
+        if (!allowReservedManifest) throw new Error(`Extracted reference contains a reserved manifest path: ${name}`);
+        assertRegularFile(await lstat(path), path);
+        continue;
+      }
       if (entry.isDirectory()) {
+        assertPhysicalDirectory(await lstat(path), path);
         await visit(path);
       } else if (entry.isFile()) {
         files.push({ path: name, sha256: await hashFile(path) });
+      } else {
+        throw new Error(`Extracted reference contains an unsupported entry: ${name}`);
       }
     }
   }
@@ -112,17 +205,19 @@ export function sourceManifestsMatch(expected, actual) {
 
 async function verifyExtractedSources() {
   try {
-    const manifest = JSON.parse(await readFile(resolve(extractedRoot, sourceManifestName), "utf8"));
+    const rootInfo = await pathInfo(extractedRoot);
+    assertPhysicalDirectory(rootInfo, extractedRoot);
+    const manifest = JSON.parse((await readRegularFile(resolve(extractedRoot, sourceManifestName))).toString("utf8"));
     if (manifest.schema !== "webmars.reference-sources/1") {
       return { valid: false, problem: "source manifest schema is missing or unsupported" };
     }
     if (manifest.jarSha256 !== MARS_REFERENCE.sha256) {
       return { valid: false, problem: "source manifest belongs to a different reference jar" };
     }
-    if (!(await exists(resolve(extractedRoot, "mars/MarsLaunch.java")))) {
+    if (!(await pathInfo(resolve(extractedRoot, "mars/MarsLaunch.java")))) {
       return { valid: false, problem: "mars/MarsLaunch.java is absent" };
     }
-    const actual = await buildSourceManifest(extractedRoot);
+    const actual = await buildSourceManifest(extractedRoot, { allowReservedManifest: true });
     if (!sourceManifestsMatch(manifest.files, actual)) {
       return { valid: false, problem: "extracted source list or checksum differs from its verified manifest" };
     }
@@ -160,12 +255,19 @@ export async function findJava() {
 }
 
 export async function referenceStatus() {
-  const jarPresent = await exists(jarPath);
-  const sourcesPresent = await exists(resolve(extractedRoot, "mars/MarsLaunch.java"));
+  const vendorExists = await ensureVendorRoot();
+  const jarInfo = vendorExists ? await pathInfo(jarPath) : null;
+  if (jarInfo) assertRegularFile(jarInfo, jarPath);
+  const extractedInfo = vendorExists ? await pathInfo(extractedRoot) : null;
+  if (extractedInfo) assertPhysicalDirectory(extractedInfo, extractedRoot);
+  const sourceInfo = extractedInfo ? await pathInfo(resolve(extractedRoot, "mars/MarsLaunch.java")) : null;
+  if (sourceInfo) assertRegularFile(sourceInfo, resolve(extractedRoot, "mars/MarsLaunch.java"));
+  const jarPresent = Boolean(jarInfo);
+  const sourcesPresent = Boolean(sourceInfo);
   const java = await findJava();
-  let sha256 = null;
-  if (jarPresent) sha256 = await hashFile(jarPath);
-  const sourceVerification = jarPresent && sha256 === MARS_REFERENCE.sha256
+  const sha256 = jarPresent ? await hashFile(jarPath) : null;
+  const hashMatches = sha256 === MARS_REFERENCE.sha256;
+  const sourceVerification = hashMatches
     ? await verifyExtractedSources()
     : { valid: false, problem: jarPresent ? "reference jar checksum mismatch" : "reference jar is absent" };
   return {
@@ -176,18 +278,53 @@ export async function referenceStatus() {
     sourcesVerified: sourceVerification.valid,
     sourceProblem: sourceVerification.problem,
     sha256,
-    hashMatches: sha256 === MARS_REFERENCE.sha256,
+    hashMatches,
     java,
-    ready: jarPresent && sourceVerification.valid && sha256 === MARS_REFERENCE.sha256,
-    canRun: Boolean(java) && jarPresent && sha256 === MARS_REFERENCE.sha256
+    ready: hashMatches && sourceVerification.valid,
+    canRun: Boolean(java) && hashMatches
   };
 }
 
+export async function readExactResponseBody(response, expectedBytes) {
+  if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 0) {
+    throw new TypeError("Expected download size must be a non-negative safe integer.");
+  }
+  if (!response.body || typeof response.body.getReader !== "function") {
+    throw new Error("Download response has no readable body.");
+  }
+
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (size + value.byteLength > expectedBytes) {
+        throw new Error(`Download exceeds expected size of ${expectedBytes} bytes.`);
+      }
+      chunks.push(Buffer.from(value));
+      size += value.byteLength;
+    }
+  } catch (error) {
+    try { await reader.cancel(error); } catch { /* preserve the original read/size error */ }
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (size !== expectedBytes) {
+    throw new Error(`Downloaded size mismatch: expected ${expectedBytes} bytes, received ${size}.`);
+  }
+  return Buffer.concat(chunks, size);
+}
+
 async function download() {
+  await ensureVendorRoot();
   process.stdout.write(`Downloading ${MARS_REFERENCE.url} (${MARS_REFERENCE.bytes} bytes)...\n`);
-  const response = await fetch(MARS_REFERENCE.url);
+  const response = await fetchWithTimeout(MARS_REFERENCE.url, {}, 120_000);
   if (!response.ok) throw new Error(`Download failed: HTTP ${response.status}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
+  const bytes = await readExactResponseBody(response, MARS_REFERENCE.bytes);
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   if (sha256 !== MARS_REFERENCE.sha256) {
     // Refusing beats warning: a differential run against an unknown build
@@ -197,7 +334,7 @@ async function download() {
       "The upstream artefact changed. Verify the new build before updating MARS_REFERENCE."
     );
   }
-  await mkdir(vendorRoot, { recursive: true });
+  await ensureVendorRoot(true);
   await atomicReplaceFile(jarPath, bytes);
   process.stdout.write(`Verified SHA-256 ${sha256}\n`);
 }
@@ -205,7 +342,7 @@ async function download() {
 // A jar is a zip. Node has no unzip, so use whatever the host provides; both
 // branches produce the same tree.
 async function extract() {
-  await mkdir(vendorRoot, { recursive: true });
+  await ensureVendorRoot(true);
   const extractors = [
     ["unzip", (destination) => ["-q", "-o", jarPath, "-d", destination]],
     ["tar", (destination) => ["-xf", jarPath, "-C", destination]],
@@ -230,10 +367,12 @@ async function extract() {
         schema: "webmars.reference-sources/1",
         jarSha256: MARS_REFERENCE.sha256,
         files
-      }, null, 2)}\n`, "utf8");
+      }, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
 
       const backupRoot = resolve(vendorRoot, `.extracted-backup-${process.pid}-${Date.now()}`);
-      const hadPrevious = await exists(extractedRoot);
+      const previousRoot = await pathInfo(extractedRoot);
+      if (previousRoot) assertPhysicalDirectory(previousRoot, extractedRoot);
+      const hadPrevious = Boolean(previousRoot);
       if (hadPrevious) await rename(extractedRoot, backupRoot);
       try {
         await rename(temporaryRoot, extractedRoot);
@@ -252,50 +391,70 @@ async function extract() {
 }
 
 async function main() {
-  const verifyOnly = process.argv.includes("--verify");
-  const statusOnly = process.argv.includes("--status");
+  let options;
+  try {
+    options = parseFetchMarsArguments(process.argv.slice(2));
+  } catch (error) {
+    console.error(`[fetch:mars] ${error.message}`);
+    console.error("Usage: node scripts/fetch-mars-reference.mjs [--verify | --status]");
+    process.exitCode = 2;
+    return;
+  }
+  const { verifyOnly, statusOnly } = options;
 
+  let status = await referenceStatus();
   if (statusOnly) {
-    process.stdout.write(`${JSON.stringify(await referenceStatus(), null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify(status, null, 2)}\n`);
     return;
   }
 
-  if (!verifyOnly) {
-    const jarPresent = await exists(jarPath);
-    const currentHash = jarPresent ? await hashFile(jarPath) : null;
-    if (currentHash !== MARS_REFERENCE.sha256) await download();
+  if (!status.hashMatches && !verifyOnly) {
+    await download();
+    status = await referenceStatus();
   }
 
-  if (!(await exists(jarPath))) {
+  if (!status.jarPresent) {
     process.stderr.write("The reference jar is absent. Run without --verify to download it.\n");
     process.exitCode = 1;
     return;
   }
 
-  const sha256 = await hashFile(jarPath);
-  if (sha256 !== MARS_REFERENCE.sha256) {
-    process.stderr.write(`Checksum mismatch: expected ${MARS_REFERENCE.sha256}, found ${sha256}.\n`);
+  if (!status.hashMatches) {
+    process.stderr.write(`Checksum mismatch: expected ${MARS_REFERENCE.sha256}, found ${status.sha256}.\n`);
     process.exitCode = 1;
     return;
   }
 
-  let sourceVerification = await verifyExtractedSources();
-  if (!sourceVerification.valid && verifyOnly) {
-    process.stderr.write(`Extracted reference sources are not verified: ${sourceVerification.problem}. Run without --verify to refresh them.\n`);
+  if (!status.sourcesVerified && verifyOnly) {
+    process.stderr.write(`Extracted reference sources are not verified: ${status.sourceProblem}. Run without --verify to refresh them.\n`);
     process.exitCode = 1;
     return;
   }
-  if (!sourceVerification.valid) {
+  if (!status.sourcesVerified) {
     const extractor = await extract();
     process.stdout.write(`Extracted with ${extractor}\n`);
-    sourceVerification = await verifyExtractedSources();
+    const sourceVerification = await verifyExtractedSources();
     if (!sourceVerification.valid) throw new Error(`Fresh extraction failed verification: ${sourceVerification.problem}`);
   }
 
-  const status = await referenceStatus();
   const sources = (await readdir(resolve(extractedRoot, "mars"))).filter((name) => name.endsWith(".java"));
   process.stdout.write(`MARS ${MARS_REFERENCE.version} ready: ${sources.length} Java sources in mars/, `);
   process.stdout.write(status.java ? `Java found (${status.java.banner}).\n` : "no Java found - behavioural comparison unavailable.\n");
+}
+
+export function parseFetchMarsArguments(args) {
+  if (!Array.isArray(args)) throw new TypeError("Arguments must be an array.");
+  let mode = null;
+  for (const argument of args) {
+    if (argument !== "--verify" && argument !== "--status") {
+      throw new TypeError(`Unknown argument: ${String(argument)}`);
+    }
+    if (mode !== null) {
+      throw new TypeError("Choose at most one of --verify or --status.");
+    }
+    mode = argument;
+  }
+  return { verifyOnly: mode === "--verify", statusOnly: mode === "--status" };
 }
 
 if (process.argv[1] && import.meta.url.endsWith(process.argv[1].replace(/\\/g, "/").split("/").pop())) {

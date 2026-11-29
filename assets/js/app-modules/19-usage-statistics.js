@@ -267,7 +267,10 @@
       if (state.cloudPending && !force) return;
       stopCloud(); const request = ++state.cloudRequest; state.cloudController = new AbortController(); state.cloudPending = true; renderCloud();
       try { const api = new URL(getApi(), scope.location.origin); if (api.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(api.hostname)) return; api.pathname = api.pathname.replace(/\/$/, "") + "/statistics"; api.searchParams.set("window", period); api.searchParams.set("context", audience);
-        const response = await scope.fetch(api.href, requestOptions(state.cloudController.signal, 3000)); checkAccess(response); if (!response.ok) return; const data = await response.json();
+        const response = await scope.fetch(api.href, requestOptions(state.cloudController.signal, 3000)); checkAccess(response); if (!response.ok) return;
+        const readBoundedResponseText = scope.WebMarsModules?.httpResponse?.readBoundedResponseText;
+        if (typeof readBoundedResponseText !== "function") throw new Error("Bounded HTTP response reader is unavailable.");
+        const rawText = await readBoundedResponseText(response); const data = rawText ? JSON.parse(rawText) : null;
         if (request === state.cloudRequest && cloudWanted() && data.context === audience && Array.isArray(data.events)) { state.cloudData = data; cloudCache.set(period, audience, data); }
       } catch { /* Cloud is optional. */ } finally { if (request === state.cloudRequest) { state.cloudPending = false; renderCloud(); } }
     }
@@ -280,7 +283,10 @@
       state.cloudData = cloudCache.get(period, audience)?.data || null; state.loading = !cacheHit; state.error = false; let outcome = "ok";
       render();
       try { if (cacheHit) return; const endpoint = statisticsEndpoint(); endpoint.searchParams.set("window", period); endpoint.searchParams.set("audience", audience); endpoint.searchParams.set("part", "sessions");
-        const response = await scope.fetch(endpoint.href, requestOptions(state.controller.signal, 15000)); checkAccess(response); if (!response.ok) throw new Error(`HTTP ${response.status}`); const data = await response.json(); if (request !== state.request) return;
+        const response = await scope.fetch(endpoint.href, requestOptions(state.controller.signal, 15000)); checkAccess(response); if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const readBoundedResponseText = scope.WebMarsModules?.httpResponse?.readBoundedResponseText;
+        if (typeof readBoundedResponseText !== "function") throw new Error("Bounded HTTP response reader is unavailable.");
+        const rawText = await readBoundedResponseText(response); const data = rawText ? JSON.parse(rawText) : null; if (request !== state.request) return;
         if (!isSessionStatistics(data, period, audience)) throw new Error("Invalid session statistics response"); state.data = data; statisticsCache.set(period, audience, data);
       } catch { outcome = "error"; if (request === state.request) state.error = true; }
       finally { recordClientProcess(cacheHit ? "client_cache_hit" : "client_load", started, { window: period, audience, cache: cacheHit ? "hit" : "miss", status: request === state.request ? outcome : "skipped" }); if (request === state.request) { state.loading = false; render(); if (state.activeTab === "cloud") void loadCloud(force); } }
@@ -301,7 +307,9 @@
         const response = await scope.fetch(endpoint.href, requestOptions(state.processingController.signal, 5000));
         checkAccess(response);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data = processingReport(await response.json());
+        const readBoundedResponseText = scope.WebMarsModules?.httpResponse?.readBoundedResponseText;
+        if (typeof readBoundedResponseText !== "function") throw new Error("Bounded HTTP response reader is unavailable.");
+        const rawText = await readBoundedResponseText(response); const data = processingReport(rawText ? JSON.parse(rawText) : null);
         if (!data) throw new Error("Invalid processing response");
         if (request === state.processingRequest) {
           const previous = earlier ? state.processingData.recent : [];

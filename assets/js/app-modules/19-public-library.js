@@ -15,7 +15,9 @@
     const raw = String(value || "").trim();
     if (!raw) return fallback;
     try {
-      return new URL(raw, scope.location?.origin || "http://localhost").href.replace(/\/+$/, "");
+      const url = new URL(raw, scope.location?.origin || "http://localhost");
+      if (!/^https?:$/.test(url.protocol) || url.username || url.password) return fallback;
+      return url.href.replace(/\/+$/, "");
     } catch {
       return fallback;
     }
@@ -30,6 +32,7 @@
   const backMarsApiBase = absoluteUrl(rawConfig.backMarsApiBase || legacyCloudBase, `${locationOrigin}/api`);
   const exampleIdPattern = /^[a-z0-9][a-z0-9-]{0,79}$/;
   const publicationSlugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+  const PUBLIC_REQUEST_TIMEOUT_MS = 60_000;
 
   function safeDecode(value) {
     try {
@@ -179,49 +182,88 @@
     return publications.length === pageSize;
   }
 
+  function createRequestSignal(parentSignal) {
+    if (typeof scope.AbortController !== "function") {
+      return { signal: parentSignal, dispose() {} };
+    }
+    const controller = new scope.AbortController();
+    const setTimer = typeof scope.setTimeout === "function" ? scope.setTimeout.bind(scope) : null;
+    const clearTimer = typeof scope.clearTimeout === "function" ? scope.clearTimeout.bind(scope) : null;
+    const forwardAbort = () => controller.abort(parentSignal?.reason);
+    if (parentSignal?.aborted) forwardAbort();
+    else parentSignal?.addEventListener?.("abort", forwardAbort, { once: true });
+    const timeout = setTimer
+      ? setTimer(() => controller.abort(), PUBLIC_REQUEST_TIMEOUT_MS)
+      : null;
+    return {
+      signal: controller.signal,
+      dispose() {
+        if (timeout !== null) clearTimer?.(timeout);
+        parentSignal?.removeEventListener?.("abort", forwardAbort);
+      }
+    };
+  }
+
   async function requestJson(path, options = {}) {
     const method = String(options.method || "GET").trim().toUpperCase() || "GET";
     const relative = String(path || "").trim();
-    const url = /^https?:\/\//i.test(relative)
+    const baseHref = scope.location?.href || "http://localhost/";
+    const absolute = /^https?:\/\//i.test(relative);
+    const requestUrl = absolute
       ? relative
       : `${backMarsApiBase}${relative.startsWith("/") ? relative : `/${relative}`}`;
+    const sameApiOrigin = new URL(requestUrl, baseHref).origin === new URL(backMarsApiBase, baseHref).origin;
+    const url = absolute ? relative : requestUrl;
     const headers = {
       Accept: "application/json",
       ...(options.headers && typeof options.headers === "object" ? options.headers : {})
     };
+    if (!sameApiOrigin) {
+      for (const key of Object.keys(headers)) {
+        if (["authorization", "cookie", "proxy-authorization"].includes(key.toLowerCase())) delete headers[key];
+      }
+    }
     const hasBody = Object.prototype.hasOwnProperty.call(options, "body");
     if (hasBody && !Object.keys(headers).some((key) => key.toLowerCase() === "content-type")) {
       headers["Content-Type"] = "application/json";
     }
-    let response;
+    const requestSignal = createRequestSignal(options.signal);
     try {
-      response = await fetch(url, {
-        method,
-        headers,
-        credentials: options.authenticated === false ? "omit" : "include",
-        mode: /^https?:\/\//i.test(url) ? "cors" : "same-origin",
-        signal: options.signal,
-        body: hasBody ? (typeof options.body === "string" ? options.body : JSON.stringify(options.body)) : undefined
-      });
-    } catch (cause) {
-      const error = new Error(`Could not reach this installation's BackMars service at ${backMarsApiBase}.`);
-      error.cause = cause;
-      throw error;
+      let response;
+      try {
+        response = await fetch(url, {
+          method,
+          headers,
+          credentials: options.authenticated === false || !sameApiOrigin ? "omit" : "include",
+          mode: /^https?:\/\//i.test(url) ? "cors" : "same-origin",
+          redirect: "error",
+          signal: requestSignal.signal,
+          body: hasBody ? (typeof options.body === "string" ? options.body : JSON.stringify(options.body)) : undefined
+        });
+      } catch (cause) {
+        const error = new Error(`Could not reach this installation's BackMars service at ${backMarsApiBase}.`);
+        error.cause = cause;
+        throw error;
+      }
+      const readBoundedResponseText = registry.httpResponse?.readBoundedResponseText;
+      if (typeof readBoundedResponseText !== "function") throw new Error("Bounded HTTP response reader is unavailable.");
+      const rawText = await readBoundedResponseText(response);
+      let payload = null;
+      try {
+        payload = rawText ? JSON.parse(rawText) : null;
+      } catch {
+        payload = null;
+      }
+      if (!response.ok) {
+        const error = new Error(String(payload?.error || `HTTP ${response.status}`));
+        error.status = response.status;
+        error.payload = payload;
+        throw error;
+      }
+      return payload;
+    } finally {
+      requestSignal.dispose();
     }
-    const rawText = await response.text();
-    let payload = null;
-    try {
-      payload = rawText ? JSON.parse(rawText) : null;
-    } catch {
-      payload = null;
-    }
-    if (!response.ok) {
-      const error = new Error(String(payload?.error || `HTTP ${response.status}`));
-      error.status = response.status;
-      error.payload = payload;
-      throw error;
-    }
-    return payload;
   }
 
   registry.publicLibrary = Object.freeze({

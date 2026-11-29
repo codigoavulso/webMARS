@@ -1,76 +1,15 @@
 (() => {
   const globalScope = typeof window !== "undefined" ? window : globalThis;
   const HELP_STYLE_ID = "mars-java-help-styles";
-  const HELP_LANGUAGE_MANIFEST_PATH = "./help/languages.json";
-  const HELP_REFERENCE_PATH = "./help/help-reference.json";
-  const DEFAULT_HELP_MANIFEST = {
-    defaultLanguage: "en",
-    languages: [
-      { id: "en", label: "English", dir: "en" }
-    ]
-  };
   const MARS_HELP_TITLE = "webMARS Help";
   const ABOUT_MARS_TITLE = "About webMARS";
   const DOC_VIEWER_TITLE = "Document Viewer";
   const ABOUT_INFO_PAGE_FILE = "about-card.html";
 
-  const HELP_SECTIONS = [
-    {
-      id: "webmars",
-      label: "webMARS",
-      pages: [
-        { id: "info", label: "Info", type: "html", file: "info.html" },
-        { id: "changelog", label: "Changelog", type: "html", file: "changelog.html" }
-      ]
-    },
-    {
-      id: "mips",
-      label: "MIPS",
-      kind: "mips",
-      pages: [
-        { id: "basic", label: "Basic Instructions", type: "generated-list", listKey: "basicInstructions" },
-        { id: "extended", label: "Extended (pseudo) Instructions", type: "generated-list", listKey: "extendedInstructions" },
-        { id: "directives", label: "Directives", type: "generated-list", listKey: "directives" },
-        { id: "syscalls", label: "Syscalls", type: "html", file: "SyscallHelp.html" },
-        { id: "exceptions", label: "Exceptions", type: "html", file: "ExceptionsHelp.html" },
-        { id: "macros", label: "Macros", type: "html", file: "MacrosHelp.html" }
-      ]
-    },
-    {
-      id: "mars",
-      label: "Workspace",
-      pages: [
-        { id: "intro", label: "Getting Started", type: "html", file: "MarsHelpIntro.html" },
-        { id: "ide", label: "Workspace & Files", type: "html", file: "MarsHelpIDE.html" },
-        { id: "debugging", label: "Run & Debug", type: "html", file: "MarsHelpDebugging.html" },
-        { id: "settings", label: "Settings", type: "html", file: "MarsHelpSettings.html" },
-        { id: "tools", label: "Tools", type: "html", file: "MarsHelpTools.html" },
-        { id: "command", label: "Mini-C", type: "html", file: "MarsHelpCommand.html" },
-        { id: "limits", label: "Limits & Compatibility", type: "html", file: "MarsHelpLimits.html" },
-        { id: "history", label: "History", type: "html", file: "MarsHelpHistory.html" }
-      ]
-    },
-    {
-      id: "license",
-      label: "License",
-      pages: [{ id: "main", label: "License", type: "text", file: "MARSlicense.txt" }]
-    },
-    {
-      id: "bugs",
-      label: "Support",
-      pages: [{ id: "main", label: "Support", type: "html", file: "BugReportingHelp.html" }]
-    },
-    {
-      id: "ack",
-      label: "Acknowledgements",
-      pages: [{ id: "main", label: "Acknowledgements", type: "html", file: "Acknowledgements.html" }]
-    },
-    {
-      id: "song",
-      label: "Instruction Set Song",
-      pages: [{ id: "main", label: "Instruction Set Song", type: "html", file: "MIPSInstructionSetSong.html" }]
-    }
-  ];
+  const helpResources = globalScope.WebMarsModules.createHelpResources({
+    loadText: loadTextResource,
+    getLanguage: () => globalScope.WebMarsI18n?.getLanguage?.()
+  });
 
   function translate(message, variables = {}) {
     if (typeof translateText === "function") return translateText(message, variables);
@@ -404,118 +343,16 @@
 
   function loadTextResource(path) {
     const url = globalScope.WebMarsAppVersion?.withVersion?.(path) || path;
-    return fetch(url)
-      .then((response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.text();
-      })
-      .catch((fetchError) => new Promise((resolve, reject) => {
-        const req = new XMLHttpRequest();
-        req.open("GET", url, true);
-        req.onload = () => {
-          if (req.status === 0 || (req.status >= 200 && req.status < 300)) {
-            resolve(req.responseText);
-            return;
-          }
-          reject(new Error(`HTTP ${req.status}`));
-        };
-        req.onerror = () => reject(fetchError instanceof Error ? fetchError : new Error("Failed to load resource."));
-        req.send();
-      }));
-  }
-
-  function loadJsonResource(path, fallbackValue) {
-    return loadTextResource(path)
-      .then((text) => JSON.parse(String(text || "").replace(/^\uFEFF/, "")))
-      .catch(() => fallbackValue);
-  }
-
-  function normalizeHelpManifest(manifest) {
-    const entries = Array.isArray(manifest?.languages) ? manifest.languages : [];
-    const languages = entries
-      .map((entry) => {
-        if (typeof entry === "string") {
-          const id = entry.trim();
-          return id ? { id, label: id, dir: id } : null;
-        }
-        if (!entry || typeof entry !== "object") return null;
-        const id = String(entry.id || entry.lang || "").trim();
-        const dir = String(entry.dir || entry.path || id).trim();
-        if (!id || !dir) return null;
-        return {
-          id,
-          label: String(entry.label || id).trim() || id,
-          dir
-        };
-      })
-      .filter(Boolean);
-
-    if (!languages.length) return DEFAULT_HELP_MANIFEST;
-    const defaultLanguage = String(manifest?.defaultLanguage || languages[0].id || "en").trim() || "en";
-    return { defaultLanguage, languages };
-  }
-
-  let helpManifestPromise = null;
-  function getHelpManifest() {
-    if (!helpManifestPromise) {
-      helpManifestPromise = loadJsonResource(HELP_LANGUAGE_MANIFEST_PATH, DEFAULT_HELP_MANIFEST)
-        .then(normalizeHelpManifest);
-    }
-    return helpManifestPromise;
-  }
-
-  function getCurrentUiLanguage() {
-    return globalScope.WebMarsI18n?.getLanguage?.() || "en";
-  }
-
-  async function getActiveHelpLanguage() {
-    const manifest = await getHelpManifest();
-    const preferred = String(getCurrentUiLanguage() || "").trim();
-    const exact = manifest.languages.find((entry) => entry.id === preferred);
-    if (exact) return exact;
-    const base = preferred.split("-")[0];
-    const partial = manifest.languages.find((entry) => entry.id === base || entry.id.startsWith(`${base}-`));
-    if (partial) return partial;
-    return manifest.languages.find((entry) => entry.id === manifest.defaultLanguage) || manifest.languages[0] || DEFAULT_HELP_MANIFEST.languages[0];
-  }
-
-  async function resolveHelpPath(pathOrFile) {
-    const raw = String(pathOrFile || "").trim();
-    if (!raw) return "";
-    if (/^(?:[a-z]+:|\/\/)/i.test(raw)) return raw;
-
-    const normalized = raw.replace(/\\/g, "/");
-    if (normalized.startsWith("./help/") || normalized.startsWith("help/")) {
-      const fileName = normalized.split("/").pop() || normalized;
-      const helpLanguage = await getActiveHelpLanguage();
-      return `./help/${helpLanguage.dir}/${fileName}`;
-    }
-
-    if (normalized.includes("/")) return normalized;
-
-    const helpLanguage = await getActiveHelpLanguage();
-    return `./help/${helpLanguage.dir}/${normalized}`;
-  }
-
-  const helpReferencePromises = new Map();
-  async function getHelpReference() {
-    const helpLanguage = await getActiveHelpLanguage();
-    const key = helpLanguage?.dir || "default";
-    if (!helpReferencePromises.has(key)) {
-      const localizedPath = helpLanguage?.dir ? `./help/${helpLanguage.dir}/help-reference.json` : HELP_REFERENCE_PATH;
-      const promise = loadJsonResource(localizedPath, null)
-        .then((payload) => payload || loadJsonResource(HELP_REFERENCE_PATH, {
-          basicInstructions: [],
-          extendedInstructions: [],
-          directives: []
-        }));
-      helpReferencePromises.set(key, promise);
-    }
-    return helpReferencePromises.get(key);
+    const readTextResource = globalScope.WebMarsModules?.httpResponse?.loadTextResource;
+    if (typeof readTextResource !== "function") return Promise.reject(new Error("The bounded text resource reader is unavailable."));
+    return readTextResource(url, {
+      fallbackOnHttpError: true,
+      networkError: (fetchError) => fetchError instanceof Error ? fetchError : new Error("Failed to load resource.")
+    });
   }
 
   function renderTopTabs(activeId) {
-    return HELP_SECTIONS.map((section) => `
+    return helpResources.sections.map((section) => `
       <button class="mars-help-tab ${section.id === activeId ? "active" : ""}" type="button" data-help-section="${section.id}">
         ${escape(translate(section.label))}
       </button>
@@ -646,26 +483,36 @@
     return win;
   }
 
-  function shouldOpenExternallyFromHelp(anchor, resolvedUrl) {
-    if (!(anchor instanceof HTMLAnchorElement) || !(resolvedUrl instanceof URL)) return false;
+  function classifyHelpLink(anchor, resolvedUrl) {
+    if (!(anchor instanceof HTMLAnchorElement) || !(resolvedUrl instanceof URL)) return "blocked";
     const protocol = String(resolvedUrl.protocol || "").toLowerCase();
+    if (protocol === "mailto:" || protocol === "tel:") return "external";
+    // Help links may be edited independently from the app code. Never route
+    // active or local-resource schemes into a same-origin document iframe.
+    if (protocol !== "http:" && protocol !== "https:") return "blocked";
     const target = String(anchor.getAttribute("target") || "").trim().toLowerCase();
-    if (protocol === "mailto:" || protocol === "tel:") return true;
-    if (target && target !== "_self") return true;
-    if (anchor.hasAttribute("download")) return true;
-    if (protocol !== "http:" && protocol !== "https:") return true;
-    if (typeof window === "undefined" || !window.location) return false;
-    return resolvedUrl.origin !== window.location.origin;
+    if (target && target !== "_self") return "external";
+    if (anchor.hasAttribute("download")) return "external";
+    if (typeof window === "undefined" || !window.location) return "blocked";
+    return resolvedUrl.origin !== window.location.origin ? "external" : "internal";
   }
 
   function openExternalHelpLink(resolvedUrl, anchor) {
     const href = String(resolvedUrl instanceof URL ? resolvedUrl.href : resolvedUrl || "").trim();
     if (!href || typeof window === "undefined") return false;
+    let protocol;
+    try {
+      protocol = new URL(href, window.location.href).protocol.toLowerCase();
+    } catch {
+      return false;
+    }
+    if (!["http:", "https:", "mailto:", "tel:"].includes(protocol)) return false;
     const requestedTarget = anchor instanceof HTMLAnchorElement
       ? String(anchor.getAttribute("target") || "").trim().toLowerCase()
       : "";
     const target = requestedTarget && requestedTarget !== "_self" ? requestedTarget : "_blank";
-    const features = target === "_blank" ? "noopener,noreferrer" : "";
+    // Named external windows can also be controlled by their destination.
+    const features = "noopener,noreferrer";
     const opened = window.open(href, target, features);
     if (opened && typeof opened.focus === "function") {
       opened.focus();
@@ -751,10 +598,11 @@
           const href = anchor.getAttribute("href");
           if (!href || href.startsWith("#")) return;
           const resolved = new URL(href, frame.contentWindow?.location?.href || frame.src);
-          if (shouldOpenExternallyFromHelp(anchor, resolved)) {
+          const disposition = classifyHelpLink(anchor, resolved);
+          if (disposition !== "internal") {
             event.preventDefault();
             event.stopPropagation();
-            openExternalHelpLink(resolved, anchor);
+            if (disposition === "external") openExternalHelpLink(resolved, anchor);
             return;
           }
           event.preventDefault();
@@ -943,20 +791,6 @@
       messagesPane.postMars(`${translate(message)}\n`, { translate: false });
     }
 
-    function getSection(sectionId) {
-      return HELP_SECTIONS.find((entry) => entry.id === sectionId) || HELP_SECTIONS[0];
-    }
-
-    function getPage(section, pageId) {
-      return section.pages.find((entry) => entry.id === pageId) || section.pages[0];
-    }
-
-    function normalizeOpenTarget(sectionId = "mips", pageId = "basic") {
-      const section = getSection(sectionId);
-      const page = getPage(section, pageId);
-      return { sectionId: section.id, pageId: page.id };
-    }
-
     function applyMipsSplit(layout) {
       if (!(layout instanceof HTMLElement)) return;
       const totalHeight = Math.max(220, layout.clientHeight || layout.getBoundingClientRect().height || 0);
@@ -1026,7 +860,7 @@
       helpTopTabsNode.querySelectorAll("[data-help-section]").forEach((button) => {
         button.addEventListener("click", () => {
           const sectionId = button.getAttribute("data-help-section") || "";
-          state.sectionId = getSection(sectionId).id;
+          state.sectionId = helpResources.getSection(sectionId).id;
           void renderHelpWindow();
         });
       });
@@ -1034,19 +868,14 @@
 
     async function renderGeneratedList(host, page) {
       renderLoading(host);
-      const reference = await getHelpReference();
+      const reference = await helpResources.getReference();
       const items = reference?.[page.listKey] || [];
-      const wrapped = (markup) => `<div class="mars-help-panel-fill">${markup}</div>`;
-      if (page.listKey === "directives") {
-        host.innerHTML = wrapped(renderReferenceList(items, "directives"));
-        return;
-      }
-      host.innerHTML = wrapped(renderReferenceList(items, page.listKey));
+      host.innerHTML = `<div class="mars-help-panel-fill">${renderReferenceList(items, page.listKey)}</div>`;
     }
 
     async function renderTextPage(host, page) {
       renderLoading(host);
-      const path = await resolveHelpPath(page.file);
+      const path = await helpResources.resolvePath(page.file);
       try {
         const text = await loadTextResource(path);
         host.innerHTML = `
@@ -1062,7 +891,7 @@
 
     async function renderHtmlPage(host, page) {
       renderLoading(host);
-      const path = await resolveHelpPath(page.file);
+      const path = await helpResources.resolvePath(page.file);
       host.innerHTML = `<div class="mars-help-panel-fill"><iframe class="mars-help-frame" title="${escape(translate(page.label))}"></iframe></div>`;
       const frame = host.querySelector("iframe");
       if (!(frame instanceof HTMLIFrameElement)) return;
@@ -1093,8 +922,8 @@
 
     async function renderHelpWindow() {
       const token = ++state.renderToken;
-      const section = getSection(state.sectionId);
-      const page = getPage(section, state.pages[section.id]);
+      const section = helpResources.getSection(state.sectionId);
+      const page = helpResources.getPage(section, state.pages[section.id]);
 
       helpTitleNode.textContent = translate(MARS_HELP_TITLE);
       helpTopTabsNode.innerHTML = renderTopTabs(section.id);
@@ -1140,7 +969,7 @@
       if (!(aboutHostNode instanceof HTMLElement)) return;
       renderLoading(aboutHostNode);
       try {
-        const path = await resolveHelpPath(ABOUT_INFO_PAGE_FILE);
+        const path = await helpResources.resolvePath(ABOUT_INFO_PAGE_FILE);
         if (token !== state.aboutToken) return;
         aboutHostNode.innerHTML = `<div class="mars-help-panel-fill"><iframe class="mars-help-frame" title="${escape(translate("Info"))}"></iframe></div>`;
         const frame = aboutHostNode.querySelector("iframe");
@@ -1157,15 +986,8 @@
       }
     }
 
-    async function resolveDocumentUrl(pathOrFile, options = {}) {
-      const raw = String(pathOrFile || "").trim();
-      if (!raw) return "";
-      if (options.alreadyResolved) return raw;
-      return resolveHelpPath(raw);
-    }
-
     async function openDocument(pathOrFile, title = DOC_VIEWER_TITLE, options = {}) {
-      const resolvedUrl = await resolveDocumentUrl(pathOrFile, options);
+      const resolvedUrl = await helpResources.resolvePath(pathOrFile, options);
       if (!resolvedUrl) return;
       const resolvedTitle = String(title || options.viewerTitle || DOC_VIEWER_TITLE).trim() || DOC_VIEWER_TITLE;
       state.docTitle = resolvedTitle;
@@ -1206,9 +1028,9 @@
 
     return {
       open(sectionId = "mips", pageId = "basic") {
-        const target = normalizeOpenTarget(sectionId, pageId);
-        state.sectionId = target.sectionId;
-        state.pages[target.sectionId] = target.pageId;
+        const section = helpResources.getSection(sectionId);
+        state.sectionId = section.id;
+        state.pages[section.id] = helpResources.getPage(section, pageId).id;
         void renderHelpWindow();
         windowManager.show(helpWin.id);
       },

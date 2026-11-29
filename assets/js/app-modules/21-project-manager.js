@@ -34,6 +34,7 @@
   }
 
   const MAX_IMPORT_BYTES = 8 * 1024 * 1024;
+  const MAX_PROJECT_PATH_SEGMENTS = 32 * 1024;
 
   function localRootPath(value) {
     const raw = String(value || "imported-project").trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/^\/+/, "");
@@ -58,18 +59,44 @@
   function validateImportedProject(source, options = {}) {
     if (!source || typeof source !== "object" || Array.isArray(source) || !Array.isArray(source.files)
       || source.files.length > 4096
-      || (source.folderPaths && (!Array.isArray(source.folderPaths) || source.folderPaths.length > 4096))) throw new Error(t("Failed to load file."));
+      || (source.folderPaths != null && (!Array.isArray(source.folderPaths) || source.folderPaths.length > 4096))) throw new Error(t("Failed to load file."));
+    let totalPathSegments = 0;
+    for (const folder of source.folderPaths ?? []) {
+      if (typeof folder !== "string" || folder.length > 1024 || /[\x00-\x1f\x7f]/.test(folder)) {
+        throw new Error(t("Failed to load file."));
+      }
+      const path = folder.trim().replaceAll("\\", "/");
+      const parts = path.split("/");
+      totalPathSegments += parts.length;
+      if (totalPathSegments > MAX_PROJECT_PATH_SEGMENTS || path.startsWith("/") || /^[a-z]:/i.test(path)
+          || parts.some(part => !part.trim() || [".", ".."].includes(part.trim()))) {
+        throw new Error(t("Failed to load file."));
+      }
+    }
     let total = 0;
     for (const file of source.files) {
       if (!file || typeof file !== "object" || Array.isArray(file)) throw new Error(t("Failed to load file."));
       const path = String(file?.path || file?.name || "").replace(/\\/g, "/");
+      const pathParts = path.split("/");
+      totalPathSegments += pathParts.length;
       if ((!path && !options.allowLegacyFiles) || path.length > 1024 || path.startsWith("/") || /^[a-z]:/i.test(path)
-        || path.split("/").some((part) => part === "..") || /[\x00-\x1f]/.test(path)
+        || totalPathSegments > MAX_PROJECT_PATH_SEGMENTS
+        || (path && pathParts.some((part) => !part.trim() || part !== part.trim() || [".", ".."].includes(part.trim())))
+        || /[\x00-\x1f\x7f]/.test(path)
         || (!options.allowLegacyFiles && typeof file.source !== "string")) throw new Error(t("Failed to load file."));
       const size = new TextEncoder().encode(String(file.source ?? "")).length;
       total += size;
       if (size > 2 * 1024 * 1024 || total > MAX_IMPORT_BYTES) throw new Error(t("Failed to load file."));
     }
+  }
+
+  function prepareRemoteProjectDocument(project, files) {
+    if (!project || typeof project !== "object" || Array.isArray(project)) {
+      throw new Error(t("Failed to load file."));
+    }
+    const candidate = { ...project, files };
+    validateImportedProject(candidate, { allowLegacyFiles: true });
+    return { files, folderPaths: candidate.folderPaths ?? [] };
   }
 
   function localProject(entry, index = 0) {
@@ -109,6 +136,7 @@
   async function readLocalProjectsAsync() {
     // Match the synchronous runtime's committed catalogue, even when empty.
     try { if (Array.isArray(JSON.parse(root.localStorage?.getItem(LOCAL_LIBRARY_KEY))?.projects)) return readLocalProjects(); } catch { /* recovery below */ }
+    if (root.WebMarsModules?.startup?.projectLibraryRecovery?.unverified) return readLocalProjects();
     const repository = root.WebMarsProjectRepository;
     if (repository?.ready && typeof repository.listProjects === "function") {
       try {
@@ -123,7 +151,8 @@
   function readTrash() {
     try {
       const parsed = JSON.parse(root.localStorage?.getItem(TRASH_KEY) || "[]");
-      return Array.isArray(parsed) ? parsed.map((item, index) => ({ ...localProject(item, index), deletedAt: item.deletedAt,
+      return Array.isArray(parsed) ? parsed.filter(item => item && typeof item === "object" && !Array.isArray(item))
+        .map((item, index) => ({ ...localProject(item, index), deletedAt: item.deletedAt,
         deletedFrom: item.deletedFrom, kind: "trash", location: "trash", writable: true })) : [];
     } catch {
       return [];
@@ -147,43 +176,58 @@
     return String(root.WebMarsModules?.publicLibrary?.config?.backMarsApiBase || root.WebMarsConfig?.backMarsApiBase || "").replace(/\/$/, "");
   }
 
-  async function requestJson(path, options = {}) {
-    const base = apiBase();
-    if (!base) throw new Error("O serviço Cloud não está configurado.");
+  async function requestJson(path, { signal, cloudScope, ...options } = {}) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     const onAbort = () => controller.abort();
-    options.signal?.addEventListener("abort", onAbort, { once: true });
-    if (options.signal?.aborted) controller.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) controller.abort();
     try {
-    const response = await fetch(`${base}${path}`, {
-      credentials: "include",
-      headers: { Accept: "application/json", ...(options.body ? { "Content-Type": "application/json" } : {}) },
-      ...options,
-      signal: controller.signal
-    });
-    let payload = null;
-    try { payload = await response.json(); } catch { /* status below is authoritative */ }
-    if (!response.ok) {
-      const error = new Error(String(payload?.error || payload?.message || `HTTP ${response.status}`));
-      error.status = response.status;
-      throw error;
+      if (cloudScope) {
+        return await root.WebMarsProjectManagerBridge.requestCloudJson(path, cloudScope, {
+          ...options, signal: controller.signal
+        });
+      }
+      const base = apiBase();
+      if (!base) throw new Error("O serviço Cloud não está configurado.");
+      const response = await fetch(`${base}${path}`, {
+        credentials: "include",
+        headers: { Accept: "application/json" },
+        ...options,
+        redirect: "error",
+        signal: controller.signal
+      });
+      let payload = null;
+      try {
+        const readBoundedResponseText = root.WebMarsModules?.httpResponse?.readBoundedResponseText;
+        if (typeof readBoundedResponseText !== "function") throw new Error("Bounded HTTP response reader is unavailable.");
+        const rawText = await readBoundedResponseText(response);
+        if (rawText) payload = JSON.parse(rawText);
+      } catch { /* status below is authoritative */ }
+      if (!response.ok) {
+        const error = new Error(String(payload?.error || payload?.message || `HTTP ${response.status}`));
+        error.status = response.status;
+        throw error;
+      }
+      if (!payload || typeof payload !== "object") throw new Error(t("Failed to load file."));
+      return payload;
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", onAbort);
     }
-    if (!payload || typeof payload !== "object") throw new Error(t("Failed to load file."));
-    return payload;
-    } finally { clearTimeout(timeout); options.signal?.removeEventListener("abort", onAbort); }
   }
 
-  async function loadPublication(item) {
+  async function loadPublication(item, signal) {
     if (item.source?.project) return item.source;
     const path = `/publications/${encodeURIComponent(item.path)}`;
     const pinned = item.location === "mine" && item.source?.latestRevision
       ? `${path}/revisions/${encodeURIComponent(item.source.latestRevision)}` : null;
-    if (pinned && item.source.status === "archived") return (await requestJson(pinned)).publication;
-    try { return (await requestJson(path)).publication; }
+    const options = { signal, cloudScope: item.cloudScope, credentials: item.location === "mine" ? "include" : "omit" };
+    if (pinned && item.source.status === "archived") return (await requestJson(pinned, options)).publication;
+    try { return (await requestJson(path, options)).publication; }
     catch (error) {
       if (!pinned || ![404, 410].includes(error.status)) throw error;
-      return (await requestJson(pinned)).publication;
+      return (await requestJson(pinned, options)).publication;
     }
   }
 
@@ -254,7 +298,6 @@
 
   function createManager() {
     ensureStyles();
-    const wm = root.WebMarsWindowManager;
     const panel = root.WebMarsAppRefs?.mode?.panelProject || document.querySelector("#main-panel-project");
     if (!panel) return null;
     const fileTree = panel.querySelector("#project-tree-main");
@@ -278,8 +321,21 @@
     remoteHost.className = "pm-remote-host project-tree-host";
     qs(".pm-content").append(remoteHost);
     let selectedNode = null;
+    let detailController = null;
     const expanded = new Set();
     const documents = new Map();
+
+    function cancelDetails() {
+      detailController?.abort();
+      detailController = null;
+      qs(".pm-inspector").hidden = true;
+    }
+
+    function selectRemoteNode(node) {
+      if (selectedNode?.key !== node.key) cancelDetails();
+      selectedNode = node;
+      state.selected = node.item;
+    }
     function documentNodes(item, project) {
       const branches = new Map();
       const nodes = [];
@@ -319,15 +375,18 @@
       })),
       isExpanded: (node) => expanded.has(node.key),
       isSelected: (node) => selectedNode?.key === node.key,
-      onSelect: (node) => { selectedNode = node; state.selected = node.item; remoteView.refreshChrome(); },
+      onSelect: (node) => { selectRemoteNode(node); remoteView.refreshChrome(); },
       onToggle: (node) => { void browseFiles(node); },
-      onActivate: (node) => { selectedNode = node; state.selected = node.item; void browseFiles(node); },
-      onSearch: (query) => { state.query = query; clearTimeout(state.timer); state.timer = setTimeout(() => void load(), 300); },
+      onActivate: (node) => { selectRemoteNode(node); void browseFiles(node); },
+      onSearch: (query) => {
+        cancelDetails(); state.query = query;
+        clearTimeout(state.timer); state.timer = setTimeout(() => void load(), 300);
+      },
       isActionEnabled: (id) => Boolean(selectedNode) && !state.loading && !state.error
         && (selectedNode.type === "project" || id === "details"),
       isActionVisible: (id) => Boolean(selectedNode) && !state.loading && !state.error
         && (selectedNode.type === "project" || id === "details"),
-      onAction: (id, node) => { if (node) { selectedNode = node; state.selected = node.item; } void performAction(id); },
+      onAction: (id, node) => { if (node) selectRemoteNode(node); void performAction(id); },
       getContextItems: (node) => node.type !== "project"
         ? [{ id: "details", label: "Open" }]
         : remoteConfig.actions.filter((action) => action.id !== "archive" || node.item.source.status !== "archived"),
@@ -355,6 +414,10 @@
     statusObserver.observe(remoteHost, { childList: true, subtree: true });
 
     async function browseFiles(node) {
+      cancelDetails();
+      const controller = new AbortController();
+      detailController = controller;
+      const isCurrent = () => detailController === controller;
       try {
         if (node.type === "folder") {
           if (expanded.has(node.key)) expanded.delete(node.key); else expanded.add(node.key);
@@ -371,17 +434,20 @@
           let project;
           let metadata = null;
           if (item.location === "cloud") {
-            const result = await requestJson(`/projects/${encodeURIComponent(item.source.id)}`);
-            project = result.project?.project;
+            const result = await requestJson(`/projects/${encodeURIComponent(item.source.id)}`, {
+              cloudScope: item.cloudScope, signal: controller.signal
+            });
+            project = result?.project?.project;
             if (project?.project) project = project.project;
           } else if (["public", "mine"].includes(item.location)) {
-            metadata = await loadPublication(item);
+            metadata = await loadPublication(item, controller.signal);
             project = metadata?.project;
           } else project = item.source;
+          if (!isCurrent()) return;
           let files = project?.files;
           if (files && !Array.isArray(files)) files = Object.entries(files).map(([path, source]) => ({ path, source }));
           if (!Array.isArray(files)) throw new Error(t("Failed to load file."));
-          documents.set(node.key, { files, folderPaths: project.folderPaths || [], metadata });
+          documents.set(node.key, { ...prepareRemoteProjectDocument(project, files), metadata });
         }
         const metadata = documents.get(node.key)?.metadata;
         if (metadata) {
@@ -390,18 +456,25 @@
         }
         state.error = "";
         expanded.add(node.key); remoteView.render();
-      } catch (error) { state.error = describeError(error); remoteView.render(); }
+      } catch (error) {
+        if (!isCurrent()) return;
+        state.error = describeError(error); remoteView.render();
+      } finally {
+        if (isCurrent()) detailController = null;
+      }
     }
 
     function describeError(error) {
       state.authRequired = error?.status === 401;
       if (state.authRequired) return t("Not signed in");
+      if (error?.code === "publication-cloud-mismatch") return error.message;
       return t("The service could not be reached.");
     }
 
     async function performAction(id) {
       const item = state.selected;
       if (!item) return;
+      const request = state.request;
       try {
         if (id === "open") { openSelected(); return; }
         if (id === "details") { await browseFiles(selectedNode); return; }
@@ -409,9 +482,12 @@
         if (id === "restore") { await restore(item); return; }
         if (["rename", "delete", "edit", "archive", "revision", "copy-latest", "copy-pinned"].includes(id)) {
           const changed = await root.WebMarsProjectManagerBridge?.action?.(id, item);
-          if (changed) { documents.clear(); await load(); }
+          if (changed && request === state.request) await load();
         }
-      } catch (error) { state.error = describeError(error); renderList(); }
+      } catch (error) {
+        if (request !== state.request || error?.name === "AbortError") return;
+        state.error = describeError(error); renderList();
+      }
     }
 
     function setOptions(select, options, selected) {
@@ -483,7 +559,6 @@
           qs(".pm-search").value = "";
           renderLocations();
           remoteView.clearQuery?.(); remoteView.setCurrentFolderKey?.("");
-          expanded.clear(); documents.clear();
           try { configureFilters(); void load(); }
           catch (error) { state.error = describeError(error); renderList(); }
         });
@@ -526,10 +601,13 @@
     }
 
     async function loadCloud(offset = 0) {
-      const payload = await requestJson(`/v2/projects?limit=50&offset=${offset}${state.query.trim() ? `&q=${encodeURIComponent(state.query.trim())}` : ""}`, { signal: state.controller?.signal });
+      const cloudScope = root.WebMarsProjectManagerBridge.getCloudScope();
+      const payload = await requestJson(`/v2/projects?limit=50&offset=${offset}${state.query.trim() ? `&q=${encodeURIComponent(state.query.trim())}` : ""}`, {
+        signal: state.controller?.signal, cloudScope
+      });
       if (!Array.isArray(payload?.projects)) throw new Error(t("Failed to load file."));
       const projects = payload.projects;
-      return { items: projects.map((entry, index) => ({ id: `cloud-${entry.id ?? index + offset}`, kind: "cloud", location: "cloud", name: String(entry.name || `project-${index + 1 + offset}`), path: String(entry.name || ""), description: String(entry.description || ""), fileCount: Array.isArray(entry.files) ? entry.files.length : Number(entry.fileCount) || 0, updatedAt: Date.parse(entry.updatedAt || entry.updated_at || "") || Number(entry.updatedAt) || 0, source: entry, writable: true })), hasMore: Boolean(payload?.hasMore), nextOffset: Number.isFinite(Number(payload?.nextOffset)) ? Number(payload.nextOffset) : offset + projects.length };
+      return { items: projects.map((entry, index) => ({ id: `cloud-${entry.id ?? index + offset}`, kind: "cloud", location: "cloud", name: String(entry.name || `project-${index + 1 + offset}`), path: String(entry.name || ""), description: String(entry.description || ""), fileCount: Array.isArray(entry.files) ? entry.files.length : Number(entry.fileCount) || 0, updatedAt: Date.parse(entry.updatedAt || entry.updated_at || "") || Number(entry.updatedAt) || 0, source: entry, writable: true, cloudScope })), hasMore: Boolean(payload?.hasMore), nextOffset: Number.isFinite(Number(payload?.nextOffset)) ? Number(payload.nextOffset) : offset + projects.length };
     }
 
     async function loadPublic(owned = false, offset = 0) {
@@ -539,16 +617,19 @@
       for (const key of ["kind", "language", "difficulty"]) if (state.filters[key]) params.set(key, state.filters[key]);
       params.set("sort", state.filters.sort); params.set("order", state.filters.order);
       const path = `${owned ? "/publications/mine" : "/publications"}?${params.toString()}`;
-      const payload = await requestJson(path, { signal: state.controller?.signal, credentials: owned ? "include" : "omit" });
+      const cloudScope = owned ? root.WebMarsProjectManagerBridge.getPublicationScope() : undefined;
+      const payload = await requestJson(path, { signal: state.controller?.signal, cloudScope, credentials: owned ? "include" : "omit" });
       if (!Array.isArray(payload?.publications)) throw new Error(t("Failed to load file."));
       const publications = payload.publications;
-      return { items: publications.map((entry, index) => ({ id: `${owned ? "mine" : "public"}-${entry.slug || index + offset}`, kind: "publication", location: owned ? "mine" : "public", name: String(entry.title || entry.slug || "publication"), path: String(entry.slug || ""), description: String(entry.description || ""), fileCount: Number(entry.fileCount) || (Array.isArray(entry.project?.files) ? entry.project.files.length : 0), updatedAt: Date.parse(entry.updatedAt || entry.updated_at || "") || 0, source: entry, writable: owned })), hasMore: Boolean(payload?.hasMore), nextOffset: offset + publications.length };
+      return { items: publications.map((entry, index) => ({ id: `${owned ? "mine" : "public"}-${entry.slug || index + offset}`, kind: "publication", location: owned ? "mine" : "public", name: String(entry.title || entry.slug || "publication"), path: String(entry.slug || ""), description: String(entry.description || ""), fileCount: Number(entry.fileCount) || (Array.isArray(entry.project?.files) ? entry.project.files.length : 0), updatedAt: Date.parse(entry.updatedAt || entry.updated_at || "") || 0, source: entry, writable: owned, cloudScope })), hasMore: Boolean(payload?.hasMore), nextOffset: offset + publications.length };
     }
 
     async function load() {
       const request = ++state.request;
       state.controller?.abort(); state.controller = new AbortController();
-      selectedNode = null; qs(".pm-inspector").hidden = true;
+      cancelDetails();
+      expanded.clear(); documents.clear();
+      selectedNode = null;
       state.loading = true; state.error = ""; state.authRequired = false; state.items = []; state.selected = null; renderList(); renderInspector();
       try {
         state.offset = 0;
@@ -601,14 +682,22 @@
       const item = state.selected;
       if (!item) return;
       if (item.location === "public" || item.location === "mine") {
+        cancelDetails();
+        const controller = new AbortController();
+        detailController = controller;
+        const isCurrent = () => detailController === controller;
         void (async () => {
           try {
-            const payload = await loadPublication(item);
+            const payload = await loadPublication(item, controller.signal);
+            if (!isCurrent()) return;
             if (!payload?.project) throw new Error(t("This publication does not contain a supported public project."));
             notify("copy-public", { item: { ...item, source: payload } });
           } catch (error) {
+            if (!isCurrent()) return;
             state.error = `${t("The service could not be reached.")} ${String(error?.message || error)}`;
             renderList();
+          } finally {
+            if (isCurrent()) detailController = null;
           }
         })();
         return;
@@ -619,22 +708,37 @@
 
     async function restore(item) {
       if (!item || item.location !== "trash") return;
+      if (!await root.WebMarsProjectManagerBridge?.hydrateLocalTrash?.()) {
+        state.error = t("Could not restore the project."); renderList(); return;
+      }
       const library = (await readLocalProjectsAsync()).map((entry) => entry.source);
-      const restored = prepareLocalCopy(item.source, library);
-      if (!root.WebMarsProjectManagerBridge?.restoreLocal?.(restored, item.id)) {
+      const current = readTrash().find(entry => entry.id === item.id);
+      if (!current || !root.WebMarsProjectManagerBridge?.restoreLocal?.(prepareLocalCopy(current.source, library), current.id)) {
         state.error = t("Could not restore the project."); renderList(); return;
       }
       state.location = "local";
       void load();
     }
 
+    function startBlobDownload(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
     async function exportSelected() {
       const item = state.selected;
       if (!item) return;
+      const request = state.request;
       try {
         let project = item.source;
         if (item.location === "cloud") {
-          const record = await requestJson(`/projects/${encodeURIComponent(item.source?.id ?? item.source?.numericId)}`);
+          const record = await requestJson(`/projects/${encodeURIComponent(item.source?.id ?? item.source?.numericId)}`, {
+            cloudScope: item.cloudScope, signal: state.controller?.signal
+          });
           project = record?.project?.project || record?.project;
         } else if ((item.location === "public" || item.location === "mine") && !project?.project) {
           project = await loadPublication(item);
@@ -643,13 +747,10 @@
         if (!project || typeof project !== "object" || !Array.isArray(project.files)) throw new Error(t("Failed to load file."));
         const payload = { kind: "webmars-project", version: 2, exportedAt: new Date().toISOString(), project };
         const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(blob);
-        link.download = `${String(item.name || "project").replace(/[^a-z0-9._-]+/gi, "-")}.webmars.json`;
-        link.click();
-        URL.revokeObjectURL(link.href);
+        startBlobDownload(blob, `${String(item.name || "project").replace(/[^a-z0-9._-]+/gi, "-")}.webmars.json`);
         notify("export", { item });
       } catch (error) {
+        if (request !== state.request || error?.name === "AbortError") return;
         state.error = `${t("The service could not be reached.")} ${String(error?.message || error)}`;
         renderList();
       }
@@ -752,7 +853,6 @@
       qs(".pm-export").disabled = !state.selected;
     });
     root.addEventListener("webmars:cloud-session-changed", () => {
-      documents.clear(); expanded.clear(); selectedNode = null;
       if (["cloud", "mine"].includes(state.location)) void load();
     });
     void load();

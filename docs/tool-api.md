@@ -120,6 +120,7 @@ like a tool that silently stops updating.
 | `createToolWindowShell` | Builds the tool window - see below |
 | `createPlaceholderTool` | The stub used by unimplemented tools |
 | `createToolDeltaHistory` | Per-tool history that follows the engine's backstep window |
+| `createInstructionCounterEvents({ isConnected, history, countInstruction, render })` | Runtime hooks for counters with per-instruction deltas and a single render after each batch. |
 | `createDisplayFitController` | Sizes a window to a fixed-size virtual display |
 | `runtimeControls` | The execution control bridge |
 | `openHelpDocument` | Opens a help page in the embedded viewer |
@@ -234,11 +235,10 @@ run loop, benchmarks and backstep budget consistent, and it is what
 ## Translation
 
 ```js
-function t(message, params = {}) {
-  const i18n = window.WebMarsI18n;
-  if (i18n && typeof i18n.t === "function") return i18n.t(message, params);
-  return String(message).replace(/\{(\w+)\}/g, (_, key) => String(params[key] ?? ""));
-}
+const { t, subscribe } = host.i18n;
+const refresh = () => { status.textContent = t("Watching {register}", { register }); };
+const unsubscribe = subscribe(refresh);
+refresh();
 ```
 
 Rules:
@@ -247,8 +247,7 @@ Rules:
    in `tests/release-readiness.test.mjs` fails on any string that reaches the
    interface without one.
 2. Placeholders use `{name}` and must survive translation unchanged.
-3. Subscribe to language changes and re-render:
-   `window.WebMarsI18n.subscribe(() => { shell.refreshTranslations(); render(); })`.
+3. Use `host.i18n.subscribe` to re-render when the language changes. Its return value removes the listener.
 4. Text inside SVG is not covered by the shell's static pass. Translate it
    yourself; `tools/pipeline-lab.js` keeps the English source in a data
    attribute and re-translates from it on every language change.

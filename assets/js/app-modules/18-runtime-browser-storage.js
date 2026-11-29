@@ -8,6 +8,9 @@ function summarizeDirtyFiles(files) {
     : listed;
 }
 
+const MAX_ONLINE_SOURCE_PATH_LENGTH = 1024;
+const MAX_ONLINE_SOURCE_PATH_SEGMENTS = 64;
+
 async function confirmCloseDirtyFiles(files, actionLabel) {
   if (!files.length) return true;
   const details = summarizeDirtyFiles(files);
@@ -29,20 +32,25 @@ function measureStoredSourceBytes(source) {
 }
 
 function normalizeOnlineSourceFolderPath(path) {
-  const normalized = String(path ?? "")
-    .trim()
+  const raw = String(path ?? "").trim();
+  const normalized = raw
     .replace(/\\/g, "/")
     .replace(/^\/+|\/+$/g, "");
   if (!normalized) return "";
-  return normalized
+  if (raw.length > MAX_ONLINE_SOURCE_PATH_LENGTH) return null;
+  const parts = normalized
     .split("/")
     .map((part) => part.trim())
-    .filter((part) => part && part !== ".")
-    .join("/");
+    .filter((part) => part && part !== ".");
+  if (parts.length > MAX_ONLINE_SOURCE_PATH_SEGMENTS
+      || parts.some((part) => part === ".." || /[\x00-\x1f\x7f]/.test(part))) return null;
+  return parts.join("/");
 }
 
 function normalizeOnlineSourcePath(path) {
+  if (!String(path ?? "").trim()) return "untitled.s";
   const cleaned = normalizeOnlineSourceFolderPath(path);
+  if (cleaned === null) return "";
   if (!cleaned) return "untitled.s";
   const parts = cleaned.split("/");
   const fileName = normalizeFilename(parts.pop() || "untitled.s");
@@ -208,12 +216,6 @@ function removeOnlineSourceFile(name) {
     usageBytes: computeOnlineSourceUsage(nextFiles),
     maxBytes: ONLINE_SOURCE_MAX_BYTES
   };
-}
-
-function getOnlineSourceMenu(files) {
-  return files
-    .map((file, index) => `${index + 1}: ${file.name} (${formatStoredSourceUsage(measureStoredSourceBytes(file.source))})`)
-    .join("\n");
 }
 
 function ensureBrowserStorageManagerStyles() {
@@ -440,9 +442,10 @@ function createBrowserStorageManager(refs, windowManager) {
 
   function refreshPrimaryButton() {
     if (!(primaryButton instanceof HTMLButtonElement)) return;
+    const name = String(nameInput?.value || "").trim();
     primaryButton.disabled = state.mode === "open"
       ? !state.selectedPath
-      : String(nameInput?.value || "").trim().length === 0;
+      : !name || !normalizeOnlineSourcePath(name);
   }
 
   function closeManager(result = null) {
@@ -559,189 +562,12 @@ function createBrowserStorageManager(refs, windowManager) {
     }
   };
 }
-async function openEditorPreferencesDialog() {
-  const current = store.getState().preferences;
-  const nextFontRaw = await requestTextDialog(
-    "Editor Preferences",
-    "Editor font size (9-22)",
-    String(current.editorFontSize ?? 12)
-  );
-  if (nextFontRaw == null) return;
-
-  const nextLineRaw = await requestTextDialog(
-    "Editor Preferences",
-    "Editor line height (1.0-2.2)",
-    String(current.editorLineHeight ?? 1.25)
-  );
-  if (nextLineRaw == null) return;
-
-  const parsedFont = Number(nextFontRaw);
-  const parsedLine = Number(nextLineRaw);
-  if (!Number.isFinite(parsedFont) || !Number.isFinite(parsedLine)) {
-    postMarsMessage("[warn] Invalid editor preferences.");
-    return;
-  }
-
-  updatePreferencesPatch({
-    editorFontSize: Math.max(9, Math.min(22, parsedFont)),
-    editorLineHeight: Math.max(1, Math.min(2.2, parsedLine))
-  }, "Editor preferences updated.");
-}
-
-async function openHighlightingPreferencesDialog() {
-  const current = store.getState().preferences;
-  const defaults = [
-    current.highlightTextUpdates ? "1" : "0",
-    current.highlightDataUpdates ? "1" : "0",
-    current.highlightRegisterUpdates ? "1" : "0"
-  ].join(",");
-  const raw = await requestTextDialog(
-    "Highlighting",
-    "Highlighting (text,data,registers) using 1/0",
-    defaults
-  );
-  if (raw == null) return;
-
-  const parts = raw.split(/[\s,;]+/).filter(Boolean);
-  if (parts.length < 3) {
-    postMarsMessage("[warn] Provide 3 values (text,data,registers). Example: 1,1,1");
-    return;
-  }
-
-  const asBool = (token, fallback) => {
-    const normalized = String(token).trim().toLowerCase();
-    if (["1", "true", "yes", "y", "sim", "s", "on"].includes(normalized)) return true;
-    if (["0", "false", "no", "n", "nao", "não", "off"].includes(normalized)) return false;
-    return fallback;
-  };
-
-  updatePreferencesPatch({
-    highlightTextUpdates: asBool(parts[0], current.highlightTextUpdates),
-    highlightDataUpdates: asBool(parts[1], current.highlightDataUpdates),
-    highlightRegisterUpdates: asBool(parts[2], current.highlightRegisterUpdates)
-  }, "Highlighting preferences updated.");
-}
-
-async function openExceptionHandlerPreferencesDialog() {
-  const current = store.getState().preferences;
-  const fallbackAddress = parseAddressPreference(
-    current.exceptionHandlerAddress,
-    engine.memoryMap.exceptionHandlerAddress ?? DEFAULT_MEMORY_MAP.exceptionHandlerAddress
-  );
-  const raw = await requestTextDialog(
-    "Exception Handler",
-    "Exception handler address (hex or dec)",
-    current.exceptionHandlerAddress || toHex(fallbackAddress)
-  );
-  if (raw == null) return;
-  const parsed = parseAddressPreference(raw, fallbackAddress);
-  updatePreferencesPatch(
-    { exceptionHandlerAddress: toHex(parsed) },
-    translateText("Exception handler set to {address}.", { address: toHex(parsed) })
-  );
-}
-
-async function openMemoryConfigurationPreferencesDialog() {
-  const ids = Object.keys(memoryPresets);
-  if (!ids.length) {
-    postMarsMessage("[warn] No memory presets available.");
-    return;
-  }
-
-  const menu = ids
-    .map((id, index) => `${index + 1}: ${translateText(memoryPresets[id].label || id)}`)
-    .join("\n");
-  const raw = await requestTextDialog(
-    "Memory Configuration",
-    translateText("Memory Configuration\n{menu}\n\nChoose preset number or id", { menu }),
-    activeMemoryConfigId || "Default"
-  );
-  if (raw == null) return;
-
-  const trimmed = raw.trim();
-  let selectedId = ids.find((id) => id.toLowerCase() === trimmed.toLowerCase()) || "";
-  if (!selectedId) {
-    const numeric = Number.parseInt(trimmed, 10);
-    if (Number.isFinite(numeric) && numeric >= 1 && numeric <= ids.length) selectedId = ids[numeric - 1];
-  }
-
-  if (!selectedId) {
-    postMarsMessage("[warn] Unknown memory preset.");
-    return;
-  }
-
-  const selectedMap = { ...DEFAULT_MEMORY_MAP, ...memoryPresets[selectedId] };
-  const defaultException = selectedMap.exceptionHandlerAddress ?? DEFAULT_MEMORY_MAP.exceptionHandlerAddress;
-  updatePreferencesPatch({
-    memoryConfiguration: selectedId,
-    exceptionHandlerAddress: toHex(defaultException)
-  }, translateText("Memory configuration set to {label}.", {
-    label: memoryPresets[selectedId].label || selectedId
-  }));
-}
-
-async function openMemoryUsagePreferencesDialog() {
-  const current = store.getState().preferences;
-  const defaultMemoryGb = sanitizeMemoryGb(current.maxMemoryGb, DEFAULT_MEMORY_GB);
-  const defaultBacksteps = sanitizeMaxBacksteps(current.maxBacksteps, DEFAULT_MAX_BACKSTEPS);
-  const defaultValue = `${defaultMemoryGb},${defaultBacksteps}`;
-
-  const raw = await requestTextDialog(
-    "Memory Limits",
-    "Set limits: memory GB and max backsteps (GB,steps)\nBackstep history automatically fits the memory budget.\nExample: 2,100",
-    defaultValue
-  );
-  if (raw == null) return;
-
-  const parts = raw.split(/[\s,;]+/).filter(Boolean);
-  const parsedMemoryGb = sanitizeMemoryGb(parts[0], defaultMemoryGb);
-  const parsedBacksteps = sanitizeMaxBacksteps(parts[1], defaultBacksteps);
-
-  updatePreferencesPatch(
-    {
-      maxMemoryGb: parsedMemoryGb,
-      maxBacksteps: parsedBacksteps
-    },
-    translateText("Memory limits updated: {memoryGb} GB, {backsteps} backsteps.", {
-      memoryGb: parsedMemoryGb,
-      backsteps: parsedBacksteps
-    })
-  );
-}
 
 async function loadTextResource(path) {
   const url = window.WebMarsAppVersion?.withVersion?.(path) || path;
-  if (typeof fetch === "function") {
-    try {
-      const response = await fetch(url);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return await response.text();
-    } catch (fetchError) {
-      if (fetchError instanceof Error && /^HTTP \d+$/i.test(fetchError.message)) {
-        throw fetchError;
-      }
-    }
-  }
-  return await new Promise((resolve, reject) => {
-    const req = new XMLHttpRequest();
-    req.open("GET", url, true);
-    req.onload = () => {
-      if (req.status === 0 || (req.status >= 200 && req.status < 300)) {
-        resolve(req.responseText);
-        return;
-      }
-      reject(new Error(`HTTP ${req.status}`));
-    };
-    req.onerror = () => reject(new Error(translateText("Failed to load file.")));
-    req.send();
+  const readTextResource = window.WebMarsModules?.httpResponse?.loadTextResource;
+  if (typeof readTextResource !== "function") throw new Error("The bounded text resource reader is unavailable.");
+  return readTextResource(url, {
+    networkError: () => new Error(translateText("Failed to load file."))
   });
 }
-
-const EXAMPLE_CATEGORY_ORDER = ["Tools", "Math", "Learn", "Lessons", "Tests"];
-const DEFAULT_EXAMPLE_CATEGORY = "Learn";
-const DEFAULT_EXAMPLE_LANGUAGE = "en";
-const exampleManifestState = {
-  defaultLanguage: DEFAULT_EXAMPLE_LANGUAGE,
-  languages: [DEFAULT_EXAMPLE_LANGUAGE]
-};
-const exampleVariantCache = new Map();

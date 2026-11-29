@@ -1,6 +1,10 @@
 (() => {
   const host = window.MarsWebTools;
   if (!host || typeof host.register !== "function") return;
+  const i18n = host.i18n || window.WebMarsI18n;
+  const t = i18n?.t?.bind(i18n)
+    || (typeof translateText === "function" ? translateText : (message) => String(message ?? ""));
+  const subscribeLanguageChange = (listener) => i18n?.subscribe?.(listener) || (() => {});
 
   const STYLE_ID = "mars-web-tool-instruction-stats-style";
   if (!document.getElementById(STYLE_ID)) {
@@ -41,19 +45,6 @@
     "c.eq.s", "c.lt.s", "c.le.s", "c.eq.d", "c.lt.d", "c.le.d",
     "cvt.s.d", "cvt.s.w", "cvt.d.s", "cvt.d.w", "cvt.w.s", "cvt.w.d", "round.w.s", "round.w.d", "trunc.w.s", "trunc.w.d", "ceil.w.s", "ceil.w.d", "floor.w.s", "floor.w.d"
   ]);
-
-  function t(message, variables = {}) {
-    if (typeof translateText === "function") return translateText(message, variables);
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (i18n && typeof i18n.t === "function") return i18n.t(message, variables);
-    return String(message ?? "");
-  }
-
-  function subscribeLanguageChange(listener) {
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (!i18n || typeof i18n.subscribe !== "function" || typeof listener !== "function") return () => {};
-    return i18n.subscribe(listener);
-  }
 
   function classify(opcode) {
     const op = String(opcode || "").toLowerCase();
@@ -157,12 +148,11 @@
         render();
       }
 
-      function processInstruction(opcode, step, shouldRender = true, retainHistory = true) {
+      function countInstruction(opcode, step, retainHistory) {
         if (retainHistory) history.record(step, { total, counters: { ...counters } });
         const category = classify(opcode);
         total += 1;
         counters[category] += 1;
-        if (shouldRender) render();
       }
 
       const connectButton = root.querySelector("[data-is='connect']");
@@ -185,54 +175,9 @@
       refreshUiText();
 
       return {
-        isConnected: () => connected,
         open: shell.open,
         close: shell.close,
-        onRuntimeEvent(event, delivery = {}) {
-          if (!connected || !event) return;
-          if (event.type === "backstep") {
-            history.rewind(event.stepAfter | 0);
-            return;
-          }
-          if (event.type !== "instruction") return;
-          processInstruction(
-            event.opcode || event.instructionTokens?.[0],
-            event.stepAfter | 0,
-            false,
-            delivery.retainHistory !== false
-          );
-          history.pruneBefore(event.historyStartStep | 0);
-        },
-        onRuntimeEventBatch(events, batch = {}) {
-          if (!connected || !Array.isArray(events)) return;
-          const historyStart = Number.isFinite(batch.finalHistoryStartStep)
-            ? Math.max(0, batch.finalHistoryStartStep | 0)
-            : null;
-          events.forEach((event) => {
-            if (!event) return;
-            if (event.type === "backstep") {
-              history.rewind(event.stepAfter | 0);
-              return;
-            }
-            if (event.type !== "instruction") return;
-            const step = event.stepAfter | 0;
-            processInstruction(
-              event.opcode || event.instructionTokens?.[0],
-              step,
-              false,
-              historyStart == null || step > historyStart
-            );
-          });
-          if (historyStart != null) history.pruneBefore(historyStart);
-        },
-        onRuntimeBatchEnd() {
-          if (connected) render();
-        },
-        onBackstep(event) {
-          if (!connected || !event) return;
-          history.rewind(event.stepAfter | 0);
-          render();
-        }
+        ...ctx.createInstructionCounterEvents({ isConnected: () => connected, history, countInstruction, render })
       };
     }
   });

@@ -259,6 +259,178 @@ main:
   assert.equal(registers(engine)[8], 42);
 });
 
+test("Step and Go execute dynamically written text without an Assembly source row", async () => {
+  const engine = await createJavaScriptEngine({
+    settings: { startAtMain: true, selfModifyingCode: true, delayedBranching: false, maxBacksteps: 20 }
+  });
+  const dynamicAddress = 0x00401000;
+  const source = `
+.text
+main:
+  li $t0, ${dynamicAddress}
+  li $t1, 0x254a0001   # addiu $t2, $t2, 1
+  sw $t1, 0($t0)
+  sw $t1, 4($t0)
+  jr $t0
+`;
+  assert.equal(engine.assemble(source, { sourceName: "dynamic-instructions.s" }).ok, true);
+  const jump = instructionRow(engine, "jr");
+  const beforeDynamicInstruction = engine.go(jump.index + 1);
+  assert.equal(beforeDynamicInstruction.snapshot.pc, dynamicAddress);
+
+  const dynamicStep = engine.step({ includeRuntimeEvent: true });
+  assert.equal(dynamicStep.ok, true);
+  assert.equal(dynamicStep.done, false);
+  assert.equal(dynamicStep.executedAddress, dynamicAddress);
+  assert.equal(dynamicStep.messageCode, undefined);
+  assert.equal(dynamicStep.snapshot.pc, dynamicAddress + 4);
+  assert.equal(registers(engine)[10], 1);
+
+  assert.equal(engine.backstep().snapshot.pc, dynamicAddress);
+  assert.equal(registers(engine)[10], 0);
+  const completedRun = engine.go(2);
+  assert.equal(completedRun.done, true);
+  assert.equal(completedRun.stepsExecuted, 2);
+  assert.equal(registers(engine)[10], 2);
+});
+
+test("a stored zero text word executes as nop and survives backstep and saved state", async () => {
+  const settings = { startAtMain: true, selfModifyingCode: true, delayedBranching: false, maxBacksteps: 20 };
+  const engine = await createJavaScriptEngine({ settings });
+  const dynamicAddress = 0x00401000;
+  assert.equal(engine.assemble(`
+.text
+main:
+  li $t0, ${dynamicAddress}
+  li $t1, 0x254a0001   # addiu $t2, $t2, 1
+  sw $t1, 4($t0)
+  sw $zero, 0($t0)
+  jr $t0
+`).ok, true);
+  const jump = instructionRow(engine, "jr");
+  const beforeStore = engine.go(jump.index - 1).snapshot;
+  const afterStore = engine.step().snapshot;
+  assert.equal(afterStore.memoryUsageBytes, beforeStore.memoryUsageBytes + 1);
+  assert.equal(afterStore.memoryWords.has(dynamicAddress), false);
+  assert.deepEqual(Array.from(engine.exportRuntimeState().zeroTextWords), [dynamicAddress]);
+
+  assert.equal(engine.backstep().snapshot.memoryUsageBytes, beforeStore.memoryUsageBytes);
+  assert.equal(engine.exportRuntimeState().zeroTextWords, undefined);
+  assert.equal(engine.step().snapshot.pc, jump.address);
+  const afterJump = engine.step().snapshot;
+  assert.equal(afterJump.halted, false);
+  assert.equal(afterJump.pc, dynamicAddress);
+  const saved = JSON.parse(JSON.stringify(engine.exportRuntimeState()));
+
+  const executedNop = engine.step({ includeRuntimeEvent: true });
+  assert.equal(executedNop.runtimeEvent.opcode, "nop");
+  assert.equal(executedNop.snapshot.pc, dynamicAddress + 4);
+  assert.equal(engine.backstep().snapshot.pc, dynamicAddress);
+  assert.equal(engine.go(2).stepsExecuted, 2);
+  assert.equal(registers(engine)[10], 1);
+
+  const restored = await createJavaScriptEngine({ settings });
+  assert.equal(restored.importRuntimeState(saved), true);
+  assert.equal(restored.go(2).stepsExecuted, 2);
+  assert.equal(registers(restored)[10], 1);
+
+  for (const zeroTextWords of [null, [-1], [dynamicAddress + 1], [dynamicAddress + 4], [jump.address], [saved.memoryMap.dataBase]]) {
+    assert.equal(restored.importRuntimeState({ ...saved, zeroTextWords }), false);
+    assert.equal(registers(restored)[10], 1);
+  }
+  delete saved.zeroTextWords;
+  assert.equal(restored.importRuntimeState(saved), true);
+  const emptyText = restored.step();
+  assert.equal(emptyText.haltReason, "cliff");
+  assert.equal(emptyText.snapshot.steps, saved.steps);
+  assert.equal(registers(restored)[10], 0);
+});
+
+test("zero text presence uses the memory limit while zero data remains sparse", async () => {
+  const engine = await createJavaScriptEngine({ settings: { selfModifyingCode: true } });
+  assert.equal(engine.assemble(".text\n  nop\n.data\nzero: .word 0").ok, true);
+  const address = 0x00401000;
+  const initialUsage = engine.getMemoryUsageBytes();
+  engine.setSettings({ maxMemoryBytes: initialUsage + 1 });
+
+  assert.throws(() => engine.writeDoubleWords(address, 0, 0), /Memory limit exceeded/);
+  assert.equal(engine.getMemoryUsageBytes(), initialUsage);
+  assert.equal(engine.exportRuntimeState().zeroTextWords, undefined);
+
+  engine.writeWord(address, 0);
+  assert.equal(engine.getMemoryUsageBytes(), initialUsage + 1);
+  engine.writeByte(address + 2, 1);
+  assert.equal(engine.getMemoryUsageBytes(), initialUsage + 1);
+  assert.equal(engine.exportRuntimeState().zeroTextWords, undefined);
+
+  engine.writeByte(address + 2, 0);
+  assert.equal(engine.getMemoryUsageBytes(), initialUsage + 1);
+  assert.deepEqual(Array.from(engine.exportRuntimeState().zeroTextWords), [address]);
+  engine.writeWord(labelAddress(engine, "zero"), 0);
+  assert.equal(engine.getMemoryUsageBytes(), initialUsage + 1);
+  assert.equal(engine.getSnapshot().memoryWords.has(labelAddress(engine, "zero")), false);
+
+  const saved = JSON.parse(JSON.stringify(engine.exportRuntimeState()));
+  assert.throws(() => engine.importRuntimeState({ ...saved, zeroTextWords: [address, address + 4] }), /Memory limit exceeded/);
+  assert.deepEqual(Array.from(engine.exportRuntimeState().zeroTextWords), [address]);
+
+  const removeObserver = engine.registerInstructionObserver(() => {
+    engine.writeByte(address + 2, 1);
+    engine.setByte(address + 2, 0);
+    engine.writeByte(address + 2, 1);
+  });
+  engine.step();
+  removeObserver();
+  assert.equal(engine.readWord(address), 0x10000);
+  assert.equal(engine.exportRuntimeState().zeroTextWords, undefined);
+  assert.equal(engine.backstep().snapshot.memoryUsageBytes, initialUsage + 1);
+  assert.equal(engine.readWord(address), 0);
+  assert.deepEqual(Array.from(engine.exportRuntimeState().zeroTextWords), [address]);
+});
+
+test("exceptions and interrupts enter a dynamically installed handler and can rewind", async () => {
+  const source = `
+.text
+main:
+  li $t0, 0x80000180
+  sw $zero, 0($t0)      # nop at the exception vector
+  li $t1, 0x2410002a    # addiu $s0, $zero, 42
+  sw $t1, 4($t0)
+  li $t1, 0x2402000a    # addiu $v0, $zero, 10
+  sw $t1, 8($t0)
+  li $t1, 0x0000000c    # syscall
+  sw $t1, 12($t0)
+  break 7
+  nop
+`;
+  for (const interrupt of [false, true]) {
+    const engine = await createJavaScriptEngine({
+      settings: { selfModifyingCode: true, strictMarsCompatibility: true, startAtMain: true, maxBacksteps: 40 }
+    });
+    assert.equal(engine.assemble(source, { sourceName: "dynamic-handler.s" }).ok, true);
+    const faultingAddress = instructionRow(engine, "break").address;
+    stepToAddress(engine, faultingAddress);
+    const { exceptionHandlerAddress } = engine.exportRuntimeState().memoryMap;
+    if (interrupt) assert.equal(engine.requestExternalInterrupt(0x100), true);
+
+    const entered = engine.step({ includeRuntimeEvent: true });
+    assert.equal(entered.exception, true);
+    assert.equal(entered.done, false);
+    assert.equal(entered.runtimeEvent.interrupt, interrupt);
+    assert.equal(entered.snapshot.pc, exceptionHandlerAddress);
+    assert.equal(entered.snapshot.cop0[14] >>> 0, faultingAddress);
+
+    const rewound = engine.backstep();
+    assert.equal(rewound.ok, true);
+    assert.equal(rewound.snapshot.pc, faultingAddress);
+    assert.equal(rewound.snapshot.pendingExternalInterrupt, interrupt ? 0x100 : 0);
+    assert.equal(engine.step().snapshot.pc, exceptionHandlerAddress);
+    assert.equal(engine.step({ includeRuntimeEvent: true }).runtimeEvent.opcode, "nop");
+    assert.equal(engine.go(3).haltReason, "exit");
+    assert.equal(registers(engine)[16], 42);
+  }
+});
+
 test("executable COP1 instructions have real machine encodings in text memory", async () => {
   const engine = await createJavaScriptEngine({ settings: { startAtMain: true } });
   const source = `
@@ -611,6 +783,39 @@ main:
   assert.equal(registers(merged)[8] >>> 0, 0x2211ccdd);
   assert.equal(registers(merged)[9] >>> 0, 0xaabb4433);
   assert.equal(mergedReads, 4);
+});
+
+test("COP1 precision conversions accept odd single registers and even double registers", async () => {
+  const engine = await createJavaScriptEngine({ settings: { startAtMain: true } });
+  const assembled = engine.assemble(`
+.text
+main:
+  cvt.d.s $f2, $f1
+  cvt.s.d $f5, $f2
+  li $v0, 10
+  syscall
+`);
+  assert.equal(assembled.ok, true, JSON.stringify(assembled.errors));
+  engine.setFloat32(1, -1.75);
+  const result = engine.go(10);
+  assert.equal(result.haltReason, "exit", result.message);
+  assert.equal(engine.getFloat64(2), -1.75);
+  assert.equal(engine.getFloat32(5), -1.75);
+});
+
+test("COP1 precision conversions report the odd double register operand", async () => {
+  const engine = await createJavaScriptEngine({ settings: { startAtMain: true } });
+  for (const [instruction, operand] of [
+    ["cvt.d.s $f3, $f1", "first"],
+    ["cvt.s.d $f4, $f3", "second"]
+  ]) {
+    const assembled = engine.assemble(`.text\nmain: ${instruction}\n  nop`);
+    assert.equal(assembled.ok, true, JSON.stringify(assembled.errors));
+    const result = engine.step({ includeSnapshot: false });
+    assert.equal(result.exception, true, instruction);
+    assert.equal(result.faultDetail, "run_reserved_instruction", instruction);
+    assert.equal(result.message, `${operand} register must be even-numbered`, instruction);
+  }
 });
 
 test("CVT.W.S and CVT.W.D use default nearest-even COP1 rounding", async () => {

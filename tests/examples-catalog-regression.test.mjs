@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { access, readFile } from "node:fs/promises";
 import { extname, resolve } from "node:path";
-import vm from "node:vm";
+import { loadCatalog } from "../scripts/locale-catalogs.mjs";
 import {
   createJavaScriptEngine,
+  loadExampleCatalog,
   loadMiniCCompiler,
+  loadScripts,
   projectRoot
 } from "./helpers/engines.mjs";
 
@@ -35,6 +37,29 @@ async function resolveExampleFile(language, logicalPath) {
 function sourceSpecs(entry) {
   if (Array.isArray(entry.files) && entry.files.length) return entry.files;
   return [{ path: entry.path, main: true }];
+}
+
+async function loadExampleFiles(entry, language = "en") {
+  return Promise.all(sourceSpecs(entry).map(async (spec) => {
+    const physicalPath = await resolveExampleFile(language, spec.path);
+    return {
+      physicalPath,
+      name: spec.path.replaceAll("\\", "/"),
+      source: await readFile(physicalPath, "utf8"),
+      main: spec.main === true
+    };
+  }));
+}
+
+async function* exampleVariants(entry) {
+  const seen = new Set();
+  for (const language of languages) {
+    const files = await loadExampleFiles(entry, language);
+    const key = files.map((file) => file.physicalPath).join("|");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    yield { language, files, main: files.find((file) => file.main) };
+  }
 }
 
 function teachingComments(source, logicalPath) {
@@ -141,15 +166,7 @@ async function assembleSource(source, sourceName, settings = {}, assemblyOptions
 async function assembleMarsOs(language = "en", settings = {}) {
   const entry = entries.find((candidate) => candidate.path === "mips.asm");
   assert.ok(entry, "MARS-OS catalog entry is missing.");
-  const files = [];
-  for (const spec of sourceSpecs(entry)) {
-    const physicalPath = await resolveExampleFile(language, spec.path);
-    files.push({
-      name: spec.path.replaceAll("\\", "/"),
-      source: await readFile(physicalPath, "utf8"),
-      main: spec.main === true
-    });
-  }
+  const files = await loadExampleFiles(entry, language);
   const engine = await createJavaScriptEngine({
     settings: { startAtMain: true, maxMemoryBytes: 0x7fffffff, maxBacksteps: 0, ...settings }
   });
@@ -206,28 +223,32 @@ function attachTtyHarness(engine, inputText = "") {
   };
 }
 
-function runMarsOs(engine, maxSteps = 1_000_000, options = {}) {
-  // engine.go() rebuilds a full snapshot on every instruction, which turns the
-  // longer MARS-OS sessions into minutes of work. Stepping without snapshots
-  // keeps these tests to a couple of seconds each.
-  let steps = 0;
-  for (; steps < maxSteps; steps += 1) {
-    const result = engine.step({ includeSnapshot: false });
-    assert.equal(result.ok, true, result.message || "MARS-OS execution failed.");
-    assert.notEqual(result.waitingForInput, true, "Unexpected console input request.");
-    if (result.done === true || result.haltReason) break;
+async function runMarsOs(input, maxSteps, { engine, allowIdle = false } = {}) {
+  engine ||= await assembleMarsOs();
+  const tty = attachTtyHarness(engine, input);
+  try {
+    let steps = 0;
+    for (; steps < maxSteps; steps += 1) {
+      const result = engine.step({ includeSnapshot: false });
+      assert.equal(result.ok, true, result.message || "MARS-OS execution failed.");
+      assert.notEqual(result.waitingForInput, true, "Unexpected console input request.");
+      if (result.done === true || result.haltReason) break;
+    }
+    // The desktop idles in a cooperative TTY wait until asked to shut down.
+    if (!allowIdle) {
+      const snapshot = engine.getSnapshot({ includeProgram: false, includeBreakpoints: false });
+      assert.equal(snapshot.halted, true, `MARS-OS did not halt within ${maxSteps} instructions.`);
+    }
+    assert.equal(tty.remainingInput, 0, "MARS-OS must consume the input for this session.");
+    return { engine, steps, output: tty.output };
+  } finally {
+    tty.detach();
   }
-  const snapshot = engine.getSnapshot({ includeProgram: false, includeBreakpoints: false });
-  // The desktop never halts on its own: it idles in the cooperative TTY wait.
-  if (options.allowIdle !== true) {
-    assert.equal(snapshot.halted, true, `MARS-OS did not halt within ${maxSteps} instructions.`);
-  }
-  return steps;
 }
 
 function runToHalt(engine, maxSteps = 200000) {
   let output = "";
-  for (let step = 0; step < maxSteps && !engine.getSnapshot().halted; step += 1) {
+  for (let step = 0; step < maxSteps && !engine.halted; step += 1) {
     const result = engine.step({ includeSnapshot: false });
     assert.equal(result.ok, true, result.message || "Execution failed.");
     assert.notEqual(result.waitingForInput, true, "Unexpected interactive input request.");
@@ -235,6 +256,15 @@ function runToHalt(engine, maxSteps = 200000) {
   }
   assert.equal(engine.getSnapshot().halted, true, `Program exceeded ${maxSteps} instructions.`);
   return output;
+}
+
+function stepUntilSleep(engine, maxSteps) {
+  for (let step = 0; step < maxSteps; step += 1) {
+    const result = engine.step({ includeSnapshot: false, includeMessage: false });
+    assert.equal(result.ok, true, result.message);
+    if (result.sleepMs > 0) return result;
+  }
+  return null;
 }
 
 test("example catalog has unique, resolvable entries", async () => {
@@ -278,11 +308,7 @@ test("example catalog has unique, resolvable entries", async () => {
 test("example menu titles and categories are translated for every interface language", async () => {
   const labels = new Set(entries.flatMap(({ label, category }) => [label, category]));
   for (const language of languages) {
-    let catalog;
-    const script = await readFile(resolve(projectRoot, "assets/js/i18n", `${language}.js`), "utf8");
-    vm.runInNewContext(script, { window: { WebMarsI18n: {
-      registerLanguage: (_language, value) => { catalog = value; }
-    } } });
+    const catalog = await loadCatalog(language);
     for (const label of labels) {
       assert.ok(catalog[label]?.trim(), `${language} is missing '${label}'.`);
       if (language !== manifest.defaultLanguage) assert.notEqual(catalog[label], label, `${language} falls back to '${label}'.`);
@@ -298,18 +324,110 @@ test("shared Assembly examples have translations for their prose comments", asyn
       if (/[a-z]{3,}\s+[a-z]{3,}/.test(comment)) prose.add(comment);
     }
   }
+  const index = JSON.parse(await readFile(resolve(examplesRoot, manifest.sharedCommentIndex), "utf8"));
+  const ids = Object.values(index);
+  assert.equal(new Set(ids).size, ids.length, "English comments must have unique identifiers");
   for (const language of languages.filter((value) => value !== manifest.defaultLanguage)) {
-    const catalog = JSON.parse(await readFile(resolve(examplesRoot, language, "shared-comments.json"), "utf8"));
+    const { byId } = JSON.parse(await readFile(resolve(examplesRoot, language, "shared-comments.json"), "utf8"));
+    for (const id of Object.keys(byId)) assert.ok(ids.includes(id), `${language} has a stale comment ID: ${id}`);
     for (const text of prose) {
-      assert.ok(catalog[text]?.trim(), `${language} is missing '${text}'.`);
-      assert.notEqual(catalog[text], text, `${language} falls back to '${text}'.`);
-      assert.doesNotMatch(catalog[text], /[\r\n]/, "A translated comment must stay on its source line.");
+      assert.ok(byId[index[text]]?.trim(), `${language} is missing '${text}'.`);
+      assert.notEqual(byId[index[text]], text, `${language} falls back to '${text}'.`);
+      assert.doesNotMatch(byId[index[text]], /[\r\n]/, "A translated comment must stay on its source line.");
     }
   }
 });
 
+test("the comment loader retries an unavailable index and accepts legacy translations", async () => {
+  let language = "pt";
+  let indexAvailable = false;
+  let indexReads = 0;
+  const catalog = await loadExampleCatalog({
+    getLanguage: () => language,
+    getFallbackLanguage: () => "en",
+    getAvailableLanguages: () => ["en", "pt", "fr", "de"],
+    stripComment: line => line.split("#", 1)[0],
+    async loadStartupTextResource(path) {
+      if (path.endsWith("stable-ids.json")) return "[]";
+      return JSON.stringify({ sharedCommentIndex: manifest.sharedCommentIndex, languages: ["en", "pt", "fr", "de"],
+        examples: [{ id: "note", path: "note.asm", languages: "*", files: [{ path: "note.asm", shared: true }] }] });
+    },
+    async loadTextResource(path) {
+      if (path.endsWith(manifest.sharedCommentIndex)) {
+        indexReads += 1;
+        if (!indexAvailable) throw new Error("Missing comment index");
+        return '{"Teaching note":"abc"}';
+      }
+      if (path === "./examples/note.asm") return "nop # Teaching note";
+      return path.includes("/pt/") ? '{"Teaching note":"Nota"}' : '{"byId":{"abc":"Exemple"}}';
+    }
+  });
+  await catalog.ready;
+  const note = catalog.findById("note");
+  assert.equal((await catalog.load(note)).files[0].source, "nop # Nota");
+  language = "fr";
+  assert.equal((await catalog.load(note)).files[0].source, "nop # Teaching note");
+  indexAvailable = true;
+  assert.equal((await catalog.load(note)).files[0].source, "nop # Exemple");
+  language = "de";
+  await catalog.load(note);
+  assert.equal(indexReads, 3, "the successful index is shared between languages");
+});
+
+test("language fallback reuses a working source until it fails, preserving legacy root files", async () => {
+  const paths = [];
+  const sources = new Map([["./examples/fr/note.s", "French"], ["./examples/legacy.s", "Legacy"]]);
+  const catalog = await loadExampleCatalog({
+    getLanguage: () => "pt_BR", getFallbackLanguage: () => "fr", getAvailableLanguages: () => ["en"],
+    async loadStartupTextResource(path) {
+      if (path.endsWith("stable-ids.json")) throw new Error("Older installation");
+      return JSON.stringify(["legacy.s", { id: "note", path: "note.s", languages: ["fr", "en"] }]);
+    },
+    async loadTextResource(path) {
+      paths.push(path);
+      if (!sources.has(path)) throw new Error("Missing " + path);
+      return sources.get(path);
+    }
+  });
+  await catalog.ready;
+  const note = catalog.findById("note");
+  assert.equal((await catalog.load(note)).language, "fr");
+  assert.ok(paths.includes("./examples/pt-br/note.s"));
+  assert.ok(paths.includes("./examples/pt/note.s"));
+  paths.length = 0;
+  assert.equal((await catalog.load(note)).files[0].source, "French");
+  assert.deepEqual(paths, ["./examples/fr/note.s"]);
+  sources.delete("./examples/fr/note.s");
+  sources.set("./examples/en/note.s", "English");
+  assert.equal((await catalog.load(note)).language, "en");
+  paths.length = 0;
+  assert.equal((await catalog.load(catalog.findById("legacy.s"))).files[0].source, "Legacy");
+  assert.deepEqual(paths, ["./examples/legacy.s"]);
+});
+
+test("catalogue ignores malformed resource paths and accepts legacy example prefixes", async () => {
+  const requested = [];
+  const catalog = await loadExampleCatalog({
+    getLanguage: () => "en", getFallbackLanguage: () => "en", getAvailableLanguages: () => ["en"],
+    async loadStartupTextResource(path) {
+      if (path.endsWith("stable-ids.json")) throw new Error("Older installation");
+      return JSON.stringify([
+        { id: "legacy", path: "/examples/lesson.s" },
+        { id: "invalid", path: "lesson.s?draft" },
+        { id: "incomplete", path: "main.s", files: ["main.s", "lib//helper.s"] }
+      ]);
+    },
+    async loadTextResource(path) { requested.push(path); return "nop"; }
+  });
+  await catalog.ready;
+  assert.equal(catalog.findById("invalid"), null);
+  assert.equal(catalog.findById("incomplete"), null);
+  assert.equal((await catalog.load(catalog.findById("legacy"))).files[0].source, "nop");
+  assert.deepEqual(requested, ["./examples/lesson.s"]);
+});
+
 test("every teaching example keeps its explanatory comments localized in every language", async () => {
-    // The whole catalogue is teaching material now, so every category is checked.
+  // The whole catalogue is teaching material now, so every category is checked.
   const teachingEntries = entries.filter((entry) => [
     "Lessons", "Fundamentals", "Algorithms", "C and compilation", "Devices and system"
   ].includes(entry.category));
@@ -327,13 +445,15 @@ test("every teaching example keeps its explanatory comments localized in every l
 
       // A shared file ships as a single copy for every language, so there is
       // nothing to compare against; only its English explanation is required.
-      const localized = Array.isArray(entry.languages) && entry.languages.length > 1 && spec.shared !== true;
-      for (const language of (localized ? languages.filter((value) => value !== "en") : [])) {
+      const declared = entry.languages === "*" ? languages : (entry.languages ?? []);
+      const localized = declared.length > 1 && spec.shared !== true;
+      for (const language of (localized ? declared.filter((value) => value !== "en") : [])) {
         const localizedPath = await resolveExampleFile(language, spec.path);
-        const localizedComments = teachingComments(await readFile(localizedPath, "utf8"), spec.path);
+        const source = await readFile(localizedPath, "utf8");
+        const localizedComments = teachingComments(source, spec.path);
         if (entry.category === "Lessons") {
           // A paragraph can wrap to a different number of lines in each script.
-          const header = (await readFile(localizedPath, "utf8")).split(/\r?\n\r?\n/, 1)[0];
+          const header = source.split(/\r?\n\r?\n/, 1)[0];
           const paragraphs = header.split(/^#\s*$/m).slice(1);
           assert.equal(paragraphs.length, 3, `${spec.path} (${language}) needs three teaching notes.`);
           assert.ok(paragraphs.every((paragraph) => /\p{L}/u.test(paragraph)));
@@ -365,25 +485,8 @@ test("every Assembly example variant assembles", async () => {
 
   for (const entry of entries) {
     if (![".asm", ".s"].includes(extname(entry.path).toLowerCase())) continue;
-    const seenPhysicalVariants = new Set();
-    for (const language of languages) {
-      const specs = sourceSpecs(entry);
-      const files = [];
-      for (const spec of specs) {
-        const physicalPath = await resolveExampleFile(language, spec.path);
-        files.push({
-          name: spec.path.replaceAll("\\", "/"),
-          source: await readFile(physicalPath, "utf8"),
-          main: spec.main === true,
-          physicalPath
-        });
-      }
-      const variantKey = files.map((file) => file.physicalPath).join("|");
-      if (seenPhysicalVariants.has(variantKey)) continue;
-      seenPhysicalVariants.add(variantKey);
-
+    for await (const { language, files, main } of exampleVariants(entry)) {
       engine.setSourceFiles(files);
-      const main = files.find((file) => file.main);
       const result = engine.assemble(main.source, { sourceName: main.name });
       assert.equal(
         result.ok,
@@ -401,35 +504,29 @@ test("every Assembly example variant assembles", async () => {
 });
 
 test("MARS-OS TTY shell executes commands, history, ANSI state and clean shutdown", async () => {
-  const engine = await assembleMarsOs("en");
-  const tty = attachTtyHarness(
-    engine,
-    "tcalc 0x20 + 22\r\ncat motd\r\ncolor yellow\r\nclock\r\nsysinfo\r\nhistory\r\nshutdown\r\n"
+  const { steps, output } = await runMarsOs(
+    "tcalc 0x20 + 22\r\ncat motd\r\ncolor yellow\r\nclock\r\nsysinfo\r\nhistory\r\nshutdown\r\n",
+    900_000
   );
-  // Booting paints one desktop frame before the shortcut opens Terminal.
-  const steps = runMarsOs(engine, 900_000);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
   assert.ok(steps < 700_000, "The shell session used unexpectedly many instructions.");
-  assert.match(tty.output, /MARS-OS 1\.3/);
-  assert.match(tty.output, /RAM disk mounted: 5 files, \d+ bytes/);
-  assert.match(tty.output, /RAM disk is volatile; reboot\/reset erases changes/);
-  assert.match(tty.output, /result: 54 \(0x00000036\)/);
-  assert.match(tty.output, /Learn the machine by building the machine\./);
-  assert.match(tty.output, /\x1b\[93mguest@webmars:\/\$ /);
-  const clockMatch = tty.output.match(/clock epoch: (0x[0-9a-f]{8}) \/ (0x[0-9a-f]{8})/i);
+  assert.match(output, /MARS-OS 1\.3/);
+  assert.match(output, /RAM disk mounted: 5 files, \d+ bytes/);
+  assert.match(output, /RAM disk is volatile; reboot\/reset erases changes/);
+  assert.match(output, /result: 54 \(0x00000036\)/);
+  assert.match(output, /Learn the machine by building the machine\./);
+  assert.match(output, /\x1b\[93mguest@webmars:\/\$ /);
+  const clockMatch = output.match(/clock epoch: (0x[0-9a-f]{8}) \/ (0x[0-9a-f]{8})/i);
   assert.ok(clockMatch, "The clock command must print the native 64-bit epoch.");
   assert.notEqual(BigInt(`${clockMatch[1]}${clockMatch[2].slice(2)}`), 0n);
-  assert.match(tty.output, /timer device: inactive/);
-  assert.match(tty.output, /uptime: \d+ ms/);
-  assert.match(tty.output, /commands executed: 5/);
-  assert.match(tty.output, /commands installed: 47/);
-  assert.match(tty.output, /1  calc 0x20 \+ 22/);
-  assert.match(tty.output, /6  history/);
-  assert.match(tty.output, /System halted/);
+  assert.match(output, /timer device: inactive/);
+  assert.match(output, /uptime: \d+ ms/);
+  assert.match(output, /commands executed: 5/);
+  assert.match(output, /commands installed: 47/);
+  assert.match(output, /1  calc 0x20 \+ 22/);
+  assert.match(output, /6  history/);
+  assert.match(output, /System halted/);
   assert.equal(
-    (tty.output.match(/guest@webmars:\/\$ /g) || []).length,
+    (output.match(/guest@webmars:\/\$ /g) || []).length,
     7,
     "CR LF must be consumed as one logical Enter, without duplicate prompts."
   );
@@ -457,18 +554,14 @@ test("MARS-OS Mini-DAW plays a polyphonic bar through the native MIDI syscalls",
   const engine = await assembleMarsOs("en");
   const tones = [];
   engine.setRuntimeHooks({ midi: (tone) => tones.push({ ...tone }) });
-  const tty = attachTtyHarness(
-    engine,
-    "tdaw\r" + clickAt(5, 5) + "pqshutdown\r"
+  const { output } = await runMarsOs(
+    "tdaw\r" + clickAt(5, 5) + "pqshutdown\r",
+    1_500_000, { engine }
   );
-  runMarsOs(engine, 1_500_000);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
-  assert.match(tty.output, /MARS-OS Mini-DAW/);
-  assert.match(tty.output, /C5 \x1b\[7m X/);
-  assert.match(tty.output, /B4 /);
-  assert.doesNotMatch(tty.output, /Instrument 0\s+Patch 0/);
+  assert.match(output, /MARS-OS Mini-DAW/);
+  assert.match(output, /C5 \x1b\[7m X/);
+  assert.match(output, /B4 /);
+  assert.doesNotMatch(output, /Instrument 0\s+Patch 0/);
   assert.ok(tones.length >= 8, "The bundled demo should contain at least eight notes.");
   assert.ok(tones.every((tone) => tone.service === 31));
   assert.ok(tones.some((tone) => tone.pitch === 72));
@@ -476,78 +569,55 @@ test("MARS-OS Mini-DAW plays a polyphonic bar through the native MIDI syscalls",
 });
 
 test("MARS-OS shell edits within a command and rejects overlong input and names", async () => {
-  const engine = await assembleMarsOs("en");
   const longInput = "x".repeat(128);
   const longName = "12345678901234567890";
-  const tty = attachTtyHarness(
-    engine,
-    `techo helo\x1b[Dl\r${longInput}\rtouch ${longName}\rls\rshutdown\r`
+  const { output } = await runMarsOs(
+    `techo helo\x1b[Dl\r${longInput}\rtouch ${longName}\rls\rshutdown\r`,
+    1_500_000
   );
-  runMarsOs(engine, 1_500_000);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
-  assert.match(tty.output, /hello\r\n/);
-  assert.match(tty.output, /error: line exceeds the supported limit/);
-  assert.match(tty.output, /error: file name exceeds 19 characters/);
+  assert.match(output, /hello\r\n/);
+  assert.match(output, /error: line exceeds the supported limit/);
+  assert.match(output, /error: file name exceeds 19 characters/);
   assert.equal(
-    (tty.output.match(new RegExp(longName, "g")) || []).length,
+    (output.match(new RegExp(longName, "g")) || []).length,
     1,
     "The rejected name must only occur in the echoed command, not in the directory listing."
   );
 });
 
 test("MARS-OS append is atomic when the file capacity would be exceeded", async () => {
-  const engine = await assembleMarsOs("en");
   const payload = "a".repeat(110);
   const appends = Array.from({ length: 10 }, () => `append big.txt ${payload}`).join("\r");
-  const tty = attachTtyHarness(engine, `t${appends}\rwc big.txt\rshutdown\r`);
-  runMarsOs(engine, 2_500_000);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
-  assert.match(tty.output, /operation would exceed the 1023-byte file limit/);
-  assert.match(tty.output, /lines: 9  words: 9  bytes: 999/);
+  const { output } = await runMarsOs(`t${appends}\rwc big.txt\rshutdown\r`, 2_500_000);
+  assert.match(output, /operation would exceed the 1023-byte file limit/);
+  assert.match(output, /lines: 9  words: 9  bytes: 999/);
 });
 
 test("MARS-OS editor and spreadsheet confirm dirty exits", async () => {
-  const editorEngine = await assembleMarsOs("en");
-  const editorTty = attachTtyHarness(
-    editorEngine,
-    "tedit draft.txt\rX\x11c\x11dshutdown\r"
+  const { output: editorOutput } = await runMarsOs(
+    "tedit draft.txt\rX\x11c\x11dshutdown\r",
+    3_000_000
   );
-  runMarsOs(editorEngine, 3_000_000);
-  editorTty.detach();
-  assert.equal(editorTty.remainingInput, 0);
-  assert.ok((editorTty.output.match(/Unsaved changes:/g) || []).length >= 2);
-  assert.match(editorTty.output, /edit: closed draft\.txt, 0 bytes/);
+  assert.ok((editorOutput.match(/Unsaved changes:/g) || []).length >= 2);
+  assert.match(editorOutput, /edit: closed draft\.txt, 0 bytes/);
 
-  const sheetEngine = await assembleMarsOs("en");
-  const sheetTty = attachTtyHarness(
-    sheetEngine,
-    "tsheet formulas.sht\r=1+2junk\r\x11c\x11dshutdown\r"
+  const { output: sheetOutput } = await runMarsOs(
+    "tsheet formulas.sht\r=1+2junk\r\x11c\x11dshutdown\r",
+    5_000_000
   );
-  runMarsOs(sheetEngine, 5_000_000);
-  sheetTty.detach();
-  assert.equal(sheetTty.remainingInput, 0);
-  assert.match(sheetTty.output, /#ERR/);
-  assert.ok((sheetTty.output.match(/Unsaved changes:/g) || []).length >= 2);
+  assert.match(sheetOutput, /#ERR/);
+  assert.ok((sheetOutput.match(/Unsaved changes:/g) || []).length >= 2);
 });
 
 test("MARS-OS BASIC rejects statements beyond its line capacity", async () => {
-  const engine = await assembleMarsOs("en");
   const statement = "X".repeat(64);
-  const tty = attachTtyHarness(
-    engine,
-    `tbasic\r10 ${statement}\rLIST\rBYE\rshutdown\r`
+  const { output } = await runMarsOs(
+    `tbasic\r10 ${statement}\rLIST\rBYE\rshutdown\r`,
+    1_500_000
   );
-  runMarsOs(engine, 1_500_000);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
-  assert.match(tty.output, /\?LINE TOO LONG ERROR/);
+  assert.match(output, /\?LINE TOO LONG ERROR/);
   assert.equal(
-    (tty.output.match(new RegExp(statement, "g")) || []).length,
+    (output.match(new RegExp(statement, "g")) || []).length,
     1,
     "The rejected statement must not be stored and listed."
   );
@@ -591,11 +661,8 @@ const dragTo = (column, row) => `\x1b[<32;${column};${row}M`;
 const clickAt = (column, row) => press(column, row) + release(column, row);
 
 test("MARS-OS desktop composites overlapping windows without corrupting them", async () => {
-  const engine = await assembleMarsOs("en");
-  const tty = attachTtyHarness(engine, "");
-  runMarsOs(engine, 1_500_000, { allowIdle: true });
+  const { engine } = await runMarsOs("", 1_500_000, { allowIdle: true });
   const screen = readScreen(engine);
-  tty.detach();
 
   assert.match(screen[0], /System\s+Programs\s+Windows\s+Help/);
   // Program Manager sits behind About; both frames stay intact.
@@ -608,17 +675,12 @@ test("MARS-OS desktop composites overlapping windows without corrupting them", a
 });
 
 test("MARS-OS desktop opens pull down menus and one level of submenus", async () => {
-  const engine = await assembleMarsOs("en");
-  const tty = attachTtyHarness(
-    engine,
+  const { engine } = await runMarsOs(
     clickAt(12, 1)      // Programs
-      + clickAt(14, 7)  // Utilities, which owns a submenu
+      + clickAt(14, 7),  // Utilities, which owns a submenu
+    2_500_000, { allowIdle: true }
   );
-  runMarsOs(engine, 2_500_000, { allowIdle: true });
   const screen = readScreen(engine);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
   assert.match(screen[2], /\| Terminal/);
   // Entries that open a submenu are marked, and the submenu sits beside them.
   assert.match(screen[6], /\| Utilities\s+> \+-+\+/);
@@ -627,17 +689,12 @@ test("MARS-OS desktop opens pull down menus and one level of submenus", async ()
 });
 
 test("MARS-OS Start menu opens above the taskbar and reaches every application group", async () => {
-  const engine = await assembleMarsOs("en");
-  const tty = attachTtyHarness(
-    engine,
+  const { engine } = await runMarsOs(
     clickAt(5, 25)       // Start
-      + clickAt(5, 21)   // Utilities, which owns the longest submenu
+      + clickAt(5, 21),   // Utilities, which owns the longest submenu
+    2_500_000, { allowIdle: true }
   );
-  runMarsOs(engine, 2_500_000, { allowIdle: true });
   const screen = readScreen(engine);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
   assert.match(screen[24], /^\[ Start \]/);
   assert.match(screen.join("\n"), /\| Terminal/);
   assert.match(screen.join("\n"), /\| Text editor/);
@@ -648,22 +705,17 @@ test("MARS-OS Start menu opens above the taskbar and reaches every application g
 });
 
 test("MARS-OS desktop windows can be dragged and resized with the mouse", async () => {
-  const engine = await assembleMarsOs("en");
-  const tty = attachTtyHarness(
-    engine,
+  const { engine } = await runMarsOs(
     // Grab the About title bar and drop it lower and further left.
     press(30, 9) + dragTo(22, 14) + release(22, 14)
       // Then pull the bottom right grip inwards.
       + press(67, 23) + dragTo(40, 20) + release(40, 20)
       // Finally try to throw the resized window beyond the lower-right edge.
-      + press(20, 14) + dragTo(80, 24) + release(80, 24)
+      + press(20, 14) + dragTo(80, 24) + release(80, 24),
+    3_000_000, { allowIdle: true }
   );
-  runMarsOs(engine, 3_000_000, { allowIdle: true });
   const windows = windowTable(engine);
   const screen = readScreen(engine);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
   const about = windows.find((entry) => entry.kind === 2);
   assert.ok(about, "The About window must still be open.");
   assert.deepEqual(
@@ -682,19 +734,14 @@ test("MARS-OS desktop windows can be dragged and resized with the mouse", async 
 });
 
 test("MARS-OS desktop closes windows and tiles what is left", async () => {
-  const engine = await assembleMarsOs("en");
-  const tty = attachTtyHarness(
-    engine,
+  const { engine } = await runMarsOs(
     clickAt(73, 9)       // the [X] of About
       + "c"             // open the command browser
       + clickAt(24, 1)  // Windows menu
-      + clickAt(26, 7)  // Tile
+      + clickAt(26, 7),  // Tile
+    3_000_000, { allowIdle: true }
   );
-  runMarsOs(engine, 3_000_000, { allowIdle: true });
   const windows = windowTable(engine).filter((entry) => entry.kind !== 0);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
   assert.equal(windows.some((entry) => entry.kind === 2), false, "About was closed.");
   assert.equal(windows.length, 2);
   for (const entry of windows) assert.equal(entry.row, 2, "Tiling aligns the tops.");
@@ -702,19 +749,14 @@ test("MARS-OS desktop closes windows and tiles what is left", async () => {
 });
 
 test("MARS-OS tiles six windows into a bounded 3 by 2 grid", async () => {
-  const engine = await assembleMarsOs("en");
-  const tty = attachTtyHarness(
-    engine,
+  const { engine } = await runMarsOs(
     "fcih"               // open Files, Commands, System, and Help
       + clickAt(24, 1)   // Windows menu
-      + clickAt(26, 7)   // Tile
+      + clickAt(26, 7),   // Tile
+    4_500_000, { allowIdle: true }
   );
-  runMarsOs(engine, 4_500_000, { allowIdle: true });
   const windows = windowTable(engine).filter((entry) => entry.kind !== 0);
   const screen = readScreen(engine);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
   assert.equal(windows.length, 6);
   for (const entry of windows) {
     assert.ok(entry.row >= 2 && entry.column >= 1, "Every tiled window starts inside the desktop.");
@@ -736,42 +778,32 @@ test("MARS-OS tiles six windows into a bounded 3 by 2 grid", async () => {
 });
 
 test("MARS-OS desktop launches applications and repaints on return", async () => {
-  const engine = await assembleMarsOs("en");
-  const tty = attachTtyHarness(
-    engine,
+  const { output } = await runMarsOs(
     clickAt(12, 1)        // Programs
       + clickAt(14, 8)    // File manager
       + clickAt(20, 10)   // demo.bas, which belongs to BASIC
       + "RUN\rBYE\r"      // run the program, then leave the interpreter
       + clickAt(12, 1)
       + clickAt(14, 3)    // Terminal
-      + "shutdown\r"
+      + "shutdown\r",
+    6_000_000
   );
-  runMarsOs(engine, 6_000_000);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
   // All-motion reporting powers menu hover; full-screen apps fall back to click tracking.
-  assert.match(tty.output, /\x1b\[\?1003h\x1b\[\?1006h/);
+  assert.match(output, /\x1b\[\?1003h\x1b\[\?1006h/);
   // The file manager lists the real RAM disk.
-  assert.match(tty.output, /demo\.bas/);
+  assert.match(output, /demo\.bas/);
   // Clicking a .bas row opens it in BASIC rather than the text editor.
-  assert.match(tty.output, /loaded 10 lines/);
-  assert.match(tty.output, /N {7}N\*N {5}TOTAL\r\n1 {7}1 {7}1/);
-  assert.match(tty.output, /TOTAL IS LARGE/);
-  assert.match(tty.output, /\x1b\[\?1003l\x1b\[\?1000h\x1b\[\?1006h/);
-  assert.match(tty.output, /System halted/);
+  assert.match(output, /loaded 10 lines/);
+  assert.match(output, /N {7}N\*N {5}TOTAL\r\n1 {7}1 {7}1/);
+  assert.match(output, /TOTAL IS LARGE/);
+  assert.match(output, /\x1b\[\?1003l\x1b\[\?1000h\x1b\[\?1006h/);
+  assert.match(output, /System halted/);
 });
 
 test("MARS-OS desktop launches the Mini-DAW from its D shortcut", async () => {
-  const engine = await assembleMarsOs("en");
-  const tty = attachTtyHarness(engine, "dqtshutdown\r");
-  runMarsOs(engine, 1_500_000);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
-  assert.match(tty.output, /MARS-OS Mini-DAW/);
-  assert.match(tty.output, /System halted/);
+  const { output } = await runMarsOs("dqtshutdown\r", 1_500_000);
+  assert.match(output, /MARS-OS Mini-DAW/);
+  assert.match(output, /System halted/);
 });
 
 test("MARS-OS boots from the lowest text address without the start-at-main shortcut", async () => {
@@ -783,19 +815,13 @@ test("MARS-OS boots from the lowest text address without the start-at-main short
   assert.ok(entry, "MARS-OS must export a main label.");
   assert.equal(entry.address >>> 0, snapshot.pc >>> 0, "main must sit at the reset address.");
 
-  const tty = attachTtyHarness(engine, "tls\rshutdown\r");
-  runMarsOs(engine, 200_000);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
-  assert.match(tty.output, /RAM disk mounted: 5 files/);
-  assert.match(tty.output, /readme\.txt\s+188\s+4/);
+  const { output } = await runMarsOs("tls\rshutdown\r", 200_000, { engine });
+  assert.match(output, /RAM disk mounted: 5 files/);
+  assert.match(output, /readme\.txt\s+188\s+4/);
 });
 
 test("MARS-OS RAM disk supports the full create, inspect and remove cycle", async () => {
-  const engine = await assembleMarsOs("en");
-  const tty = attachTtyHarness(
-    engine,
+  const { output } = await runMarsOs(
     "t" + [
       "write list.txt zebra",
       "append list.txt alpha",
@@ -809,65 +835,50 @@ test("MARS-OS RAM disk supports the full create, inspect and remove cycle", asyn
       "rm greeting.txt",
       "ls",
       "shutdown"
-    ].join("\r") + "\r"
+    ].join("\r") + "\r",
+    1_000_000
   );
-  runMarsOs(engine, 1_000_000);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
-  assert.match(tty.output, /lines: 2  words: 2  bytes: 12/);
+  assert.match(output, /lines: 2  words: 2  bytes: 12/);
   // sort never rewrites the file, it only prints the ordered lines.
-  assert.match(tty.output, /alpha\r\nzebra/);
-  assert.match(tty.output, /2: alpha/);
-  assert.match(tty.output, /greeting\.txt\s+43\s+1/);
-  assert.match(tty.output, /files: 7 of 16/);
-  const afterRemoval = tty.output.slice(tty.output.lastIndexOf("rm greeting.txt"));
+  assert.match(output, /alpha\r\nzebra/);
+  assert.match(output, /2: alpha/);
+  assert.match(output, /greeting\.txt\s+43\s+1/);
+  assert.match(output, /files: 7 of 16/);
+  const afterRemoval = output.slice(output.lastIndexOf("rm greeting.txt"));
   assert.doesNotMatch(afterRemoval, /greeting\.txt\s+43/);
 });
 
 test("MARS-OS editor writes a new file back to the RAM disk", async () => {
-  const engine = await assembleMarsOs("en");
   // ESC followed by x is the save-and-exit entry of the editor menu.
-  const tty = attachTtyHarness(
-    engine,
-    "tedit demo.txt\rline one\rline two\x1bxwc demo.txt\rcat demo.txt\rshutdown\r"
+  const { output } = await runMarsOs(
+    "tedit demo.txt\rline one\rline two\x1bxwc demo.txt\rcat demo.txt\rshutdown\r",
+    3_000_000
   );
-  runMarsOs(engine, 3_000_000);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
-  assert.match(tty.output, /\x1b\[7m MARS-OS edit   demo\.txt/);
-  assert.match(tty.output, /line 2   column 9   bytes 17\/1023/);
-  assert.match(tty.output, /edit: closed demo\.txt, 17 bytes/);
-  assert.match(tty.output, /lines: 2  words: 4  bytes: 17/);
-  assert.match(tty.output, /line one\r\nline two/);
+  assert.match(output, /\x1b\[7m MARS-OS edit   demo\.txt/);
+  assert.match(output, /line 2   column 9   bytes 17\/1023/);
+  assert.match(output, /edit: closed demo\.txt, 17 bytes/);
+  assert.match(output, /lines: 2  words: 4  bytes: 17/);
+  assert.match(output, /line one\r\nline two/);
 });
 
 test("MARS-OS spreadsheet evaluates formulas and round-trips through a text file", async () => {
-  const engine = await assembleMarsOs("en");
-  const tty = attachTtyHarness(
-    engine,
+  const { output } = await runMarsOs(
     // Read the seeded sheet, then build a new one cell by cell and save it.
     "tsheet budget.sht\r\x1bq"
       + "sheet totals.sht\r10\r\x1b[B32\r\x1b[B=A1+A2\r\x1bx"
-      + "cat totals.sht\rshutdown\r"
+      + "cat totals.sht\rshutdown\r",
+    6_000_000
   );
-  runMarsOs(engine, 6_000_000);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
   // The seeded sheet totals 3*12 plus 2*45 through =SUM(D2:D3).
-  assert.match(tty.output, /5TOTAL {27}126/);
+  assert.match(output, /5TOTAL {27}126/);
   // A3 stays selected after the last entry, so its value is drawn inverted.
-  assert.match(tty.output, /\x1b\[7m {6}42\x1b\[0m/);
-  assert.match(tty.output, /cell A3   content: =A1\+A2/);
-  assert.match(tty.output, /A1:10\r\nA2:32\r\nA3:=A1\+A2/);
+  assert.match(output, /\x1b\[7m {6}42\x1b\[0m/);
+  assert.match(output, /cell A3   content: =A1\+A2/);
+  assert.match(output, /A1:10\r\nA2:32\r\nA3:=A1\+A2/);
 });
 
 test("MARS-OS BASIC edits, runs and saves a line numbered program", async () => {
-  const engine = await assembleMarsOs("en");
-  const tty = attachTtyHarness(
-    engine,
+  const { output } = await runMarsOs(
     "t" + [
       "basic",
       // Immediate mode evaluates a statement without storing it.
@@ -891,51 +902,40 @@ test("MARS-OS BASIC edits, runs and saves a line numbered program", async () => 
       "BYE",
       "cat squares.bas",
       "shutdown"
-    ].join("\r") + "\r"
+    ].join("\r") + "\r",
+    2_000_000
   );
-  runMarsOs(engine, 2_000_000);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
   // Precedence, the built-in functions and the comma print zones.
-  assert.match(tty.output, /14 {6}9 {7}2/);
+  assert.match(output, /14 {6}9 {7}2/);
   // GOSUB, FOR/NEXT and IF/THEN over the stored program.
-  assert.match(tty.output, /1 -> 1\r\n2 -> 5\r\n3 -> 14\r\n4 -> 30\r\nBIG/);
+  assert.match(output, /1 -> 1\r\n2 -> 5\r\n3 -> 14\r\n4 -> 30\r\nBIG/);
   // NEW empties the program, and LOAD brings the saved listing back.
-  const afterNew = tty.output.slice(tty.output.indexOf("NEW"));
+  const afterNew = output.slice(output.indexOf("NEW"));
   assert.match(afterNew, /loaded 9 lines/);
   assert.match(afterNew, /1 -> 1\r\n2 -> 5\r\n3 -> 14\r\n4 -> 30\r\nBIG/);
   // The saved file is the listing itself, readable by cat and edit.
-  assert.match(tty.output, /10 LET T = 0\r\n20 FOR I = 1 TO 4\r\n30 GOSUB 100/);
+  assert.match(output, /10 LET T = 0\r\n20 FOR I = 1 TO 4\r\n30 GOSUB 100/);
 });
 
 test("MARS-OS BASIC reports errors and can be interrupted with Ctrl-C", async () => {
-  const engine = await assembleMarsOs("en");
-  const tty = attachTtyHarness(
-    engine,
-    "tbasic\rPRINT 1/0\rGOTO 999\r10 PRINT \"X\"\r20 GOTO 10\rRUN\r\x03LIST\rBYE\rDshutdown\r"
+  const { output } = await runMarsOs(
+    "tbasic\rPRINT 1/0\rGOTO 999\r10 PRINT \"X\"\r20 GOTO 10\rRUN\r\x03LIST\rBYE\rDshutdown\r",
+    2_000_000
   );
-  runMarsOs(engine, 2_000_000);
-  tty.detach();
-
-  assert.equal(tty.remainingInput, 0);
-  assert.match(tty.output, /\?DIVISION BY ZERO ERROR/);
-  assert.match(tty.output, /\?UNDEFINED LINE ERROR/);
+  assert.match(output, /\?DIVISION BY ZERO ERROR/);
+  assert.match(output, /\?UNDEFINED LINE ERROR/);
   // Ctrl-C leaves the run loop without losing the program.
-  assert.match(tty.output, /BREAK/);
-  assert.match(tty.output, /10 PRINT "X"\r\n {3}20 GOTO 10/);
-  assert.match(tty.output, /Unsaved program:/);
-  assert.match(tty.output, /basic: back to the shell/);
+  assert.match(output, /BREAK/);
+  assert.match(output, /10 PRINT "X"\r\n {3}20 GOTO 10/);
+  assert.match(output, /Unsaved program:/);
+  assert.match(output, /basic: back to the shell/);
 });
 
 test("MARS-OS bench measures real instruction throughput over a timed sample", async () => {
-  const engine = await assembleMarsOs("en");
-  const tty = attachTtyHarness(engine, "tbench\rshutdown\r");
-  runMarsOs(engine, 20_000_000);
-  tty.detach();
+  const { output } = await runMarsOs("tbench\rshutdown\r", 20_000_000);
 
-  const resultMatch = tty.output.match(/benchmark: (\d+) instructions\/s/);
-  const sampleMatch = tty.output.match(/sample: (\d+) ms, (\d+) instructions/);
+  const resultMatch = output.match(/benchmark: (\d+) instructions\/s/);
+  const sampleMatch = output.match(/sample: (\d+) ms, (\d+) instructions/);
   assert.ok(resultMatch, "The bench command must report instructions per second.");
   assert.ok(sampleMatch, "The bench command must report its measurement sample.");
   assert.ok(Number(resultMatch[1]) > 0);
@@ -951,23 +951,7 @@ test("every C example variant compiles and its generated Assembly assembles", as
 
   for (const entry of entries) {
     if (![".c", ".c0"].includes(extname(entry.path).toLowerCase())) continue;
-    const seenPhysicalVariants = new Set();
-    for (const language of languages) {
-      const files = [];
-      for (const spec of sourceSpecs(entry)) {
-        const physicalPath = await resolveExampleFile(language, spec.path);
-        files.push({
-          name: spec.path.replaceAll("\\", "/"),
-          source: await readFile(physicalPath, "utf8"),
-          main: spec.main === true,
-          physicalPath
-        });
-      }
-      const variantKey = files.map((file) => file.physicalPath).join("|");
-      if (seenPhysicalVariants.has(variantKey)) continue;
-      seenPhysicalVariants.add(variantKey);
-
-      const main = files.find((file) => file.main);
+    for await (const { language, files, main } of exampleVariants(entry)) {
       const includeSources = Object.fromEntries(files.map((file) => [file.name, file.source]));
       const compiled = await compileCSource(main.source, main.name, {
         includeSources,
@@ -1028,15 +1012,7 @@ int main(void) {
 test("C catalog minimum profiles match compiler gates", async () => {
   for (const entry of entries) {
     if (![".c", ".c0"].includes(extname(entry.path).toLowerCase())) continue;
-    const files = [];
-    for (const spec of sourceSpecs(entry)) {
-      const physicalPath = await resolveExampleFile("en", spec.path);
-      files.push({
-        name: spec.path.replaceAll("\\", "/"),
-        source: await readFile(physicalPath, "utf8"),
-        main: spec.main === true
-      });
-    }
+    const files = await loadExampleFiles(entry);
     const main = files.find((file) => file.main);
     const includeSources = Object.fromEntries(files.map((file) => [file.name, file.source]));
     const atMinimum = await rawCompileCSource(main.source, main.name, {
@@ -1076,37 +1052,49 @@ test("corrected C examples have observable results and honor the bitmap base", a
     assert.equal(runToHalt(engine), expectedOutput, `${path} produced unexpected output.`);
   }
 
-  const bitmapProbe = await compileCSource(`
+  const bitmapProbeSource = `
 #use <bitmap_rect>
 int main(void) {
+  bitmap_put_pixel(0, 0, 1, 1, 0x01020304);
   bitmap_configure_display(1, 1, 1, 1, 0x10040000);
   bitmap_put_pixel(0, 0, 1, 1, 0x12345678);
   return 0;
 }
-`, "bitmap-base-probe.c");
-  const bitmapEngine = await assembleSource(bitmapProbe.asm, bitmapProbe.generatedAsmName);
-  runToHalt(bitmapEngine);
-  assert.equal(bitmapEngine.readWord(0x10040000) >>> 0, 0x12345678);
-  assert.deepEqual({ ...bitmapEngine.getBitmapMmioConfig() }, {
-    protocolVersion: 1,
-    target: 1,
-    displayWidth: 1,
-    displayHeight: 1,
-    unitWidth: 1,
-    unitHeight: 1,
-    baseAddress: 0x10040000,
-    controlAddress: 0xffff0020
+`;
+  const bitmapProbeName = "bitmap-base-probe.c";
+  const { WebMarsModules } = await loadScripts([
+    "assets/js/app-modules/17-mini-c-interface.js",
+    "assets/js/app-modules/19-mini-c-workspace.js"
+  ]);
+  const fallbackWorkspace = WebMarsModules.miniCWorkspace.createMiniCWorkspace({
+    compiler: { ...WebMarsModules.miniCInterface, load: loadMiniCCompiler },
+    async loadText() { throw new Error("Library assets unavailable"); },
+    getProjectFiles: () => [],
+    getEditorFiles: () => [],
+    translateText: value => value,
+    translateDiagnosticMessage: value => value,
+    measureCompile: compile => compile(),
+    reportOutcome() {}
   });
-
-  const appRuntimeSource = await readFile(
-    resolve(projectRoot, "assets/js/app-modules/20-app-runtime.js"),
-    "utf8"
-  );
-  assert.match(appRuntimeSource, /int _bitmap_base_address = \$\{MINI_C_BITMAP_DEFAULT_BASE\};/);
-  assert.match(appRuntimeSource, /_bitmap_base_address = baseAddress;/);
-  assert.match(appRuntimeSource, /void bitmap_configure_display\(/);
-  assert.match(appRuntimeSource, /control\[8\] = 1;/);
-  assert.match(appRuntimeSource, /return \(int\*\)_bitmap_base_address;/);
+  const shipped = await compileCSource(bitmapProbeSource, bitmapProbeName);
+  const fallback = await fallbackWorkspace.buildMiniCOutput({ name: bitmapProbeName }, bitmapProbeSource);
+  assert.equal(fallback.ok, true, fallback.log);
+  for (const bitmapProbe of [shipped, fallback]) {
+    const bitmapEngine = await assembleSource(bitmapProbe.asm, bitmapProbe.generatedAsmName);
+    runToHalt(bitmapEngine);
+    assert.equal(bitmapEngine.readWord(0x10020000) >>> 0, 0x01020304);
+    assert.equal(bitmapEngine.readWord(0x10040000) >>> 0, 0x12345678);
+    assert.deepEqual({ ...bitmapEngine.getBitmapMmioConfig() }, {
+      protocolVersion: 1,
+      target: 1,
+      displayWidth: 1,
+      displayHeight: 1,
+      unitWidth: 1,
+      unitHeight: 1,
+      baseAddress: 0x10040000,
+      controlAddress: 0xffff0020
+    });
+  }
 });
 
 test("C examples cover native argv, the args library and project includes", async () => {
@@ -1195,15 +1183,7 @@ int main(void) {
 
   const projectEntry = entries.find((entry) => entry.label === "A C project with several files");
   assert.ok(projectEntry, "The multi-file C example must be present in the catalog.");
-  const projectFiles = [];
-  for (const spec of sourceSpecs(projectEntry)) {
-    const physicalPath = await resolveExampleFile("en", spec.path);
-    projectFiles.push({
-      name: spec.path.replaceAll("\\", "/"),
-      source: await readFile(physicalPath, "utf8"),
-      main: spec.main === true
-    });
-  }
+  const projectFiles = await loadExampleFiles(projectEntry);
   const projectMain = projectFiles.find((file) => file.main);
   const projectSources = Object.fromEntries(projectFiles.map((file) => [file.name, file.source]));
   const rejectedProject = await rawCompileCSource(projectMain.source, projectMain.name, {
@@ -1222,11 +1202,7 @@ int main(void) {
 
 test("MIPS Piano performs all four movements with timed polyphony", async () => {
   const entry = entries.find(({ id }) => id === "mips-piano");
-  const files = await Promise.all(sourceSpecs(entry).map(async ({ path, main }) => ({
-    name: path,
-    main,
-    source: await readFile(await resolveExampleFile("en", path), "utf8")
-  })));
+  const files = await loadExampleFiles(entry);
   const piano = await createJavaScriptEngine({ settings: { startAtMain: true, maxBacksteps: 0 } });
   piano.setSourceFiles(files);
   const main = files.find((file) => file.main);
@@ -1334,15 +1310,7 @@ test("Monty Hall video lab completes 1,000 games before entering a cooperative T
     }
   });
 
-  let waitResult = null;
-  for (let step = 0; step < 40000; step += 1) {
-    const result = engine.step({ includeSnapshot: false, includeMessage: false });
-    assert.equal(result.ok, true, result.message || "Monty Hall execution failed.");
-    if (result.sleepMs > 0) {
-      waitResult = result;
-      break;
-    }
-  }
+  const waitResult = stepUntilSleep(engine, 40000);
   detachReceiver();
 
   assert.ok(waitResult, "The simulation must reach its cooperative terminal wait.");
@@ -1408,16 +1376,7 @@ test("interactive MMIO examples yield cooperatively in every language", async ()
       const path = await resolveExampleFile(language, logicalPath);
       const source = await readFile(path, "utf8");
       const engine = await assembleSource(source, `${language}/${logicalPath}`);
-      let sleepResult = null;
-
-      for (let step = 0; step < 2000; step += 1) {
-        const result = engine.step({ includeSnapshot: false, includeMessage: false });
-        assert.equal(result.ok, true, result.message || `${language}/${logicalPath} failed.`);
-        if (result.sleepMs > 0) {
-          sleepResult = result;
-          break;
-        }
-      }
+      const sleepResult = stepUntilSleep(engine, 2000);
 
       assert.ok(sleepResult, `${language}/${logicalPath} must yield instead of busy-polling.`);
       assert.equal(sleepResult.sleepMs, 4);
@@ -1432,28 +1391,12 @@ test("Digital Lab examples debounce a held key without returning to busy polling
     const source = await readFile(path, "utf8");
     const engine = await assembleSource(source, `${language}/digital_lab_debounce.asm`);
 
-    let initialWait = null;
-    for (let step = 0; step < 200; step += 1) {
-      const result = engine.step({ includeSnapshot: false, includeMessage: false });
-      assert.equal(result.ok, true);
-      if (result.sleepMs > 0) {
-        initialWait = result;
-        break;
-      }
-    }
+    const initialWait = stepUntilSleep(engine, 200);
     assert.equal(initialWait?.sleepMs, 4);
 
     engine.writeByte(0xffff0014, 0x22);
     const startStep = engine.steps;
-    let heldKeyWait = null;
-    for (let step = 0; step < 200; step += 1) {
-      const result = engine.step({ includeSnapshot: false, includeMessage: false });
-      assert.equal(result.ok, true);
-      if (result.sleepMs > 0) {
-        heldKeyWait = result;
-        break;
-      }
-    }
+    const heldKeyWait = stepUntilSleep(engine, 200);
 
     assert.equal(engine.readByte(0xffff0010, false), 0x6d);
     assert.equal(heldKeyWait?.sleepMs, 4);

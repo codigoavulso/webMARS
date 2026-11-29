@@ -17,6 +17,24 @@ export function memoryStorage() {
 
 export const flushMetrics = () => new Promise(resolve => setImmediate(resolve));
 
+export function responseWithText(status, text = "") {
+  const bytes = new TextEncoder().encode(text);
+  let delivered = false;
+  return {
+    status,
+    headers: { get: name => name.toLowerCase() === "content-length" ? String(bytes.byteLength) : null },
+    body: { getReader: () => ({
+      async read() {
+        if (delivered || bytes.byteLength === 0) return { done: true };
+        delivered = true;
+        return { done: false, value: bytes };
+      },
+      async cancel() {},
+      releaseLock() {}
+    }) }
+  };
+}
+
 export function batchHarness(options = {}) {
   let now = options.now ?? 1795046400000;
   let mono = options.monotonic ?? 0;
@@ -53,8 +71,8 @@ export function batchHarness(options = {}) {
       sent.push({ url, request, body: JSON.parse(request.body) });
       if (options.fetchThrow) throw new Error("network failure");
       if (options.fetch) return options.fetch(url, request);
-      return options.failFetch ? Promise.reject(new Error("offline")) : Promise.resolve({ status: options.status ?? 204,
-        clone: () => ({ text: async () => options.response || "" }) });
+      return options.failFetch ? Promise.reject(new Error("offline"))
+        : Promise.resolve(responseWithText(options.status ?? 204, options.response || ""));
     }
   };
   if (options.beacon) window.navigator.sendBeacon = (url, blob) => {
@@ -66,7 +84,7 @@ export function batchHarness(options = {}) {
   class Clock extends Date { static now() { return now; } }
   class CustomEvent extends Event { constructor(type, options) { super(type); this.detail = options?.detail; } }
   class HTMLElement {}
-  const context = vm.createContext({ window, document, URL, Uint8Array, Date: Clock, Event, CustomEvent, HTMLElement, Promise, Blob, TextEncoder, AbortController });
+  const context = vm.createContext({ window, document, URL, Uint8Array, Date: Clock, Event, CustomEvent, HTMLElement, Promise, Blob, TextEncoder, TextDecoder, AbortController });
   let appScript;
   if (options.bootstrapBeforeMetrics) {
     const nodes = new Map();

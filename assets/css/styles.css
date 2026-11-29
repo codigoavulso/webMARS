@@ -526,6 +526,7 @@ select {
 }
 
 html[dir="rtl"] #source-editor,
+html[dir="rtl"] #editor-highlight,
 html[dir="rtl"] #mars-messages,
 html[dir="rtl"] #run-messages,
 html[dir="rtl"] #mini-c-log,
@@ -1049,3 +1050,2596 @@ circle.usage-stats-chart-cursor,
 .collection-page { min-width:24px; text-align:center; }
 .collection-browser [hidden] { display:none !important; }
 @media(max-width:800px) { .tool-window .collection-browser { padding:7px; } .collection-table th,.collection-table td { padding:9px; } .collection-actions .fm-btn { min-height:32px; } .collection-footer { align-items:start; } .collection-footer>div { justify-content:flex-end; flex:1; } }
+
+/* Desktop windows, panels, and responsive controls. */
+.menu-item.active { border-color: var(--line-strong); background: linear-gradient(180deg, var(--surface-raised), var(--surface-inset)); }
+.menu-bar { padding: 3px 5px; gap: 3px; }
+.menu-item { padding: 2px 7px; font-size: 12px; line-height: 1.1; }
+/* Desktop toolbars are a single responsive strip. Individual groups may
+   compact or disappear at narrower widths, but never create extra rows. */
+.toolbar {
+  padding: 4px 5px;
+  gap: 4px;
+  flex-wrap: nowrap;
+  overflow-x: hidden;
+  overflow-y: hidden;
+}
+.toolbar-group {
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  padding-right: 6px;
+  white-space: nowrap;
+}
+.tool-btn { padding: 2px 7px; font-size: 11px; min-height: 20px; border-radius: 1px; }
+.toolbar .tool-btn { min-height: 18px; padding: 2px 6px; }
+.data-nav .tool-btn { min-height: 18px; padding: 1px 6px; }
+.window-controls .win-btn { min-height: 14px; padding: 0 2px; }
+.subtabs { padding: 3px 4px; gap: 3px; }
+.editor-file-tabs { overflow-x: auto; overflow-y: hidden; flex-wrap: nowrap; }
+.editor-file-tab { flex: 0 0 auto; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subtab-btn { padding: 2px 8px; font-size: 11px; }
+.status-bar { padding: 3px 7px; font-size: 11px; }
+.tag { padding: 2px 6px; font-size: 10px; }
+.editor-surface {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  border: 1px solid var(--line);
+  background: var(--surface-muted);
+  font-family: "Cascadia Code", "Consolas", "Lucida Console", monospace;
+  font-size: 12px;
+  line-height: 1.25;
+}
+.editor-surface.editor-overwrite-mode { box-shadow: inset 0 0 0 1px var(--accent); }
+.editor-surface.editor-rectangular-selection { box-shadow: inset 0 0 0 1px var(--warning, var(--accent)); }
+
+.editor-gutter {
+  border-right: 1px solid var(--line-soft);
+  background: var(--surface-sunken);
+  color: var(--text-muted);
+  text-align: right;
+  min-width: 28px;
+  user-select: none;
+  overflow: hidden;
+}
+
+.editor-gutter pre {
+  margin: 0;
+  padding: 8px 4px 8px 2px;
+  white-space: pre;
+  transform: translateY(0);
+}
+
+.editor-code-wrap {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-muted);
+}
+
+.editor-completion-popup {
+  position: fixed;
+  z-index: 10000;
+  min-width: 250px;
+  max-width: min(520px, calc(100vw - 12px));
+  max-height: 210px;
+  overflow: auto;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--surface);
+  box-shadow: var(--shadow-popup);
+  font-family: "Cascadia Code", "Consolas", "Lucida Console", monospace;
+  font-size: 11px;
+}
+
+.editor-completion-item {
+  display: block;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.editor-completion-item:hover,
+.editor-completion-item[aria-selected="true"] {
+  background: var(--selection);
+}
+
+.editor-completion-example { color: var(--text); white-space: nowrap; }
+.editor-completion-description { color: var(--text-muted); margin-left: 10px; font-family: inherit; }
+.editor-highlight {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0;
+  padding: 8px;
+  white-space: pre;
+  tab-size: 8;
+  transform: translate(0, 0);
+  pointer-events: none;
+  color: var(--text);
+  min-width: 100%;
+  overflow: visible;
+}
+
+
+#source-editor {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  resize: none;
+  border: none;
+  border-radius: 0;
+  padding: 8px;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--text);
+  font-size: 12px;
+  line-height: 1.25;
+  font-family: "Cascadia Code", "Consolas", "Lucida Console", monospace;
+  tab-size: 8;
+  /* The selection and syntax overlay must use the same physical lines. */
+  white-space: pre;
+  z-index: 2;
+  overflow: auto;
+}
+
+#source-editor::selection {
+  background: var(--selection);
+}
+
+.editor-surface.readonly,
+.editor-surface.readonly .editor-code-wrap {
+  background: var(--warn-bg);
+}
+
+#source-editor[readonly] {
+  cursor: default;
+}
+
+.editor-token-comment { color: var(--syntax-comment); font-style: italic; }
+.editor-token-directive { color: var(--syntax-directive); }
+.editor-token-label { color: var(--syntax-label); font-weight: 600; }
+.editor-token-opcode { color: var(--syntax-opcode); font-weight: 600; }
+.editor-token-register { color: var(--syntax-register); }
+.editor-token-number { color: var(--syntax-number); }
+.editor-token-string { color: var(--syntax-string); }
+
+html, body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.window-content,
+.dialog-form,
+.dialog-message,
+.message-body,
+.fm-body,
+.editor-scroll,
+textarea {
+  overscroll-behavior: contain;
+}
+
+.shell {
+  display: grid;
+  height: 100vh;
+  overflow: hidden;
+  grid-template-rows: auto auto auto auto 1fr;
+  grid-template-areas:
+    "mobilemodes"
+    "menu"
+    "toolbar"
+    "paneltabs"
+    "desktop";
+}
+
+/* Both mobile-only bars collapse to nothing on desktop, where they are
+   display:none, so the extra rows cost no height there. */
+.mobile-modes { grid-area: mobilemodes; }
+.menu-bar { grid-area: menu; }
+.toolbar { grid-area: toolbar; }
+.panel-tabs { grid-area: paneltabs; }
+.desktop { grid-area: desktop; }
+
+.menu-at-bottom .shell {
+  grid-template-rows: 1fr auto auto auto auto;
+  grid-template-areas:
+    "desktop"
+    "paneltabs"
+    "toolbar"
+    "menu"
+    "mobilemodes";
+}
+
+.mode-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 4px 0;
+}
+
+.mode-tab-btn {
+  border: 1px solid var(--line-strong);
+  border-bottom: none;
+  background: var(--surface-raised);
+  border-radius: 2px 2px 0 0;
+  padding: 2px 9px;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.mode-tab-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--line-hover);
+  font-weight: 600;
+}
+
+.desktop {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+  background: linear-gradient(180deg, var(--desktop-top) 0%, var(--desktop-bottom) 100%);
+}
+
+.desktop-window {
+  position: absolute;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 200px;
+  min-height: 120px;
+  box-sizing: border-box;
+  border: 1px solid var(--window-line);
+  border-radius: 2px;
+  background: var(--window-bg);
+  box-shadow: var(--shadow-window);
+  overflow: hidden;
+  resize: none;
+}
+
+.window-resize-handle {
+  position: absolute;
+  z-index: 3;
+  background: transparent;
+  touch-action: none;
+}
+
+.resize-n,
+.resize-s {
+  left: 6px;
+  right: 6px;
+  height: 8px;
+}
+
+.resize-n {
+  top: -4px;
+  cursor: n-resize;
+}
+
+.resize-s {
+  bottom: -4px;
+  cursor: s-resize;
+}
+
+.resize-e,
+.resize-w {
+  top: 6px;
+  bottom: 6px;
+  width: 8px;
+}
+
+.resize-e {
+  right: -4px;
+  cursor: e-resize;
+}
+
+.resize-w {
+  left: -4px;
+  cursor: w-resize;
+}
+
+.resize-ne,
+.resize-nw,
+.resize-se,
+.resize-sw {
+  width: 12px;
+  height: 12px;
+}
+
+.resize-ne {
+  top: -4px;
+  right: -4px;
+  cursor: ne-resize;
+}
+
+.resize-nw {
+  top: -4px;
+  left: -4px;
+  cursor: nw-resize;
+}
+
+.resize-se {
+  right: -4px;
+  bottom: -4px;
+  cursor: se-resize;
+}
+
+.resize-sw {
+  left: -4px;
+  bottom: -4px;
+  cursor: sw-resize;
+}
+
+.desktop-shared-splitter {
+  position: absolute;
+  z-index: 70;
+  background: transparent;
+  touch-action: none;
+}
+
+.desktop-shared-splitter::before {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  border-radius: 1px;
+  background: var(--splitter-hover);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.desktop-shared-splitter:hover::before,
+.desktop-shared-splitter:active::before {
+  opacity: 1;
+}
+
+.splitter-vertical {
+  cursor: col-resize;
+}
+
+.splitter-horizontal {
+  cursor: row-resize;
+}
+
+.tool-window {
+  border-radius: 0;
+  border-color: var(--flat-line-strong);
+  background: var(--flat-face);
+  box-shadow: 0 1px 0 var(--inset-hi-soft) inset;
+}
+
+.desktop-window .status-bar {
+  border-top: 1px solid var(--line);
+  background: var(--surface-sunken);
+}
+
+.window-hidden {
+  display: none;
+}
+
+.window-titlebar {
+  --window-titlebar-separator: var(--titlebar-line);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 20px;
+  padding: 0 5px 0 6px;
+  background: linear-gradient(180deg, var(--titlebar-hi) 0%, var(--titlebar-lo) 100%);
+  border-bottom: 1px solid transparent;
+  font-size: 10px;
+  color: var(--titlebar-text);
+  user-select: none;
+  cursor: move;
+}
+
+.window-titlebar::after {
+  content: "";
+  position: absolute;
+  z-index: 4;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: var(--window-titlebar-separator);
+  pointer-events: none;
+}
+
+.window-title {
+  font-weight: 600;
+}
+
+.window-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.win-btn {
+  min-width: 14px;
+  height: 14px;
+  border: 1px solid var(--line-strong);
+  background: linear-gradient(180deg, var(--btn-hi) 0%, var(--btn-lo) 100%);
+  color: var(--titlebar-text);
+  font-size: 10px;
+  line-height: 1;
+  padding: 0 3px;
+  cursor: pointer;
+}
+
+.win-btn:hover {
+  border-color: var(--line-hover);
+  background: linear-gradient(180deg, var(--btn-hi) 0%, var(--btn-lo-hover) 100%);
+}
+
+.win-btn-close {
+  color: var(--error-deep);
+}
+
+.window-content {
+  min-height: 0;
+  overflow: auto;
+  background: var(--surface-raised);
+}
+
+.tool-window .window-titlebar {
+  --window-titlebar-separator: var(--flat-line);
+  height: 22px;
+  padding: 0 6px;
+  background: linear-gradient(180deg, var(--flat-title-hi) 0%, var(--flat-title-lo) 100%);
+  color: var(--flat-text);
+  font-size: 11px;
+}
+
+.tool-window .window-title {
+  font-weight: 400;
+}
+
+.tool-window .window-controls {
+  gap: 0;
+}
+
+.tool-window .win-btn {
+  min-width: 16px;
+  height: 16px;
+  border-color: var(--flat-line-dim);
+  background: linear-gradient(180deg, var(--flat-hi) 0%, var(--flat-lo) 100%);
+  color: var(--flat-text);
+  padding: 0;
+}
+
+.tool-window .window-content {
+  padding: 4px;
+  background: var(--flat-face);
+}
+
+.tool-window .window-content > * > h2,
+.tool-window .window-content > * > h3,
+.tool-window .window-content > * > [class$='-title']:first-child {
+  margin: 0 0 8px;
+  text-align: center;
+  font-size: 18px;
+  line-height: 1.15;
+  font-weight: 400;
+  color: var(--flat-text);
+}
+
+.tool-window .tool-btn,
+.tool-window button:not(.win-btn),
+.tool-window select,
+.tool-window input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.tool-window textarea {
+  font-family: Tahoma, "Segoe UI", sans-serif;
+  font-size: 11px;
+}
+
+.tool-window .tool-btn,
+.tool-window button:not(.win-btn) {
+  min-height: 22px;
+  padding: 1px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: linear-gradient(180deg, var(--flat-hi) 0%, var(--classic-btn-lo) 100%);
+  color: var(--flat-text);
+  box-shadow: inset 1px 1px 0 var(--inset-hi);
+}
+
+.tool-window .tool-btn:hover,
+.tool-window button:not(.win-btn):hover {
+  border-color: var(--line-hover);
+  background: linear-gradient(180deg, var(--flat-hi) 0%, var(--surface-inset) 100%);
+}
+
+.tool-window .tool-btn:active,
+.tool-window button:not(.win-btn):active {
+  background: linear-gradient(180deg, var(--classic-btn-press-hi) 0%, var(--flat-splitter-hi) 100%);
+  box-shadow: inset 1px 1px 2px var(--inset-press);
+}
+
+.tool-window .tool-btn:disabled,
+.tool-window button:not(.win-btn):disabled {
+  color: var(--flat-text-dim);
+  border-color: var(--flat-line-soft);
+  background: var(--flat-face-2);
+  box-shadow: none;
+}
+
+.tool-window select,
+.tool-window input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.tool-window textarea {
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: var(--surface);
+  color: var(--flat-text);
+  box-sizing: border-box;
+}
+
+.tool-window select,
+.tool-window input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
+  min-height: 22px;
+  padding: 1px 4px;
+}
+
+.tool-window textarea {
+  padding: 4px;
+}
+
+.tool-window input[readonly],
+.tool-window textarea[readonly] {
+  background: var(--flat-field-ro);
+}
+
+.tool-window label {
+  color: var(--flat-text);
+}
+
+.tool-window .mars-tool-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+}
+
+.tool-window .mars-tool-heading {
+  margin: 0;
+  text-align: center;
+  font-size: 18px;
+  line-height: 1.15;
+  font-weight: 400;
+  color: var(--flat-text);
+}
+
+.tool-window .mars-tool-panel {
+  position: relative;
+  min-height: 0;
+  border: 1px solid var(--flat-line);
+  background: var(--surface);
+  box-sizing: border-box;
+}
+
+.tool-window .mars-tool-panel-title {
+  position: absolute;
+  top: -8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0 6px;
+  background: var(--flat-face);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--flat-text);
+  white-space: nowrap;
+}
+
+.tool-window .mars-tool-panel-body {
+  min-height: 0;
+  height: 100%;
+  padding: 14px 8px 8px;
+  box-sizing: border-box;
+}
+
+.tool-window .mars-tool-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tool-window .mars-tool-row > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.tool-window .mars-tool-row > :last-child {
+  flex: 0 0 auto;
+}
+
+.tool-window .mars-tool-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tool-window .mars-tool-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* Window-level options for tools that host a virtual display. They sit
+   outside the settings panel so the control that hides the settings stays
+   reachable once the settings are hidden. */
+.tool-window .mars-tool-display-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.tool-window .mars-tool-display-fit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--flat-text);
+  user-select: none;
+}
+
+.tool-window .mars-tool-display-fit input {
+  margin: 0;
+}
+
+.tool-window .mars-tool-display-settings-toggle {
+  margin-left: auto;
+  min-height: 20px;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+
+/* A stacked panel spans the whole screen, so there is no window to fit. */
+.desktop-stacked .tool-window .mars-tool-display-fit {
+  display: none;
+}
+
+.tool-window .mars-tool-split-vertical {
+  display: grid;
+  grid-template-rows: 1fr 6px 1fr;
+  min-height: 0;
+  height: 100%;
+}
+
+.tool-window .mars-tool-splitter {
+  background: linear-gradient(180deg, var(--flat-splitter-hi) 0%, var(--flat-splitter-lo) 100%);
+  border-top: 1px solid var(--flat-hi-edge);
+  border-bottom: 1px solid var(--flat-line-mid);
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.tool-window [class$='-footer'] {
+  position: relative;
+  margin-top: 8px;
+  padding: 11px 8px 8px;
+  border: 1px solid var(--flat-line);
+  background: var(--flat-face);
+  box-sizing: border-box;
+}
+
+.tool-window [class$='-footer'] .ctrl {
+  position: absolute;
+  top: -8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0 6px;
+  background: var(--flat-face);
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--flat-text);
+  white-space: nowrap;
+}
+
+.window-focus .window-titlebar {
+  filter: brightness(1.03);
+}
+
+.window-dragging {
+  opacity: 0.94;
+}
+
+.window-activity .window-titlebar {
+  animation: windowPulse 0.55s ease;
+}
+
+.desktop:not(.desktop-stacked) .window-minimized {
+  height: 20px !important;
+  min-height: 20px !important;
+  resize: none;
+}
+
+.window-minimized .window-content,
+.window-minimized .status-bar {
+  display: none !important;
+}
+
+.window-maximized {
+  border-radius: 0;
+  resize: none;
+}
+
+.updated-row {
+  animation: rowFlash 0.85s ease;
+  background: var(--accent-soft);
+}
+
+.active-data-cell {
+  background: var(--accent-soft);
+}
+
+.updated-cell {
+  animation: rowFlash 0.85s ease;
+  background: var(--accent-soft);
+}
+
+.disable-text-highlight #text-segment-body tr.updated-row,
+.disable-text-highlight #text-segment-body tr.current-row,
+.disable-data-highlight #data-segment-body td.active-data-cell,
+.disable-data-highlight #data-segment-body td.updated-cell,
+.disable-register-highlight #registers-body tr.updated-row {
+  animation: none;
+  background: inherit;
+}
+
+.run-no-interaction #text-segment-body tr.updated-row,
+.run-no-interaction #text-segment-body tr.current-row,
+.run-no-interaction #data-segment-body td.active-data-cell,
+.run-no-interaction #data-segment-body td.updated-cell,
+.run-no-interaction #registers-body tr.updated-row {
+  animation: none;
+  background: inherit;
+}
+
+@keyframes rowFlash {
+  0% { background: var(--highlight-strong); }
+  100% { background: var(--accent-soft); }
+}
+
+@keyframes windowPulse {
+  0% { background: linear-gradient(180deg, var(--amber-2-hi) 0%, var(--amber-2-lo) 100%); }
+  100% { background: linear-gradient(180deg, var(--titlebar-hi) 0%, var(--titlebar-lo) 100%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desktop-shared-splitter::before {
+    transition: none;
+  }
+
+  .window-activity .window-titlebar,
+  .updated-row,
+  .updated-cell {
+    animation: none;
+  }
+}
+
+#window-main .window-content,
+#window-registers .window-content,
+#window-messages .window-content {
+  display: grid;
+}
+
+.main-window-content {
+  grid-template-rows: auto minmax(0, 1fr);
+  padding: 0;
+  min-height: 0;
+}
+
+.mode-tabs {
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-inset);
+}
+
+.main-tab-panel {
+  display: none;
+  min-height: 0;
+}
+
+.main-tab-panel.active {
+  display: grid;
+}
+
+#main-panel-project {
+  padding: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* Both project surfaces mount the shared file manager, which brings its
+   own stylesheet; the host only has to provide a sized grid cell. */
+.project-tree-host {
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--surface-sunken);
+}
+
+#main-panel-editor {
+  min-height: 0;
+  overflow: hidden;
+}
+
+#main-panel-editor .editor-host {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.main-editor-workspace {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.main-editor-workspace .editor-wrap {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.main-editor-workspace .editor-surface,
+.main-editor-workspace .editor-code-wrap {
+  min-height: 0;
+}
+
+#main-panel-execute {
+  padding: 4px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#main-panel-execute .execute-wrap {
+  display: grid;
+  grid-template-rows: minmax(0, 56%) minmax(0, 44%);
+  gap: 4px;
+  min-height: 0;
+  height: 100%;
+  padding: 0;
+}
+
+.execute-subwindow {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  border: 1px solid var(--line);
+  background: var(--surface-muted);
+  min-height: 0;
+  overflow: hidden;
+}
+
+
+.execute-splitter {
+  height: 6px;
+  cursor: row-resize;
+  background: linear-gradient(180deg, var(--surface-strong) 0%, var(--splitter-mid) 50%, var(--surface-strong) 100%);
+  border-top: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line-strong);
+  user-select: none;
+}
+
+.execute-splitter:hover {
+  background: linear-gradient(180deg, var(--surface-inset) 0%, var(--surface-strong) 50%, var(--surface-inset) 100%);
+}
+.execute-subwindow-title {
+  height: 18px;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  font-size: 10px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--line);
+  background: linear-gradient(180deg, var(--surface-raised) 0%, var(--surface-strong) 100%);
+}
+
+.execute-subwindow-body {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.execute-text-window .execute-subwindow-body {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.execute-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(150px, 0.23fr);
+  gap: 4px;
+  min-height: 0;
+  height: 100%;
+}
+
+.segment-panel,
+.labels-panel {
+  min-height: 0;
+  border: none;
+  background: transparent;
+  overflow: hidden;
+}
+
+.segment-panel {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.text-table-wrap {
+  min-height: 0;
+  overflow: auto;
+  padding: 0;
+}
+
+.labels-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  border-left: 1px solid var(--line-soft);
+}
+
+.labels-panel .panel-title {
+  margin: 0;
+  padding: 2px 6px;
+  font-size: 10px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.labels-list {
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+}
+
+.labels-list li {
+  padding: 3px 2px;
+  font-size: 10px;
+}
+
+.execute-data-window .data-subwindow-body {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-height: 0;
+}
+
+.data-table-wrap {
+  min-height: 0;
+  overflow: auto;
+  padding: 0;
+}
+
+.data-segment-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+}
+
+.data-segment-table th,
+.data-segment-table td {
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.data-segment-table th:first-child,
+.data-segment-table td:first-child {
+  text-align: right;
+  width: 12%;
+}
+
+.data-segment-table th:not(:first-child),
+.data-segment-table td:not(:first-child) {
+  width: 11%;
+  font-family: "Cascadia Code", "Consolas", monospace;
+}
+
+.data-cell-text {
+  display: inline-block;
+  max-width: 100%;
+  white-space: nowrap;
+  vertical-align: top;
+  overflow: hidden;
+  direction: rtl;
+  text-align: left;
+}
+
+.data-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 3px 5px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-sunken);
+}
+
+.data-nav > label {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+}
+
+#data-base-select {
+  min-width: 150px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  border-radius: 2px;
+  padding: 2px 5px;
+  font-size: 10px;
+}
+
+#data-nav-prev,
+#data-nav-next {
+  min-width: 24px;
+  padding: 1px 6px;
+  line-height: 1;
+}
+#window-messages .messages-pane {
+  margin: 0;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+#window-registers .registers-pane {
+  margin: 0;
+  grid-template-rows: auto 1fr;
+}
+
+#window-registers .register-body {
+  margin: 4px;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-x pan-y;
+}
+
+#window-registers .subtab-panel.active {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  overflow: hidden;
+}
+
+.subtab-panel {
+  display: none;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.subtab-panel.active {
+  display: block;
+  /* The panel is sized by its window, so taller content has to scroll here.
+     It was hidden, which clipped the lower registers out of reach whenever
+     the window was shorter than the table - on any short desktop window,
+     not just on a phone. */
+  overflow: auto;
+  min-height: 0;
+}
+
+#window-messages .messages-subtab-panel.active {
+  display: grid;
+  min-height: 0;
+}
+
+.split-messages-runio .desktop:not(.desktop-stacked) #window-messages .messages-pane {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  column-gap: 4px;
+  row-gap: 2px;
+  padding: 4px;
+}
+
+.split-messages-runio .desktop:not(.desktop-stacked) #window-messages .messages-pane > .subtabs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-column: 1 / span 2;
+  grid-row: 1;
+  gap: 4px;
+  padding: 0;
+  margin: 0;
+  align-items: end;
+}
+
+.split-messages-runio .desktop:not(.desktop-stacked) #window-messages .messages-pane > .subtabs {
+  --messages-tab-offset: 54px;
+}
+
+.split-messages-runio .desktop:not(.desktop-stacked) #window-messages .messages-pane > .subtabs .subtab-btn {
+  width: max-content;
+  max-width: 100%;
+  justify-self: start;
+  margin-left: var(--messages-tab-offset);
+  pointer-events: none;
+  cursor: default;
+  border-color: var(--accent);
+  color: var(--text-on-accent);
+  background: var(--accent);
+}
+
+.split-messages-runio .desktop:not(.desktop-stacked) #window-messages .messages-pane > .subtabs .subtab-btn:nth-child(1) {
+  grid-column: 1;
+}
+
+.split-messages-runio .desktop:not(.desktop-stacked) #window-messages .messages-pane > .subtabs .subtab-btn:nth-child(2) {
+  grid-column: 2;
+}
+
+.split-messages-runio .desktop:not(.desktop-stacked) #window-messages .messages-subtab-panel {
+  display: grid;
+  min-height: 0;
+  grid-row: 2;
+}
+
+.split-messages-runio .desktop:not(.desktop-stacked) #window-messages #panel-mars-messages {
+  grid-column: 1;
+  border-right: 1px solid var(--line-soft);
+  padding-right: 2px;
+}
+
+.split-messages-runio .desktop:not(.desktop-stacked) #window-messages #panel-run-io {
+  grid-column: 2;
+  padding-left: 2px;
+}
+
+.split-messages-runio .desktop:not(.desktop-stacked) #window-messages .messages-tab-shell {
+  padding: 0;
+}
+
+.messages-tab-shell {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  min-height: 0;
+  height: 100%;
+  padding: 4px;
+  gap: 4px;
+}
+
+.messages-tab-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 50px;
+}
+
+.messages-clear-btn {
+  align-self: center;
+}
+
+#window-messages .message-body {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  resize: none;
+  overflow: auto;
+  white-space: pre;
+  font-family: "Cascadia Code", "Consolas", "Lucida Console", monospace;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.run-io-body {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-height: 0;
+  height: 100%;
+}
+
+.run-io-input-bar {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  align-items: center;
+  padding: 4px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface-sunken);
+}
+
+.run-io-input {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 2px;
+  padding: 2px 5px;
+  font-size: 11px;
+  line-height: 1.2;
+}
+.dialog-window {
+  min-width: 340px;
+  min-height: 160px;
+  resize: none;
+}
+
+.desktop-window.interaction-dialog {
+  max-height: calc(100% - 12px);
+  max-width: calc(100% - 12px);
+  min-width: 0;
+  min-height: 0;
+}
+
+.desktop-window.interaction-dialog:not(.dialog-user-sized) {
+  height: auto !important;
+}
+
+.interaction-dialog .window-titlebar {
+  height: 29px;
+  gap: 8px;
+  padding-inline: 10px 6px;
+}
+
+.interaction-dialog .window-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.interaction-dialog .win-btn-close {
+  width: 22px;
+  height: 22px;
+}
+
+.interaction-dialog .dialog-window-content {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto auto;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--surface-raised);
+}
+
+.dialog-body {
+  display: grid;
+  grid-row: 1;
+  align-content: start;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  container: interaction / inline-size;
+  gap: 12px;
+  padding: 12px 14px;
+}
+
+.dialog-body > [hidden],
+.dialog-entry[hidden],
+.dialog-actions[hidden] {
+  display: none;
+}
+
+.dialog-body:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
+.dialog-message {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+  font-size: 12px;
+  color: var(--text);
+}
+
+.dialog-message:is(.info, .success, .error) {
+  border: 1px solid;
+  border-radius: 3px;
+  padding: 7px 9px;
+}
+
+.dialog-message.info {
+  color: var(--info);
+  background: var(--info-bg);
+  border-color: var(--info-line);
+}
+
+.dialog-message.success {
+  color: var(--ok);
+  background: var(--ok-bg);
+  border-color: var(--ok-line);
+}
+
+.dialog-message.error {
+  color: var(--error);
+  background: var(--error-bg);
+  border-color: var(--error-line);
+}
+
+.dialog-entry {
+  grid-row: 2;
+  padding: 0 14px 12px;
+}
+
+.dialog-body:not(:has(> :not([hidden]))) + .dialog-entry {
+  padding-top: 12px;
+}
+
+.dialog-form {
+  display: grid;
+  align-content: start;
+  min-width: 0;
+  gap: 8px;
+}
+
+.cloud-conflict-choice { grid-column: 1 / -1; }
+@container interaction (min-width: 520px) {
+  .dialog-form-columns,
+  .dialog-form:has(.cloud-conflict-preview) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.dialog-form-section {
+  min-width: 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 3px;
+  background: var(--surface);
+  padding: 9px 10px;
+  display: grid;
+  align-content: start;
+  gap: 7px;
+}
+
+.dialog-form-section:only-child:not(:has(.dialog-form-section-title, .dialog-form-section-description)) {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.dialog-form-section-compact {
+  align-content: start;
+  gap: 6px;
+}
+
+.dialog-form-section-title {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.dialog-form-section-description {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.dialog-form-fields {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+}
+
+@container interaction (min-width: 380px) {
+  .dialog-form-fields:has(> .dialog-text-action) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 6px;
+  }
+  .dialog-form-fields:has(> .dialog-text-action) > :not(.dialog-text-action) {
+    grid-column: 1 / -1;
+  }
+}
+
+.interaction-dialog .tool-btn.dialog-text-action {
+  justify-self: start;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 3px 4px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--info);
+  box-shadow: none;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.interaction-dialog .tool-btn.dialog-text-action:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.interaction-dialog .tool-btn.dialog-text-action:disabled {
+  color: var(--text-muted);
+}
+
+.dialog-form-row,
+.dialog-form-field {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.dialog-form-row,
+.dialog-form-check {
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+@container interaction (min-width: 380px) {
+  .dialog-form:not(.dialog-form-columns) .dialog-form-row-inline {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+    align-items: center;
+    gap: 10px;
+  }
+}
+
+.dialog-password-control { display:flex; align-items:stretch; gap:4px; min-width:0; }
+.dialog-password-control input { flex:1; min-width:0; }
+.dialog-password-control > button { flex:0 0 auto; min-height:26px; padding:2px 6px; }
+
+/* Official Google mark: https://developers.google.com/identity/branding-guidelines */
+.tool-window .tool-btn.dialog-google-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  justify-self: center;
+  gap: 8px;
+  min-height: 30px;
+  max-width: 100%;
+  padding: 4px 12px;
+  border: 1px solid var(--google-button-border);
+  border-radius: 4px;
+  background: var(--google-button-bg);
+  color: var(--google-button-text);
+  font: 500 12px/20px Arial, sans-serif;
+}
+
+.dialog-google-button img {
+  flex: 0 0 20px;
+  object-fit: contain;
+}
+
+.tool-window .tool-btn.dialog-google-button:hover:not(:disabled) {
+  background: var(--google-button-hover);
+  color: var(--google-button-text);
+}
+
+.tool-window .tool-btn.dialog-google-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.dialog-form-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dialog-form-check input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.desktop-window.interaction-dialog .dialog-window-content :is(input.dialog-form-control, input.dialog-input, select.dialog-form-control, textarea.dialog-form-control) {
+  width: 100%;
+  min-width: 0;
+  min-height: 28px;
+  margin: 0;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  border-radius: 3px;
+  padding: 4px 7px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.interaction-dialog textarea.dialog-form-control {
+  display: block;
+  resize: vertical;
+}
+
+.desktop-window.interaction-dialog .cloud-conflict-preview textarea.dialog-form-control {
+  min-height: 11em;
+  font-family: monospace;
+  white-space: pre;
+}
+
+.interaction-dialog :is(button, input, select, textarea):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.dialog-form-help {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.dialog-actions {
+  display: flex;
+  grid-row: 3;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface-sunken);
+  padding: 8px 14px;
+}
+
+.interaction-dialog .dialog-actions .tool-btn {
+  min-height: 28px;
+  max-width: 100%;
+  padding: 4px 12px;
+  border-radius: 3px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.interaction-dialog .dialog-actions .primary:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--text-on-accent);
+  box-shadow: none;
+}
+
+.interaction-dialog .dialog-actions .primary:hover:not(:disabled) {
+  background: var(--accent-2);
+  border-color: var(--accent-2);
+}
+
+#window-registers table th,
+#window-registers table td,
+#window-main table th,
+#window-main table td {
+  font-size: 10px;
+  padding: 2px 4px;
+}
+
+.cop-flags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+  font-size: 10px;
+  color: var(--text);
+}
+
+.cop0-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 14px;
+  padding: 1px 3px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: var(--surface-muted);
+  text-align: center;
+}
+
+.cop0-flag input[type="checkbox"] {
+  margin: 0;
+  width: 11px;
+  height: 11px;
+}
+
+.cop0-flag.on {
+  background: var(--cop-on-bg);
+  border-color: var(--cop-on-line);
+  color: var(--cop-on-text);
+  font-weight: 700;
+}
+.toolbar-speed-group {
+  display: inline-grid;
+  grid-template-columns: auto minmax(188px, 210px);
+  align-items: center;
+  gap: 6px;
+  min-width: 360px;
+}
+
+.run-speed-label {
+  font-size: 10px;
+  color: var(--text);
+  white-space: nowrap;
+  display: inline-block;
+  width: 190px;
+  min-width: 190px;
+  max-width: 190px;
+  overflow: hidden;
+}
+
+.run-speed-slider-wrap {
+  display: grid;
+  grid-template-rows: 14px 5px;
+  align-items: center;
+  gap: 1px;
+}
+
+#run-speed-slider {
+  width: 188px;
+  margin: 0;
+  height: 14px;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+#run-speed-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  background: linear-gradient(180deg, var(--track-hi), var(--track-lo));
+  border: 1px solid var(--line-strong);
+  border-radius: 1px;
+}
+
+#run-speed-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 10px;
+  height: 14px;
+  margin-top: -6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--surface-raised), var(--surface-strong));
+}
+
+#run-speed-slider::-moz-range-track {
+  height: 4px;
+  background: linear-gradient(180deg, var(--track-hi), var(--track-lo));
+  border: 1px solid var(--line-strong);
+  border-radius: 1px;
+}
+
+#run-speed-slider::-moz-range-thumb {
+  width: 10px;
+  height: 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--surface-raised), var(--surface-strong));
+}
+
+.run-speed-ruler {
+  width: 188px;
+  height: 5px;
+  border-left: 1px solid var(--line-strong);
+  border-right: 1px solid var(--line-strong);
+  background: repeating-linear-gradient(90deg, var(--line-strong) 0, var(--line-strong) 1px, transparent 1px, transparent 19px);
+}
+
+.run-speed-select-mobile {
+  display: none;
+  min-height: 24px;
+  padding: 1px 4px;
+  font-size: 11px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+}
+.toolbar-benchmark-group {
+  align-items: center;
+  min-width: 310px;
+  padding-right: 0;
+}
+
+.toolbar-benchmark-group.benchmark-panel-hidden {
+  display: none !important;
+}
+
+.benchmark-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--surface-raised), var(--surface-inset));
+  color: var(--text);
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 10px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.benchmark-status.active {
+  border-color: var(--ok-accent);
+  background: linear-gradient(180deg, var(--ok-bg), var(--ok-bg-2));
+}
+
+.benchmark-title {
+  padding-right: 5px;
+  border-right: 1px solid var(--line-soft);
+  color: var(--text);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.benchmark-value {
+  font-variant-numeric: tabular-nums;
+}
+
+.benchmark-cpu {
+  color: var(--ok);
+  font-weight: 700;
+}
+#btn-new,
+#btn-open,
+#btn-save,
+#btn-undo,
+#btn-redo,
+#btn-assemble,
+#btn-compile-c0,
+#btn-go,
+#btn-step,
+#btn-backstep,
+#btn-reset,
+#btn-pause,
+#btn-stop {
+  padding-left: 22px;
+  background-repeat: no-repeat;
+  background-position: 4px center;
+  background-size: 13px 13px;
+  background-image: var(--toolbar-icon, none);
+}
+
+/* Firefox skips contextmenu events on disabled buttons. Let the toolbar
+   receive the click so it can still show the available commands. */
+.toolbar button:disabled { pointer-events: none; }
+
+.menu-popup {
+  position: fixed;
+  z-index: 1200;
+  box-sizing: border-box;
+  min-width: min(300px, calc(100vw - 8px));
+  max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
+  background: var(--surface-muted);
+  border: 1px solid var(--line-strong);
+  border-radius: 2px;
+  box-shadow: var(--shadow-popup);
+  padding: 4px;
+}
+
+.menu-popup.hidden { display: none; }
+.menu-sub-popup { min-width: min(220px, calc(100vw - 8px)); }
+
+.menu-row {
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  display: grid;
+  grid-template-columns: 18px 1fr auto 10px;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 8px;
+  text-align: left;
+  border-radius: 2px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.menu-row:hover, .menu-row:focus-visible { border-color: var(--line-strong); background: var(--accent-soft-2); }
+.menu-row.disabled { color: var(--text-faint); cursor: not-allowed; }
+.menu-row.disabled:hover { border-color: transparent; background: transparent; }
+.menu-row.has-submenu .menu-shortcut { color: var(--text-faint); }
+.menu-check { color: var(--accent-strong); font-weight: 700; }
+.menu-shortcut { color: var(--text-muted); font-size: 11px; }
+.menu-arrow { color: var(--text-muted); font-size: 10px; text-align: right; }
+.menu-separator { height: 1px; background: var(--line-soft); margin: 4px 4px; }
+
+.mini-c-pane {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-inset);
+}
+
+.mini-c-subtab-panel.active {
+  display: block;
+  min-height: 0;
+  height: 100%;
+  padding: 4px;
+}
+
+.mini-c-textarea {
+  width: 100%;
+  height: 100%;
+  resize: none;
+  border: 1px solid var(--line);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-family: "Cascadia Code", "Consolas", "Lucida Console", monospace;
+  font-size: 12px;
+  line-height: 1.25;
+  padding: 8px;
+  box-sizing: border-box;
+}
+
+.mini-c-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 5px 6px 7px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface-inset);
+}
+
+.mini-c-option {
+  margin-right: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: 12px;
+  user-select: none;
+}
+
+.tool-placeholder {
+  max-width: 760px;
+  padding: 20px;
+  line-height: 1.45;
+}
+
+.bitmap-tool {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 10px;
+  padding: 10px;
+  height: 100%;
+}
+
+.bitmap-main {
+  display: grid;
+  grid-template-columns: 380px 1fr;
+  gap: 12px;
+  min-height: 0;
+}
+
+.bitmap-controls {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+
+.bitmap-canvas-wrap {
+  border: 1px solid #20242b;
+  background: #000;
+  overflow: auto;
+}
+
+.bitmap-canvas {
+  display: block;
+  background: #000;
+}
+
+.bitmap-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+
+.bitmap-footer .tool-btn { min-width: 116px; }
+
+.hide-labels-window .desktop:not(.desktop-stacked) .labels-panel { display: none; }
+.hide-labels-window .desktop:not(.desktop-stacked) .execute-top { grid-template-columns: 1fr; }
+
+/* File actions already exist in the menus. On a constrained desktop they
+   yield their space first so execution and speed controls stay on one row. */
+/* Keep the stacked breakpoint aligned with 05-layout-config.js. */
+@media (min-width: 800px) and (max-width: 1400px) {
+  .toolbar-file-group { display: none; }
+}
+
+@media (max-width: 1250px) {
+  .toolbar-speed-group {
+    flex: 1 1 190px;
+    grid-template-columns: minmax(150px, 1fr);
+    min-width: 150px;
+  }
+  .toolbar-speed-group .run-speed-label { display: none; }
+  #run-speed-slider, .run-speed-ruler { width: 100%; }
+  .toolbar-benchmark-group {
+    flex: 0 1 310px;
+    min-width: 260px;
+    width: auto;
+  }
+  .bitmap-main { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 799px) {
+  /* One panel fills the viewport at a time, so the page itself never
+     scrolls: that removes the nested-scroll conflict between the document
+     and the window bodies, and keeps the toolbar permanently in reach. */
+  html, body {
+    overflow: hidden;
+    height: 100%;
+  }
+
+  .execute-top {
+    grid-template-columns: 1fr !important;
+  }
+
+  .labels-panel {
+    display: none !important;
+  }
+
+  .shell {
+    height: var(--visual-viewport-height, 100dvh);
+    min-height: 0;
+    overflow: hidden;
+    /* Five areas: mode bar, the three switchable toolbars, then the panel.
+       Keep this list in step with the base grid-template-areas. */
+    grid-template-rows: auto auto auto auto minmax(0, 1fr);
+    align-content: stretch;
+  }
+
+  /* While an on-screen keyboard is reducing the visual viewport, devote the
+     remaining height to the active panel and its focused editor/control. */
+  html.mobile-keyboard-visible .mobile-modes,
+  html.mobile-keyboard-visible .menu-bar,
+  html.mobile-keyboard-visible .toolbar,
+  html.mobile-keyboard-visible .panel-tabs {
+    display: none !important;
+  }
+
+  /* Row one picks which toolbar row two shows. Everything not selected
+     collapses to a zero-height grid row, so the chrome stays at two bars
+     however many toolbars exist. */
+  .mobile-modes {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 3px;
+    padding: 3px 4px;
+    height: 42px;
+    min-height: 42px;
+    max-height: 42px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .mobile-mode-btn {
+    flex: 1 0 auto;
+    min-width: max-content;
+    min-height: 32px;
+    padding: 4px 6px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--btn-face);
+    color: var(--text-muted);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .mobile-mode-btn.active {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--text-on-accent);
+  }
+
+  [data-mobile-mode] .menu-bar,
+  [data-mobile-mode] .toolbar,
+  [data-mobile-mode] .panel-tabs {
+    display: none;
+    /* One shared height, so switching mode does not shift the panel edge. */
+    box-sizing: border-box;
+    height: 42px;
+    min-height: 42px;
+    max-height: 42px;
+    flex-wrap: nowrap;
+    align-items: center;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  [data-mobile-mode="menu"] .menu-bar { display: flex; }
+  [data-mobile-mode="run"] .toolbar,
+  [data-mobile-mode="speed"] .toolbar { display: flex; }
+  [data-mobile-mode="view"] .panel-tabs { display: flex; }
+
+  /* Each toolbar mode shows only its own group. */
+  [data-mobile-mode="run"] .toolbar-speed-group,
+  [data-mobile-mode="speed"] .toolbar-run-group {
+    display: none !important;
+  }
+
+  .panel-tabs {
+    gap: 3px;
+    padding: 3px 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .mobile-modes::-webkit-scrollbar,
+  .menu-bar::-webkit-scrollbar,
+  .toolbar::-webkit-scrollbar,
+  .panel-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .panel-tab-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex: 1 0 auto;
+    min-width: 44px;
+    min-height: 33px;
+    max-width: 46vw;
+    overflow: hidden;
+    padding: 4px 10px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--btn-face);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .panel-tab-icon {
+    font-size: 17px;
+    line-height: 1;
+  }
+
+  .panel-tab-tool .panel-tab-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .panel-tab-btn.active {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--text-on-accent);
+  }
+
+  .menu-bar {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 2px;
+    padding: 2px 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .menu-bar .menu-item {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+
+  /* Every mobile toolbar remains one strip. Wider control groups continue
+     horizontally instead of increasing the chrome height. */
+  .toolbar {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .toolbar .tool-btn {
+    min-height: 30px;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Retain visible labels until the icons arrive. The text stays in the
+     DOM in icon-only mode so the accessible name survives. */
+  .webmars-icons-ready .toolbar .tool-btn {
+    width: 34px;
+    font-size: 0;
+    /* The per-button icon rules are keyed by id, so they outrank this
+       class selector on specificity no matter the order. */
+    padding: 0 !important;
+    background-position: center !important;
+    background-size: 17px 17px !important;
+  }
+
+  /* Compile and Assemble share one icon, so icon-only would make them
+     indistinguishable. Compile takes the subset name used across the app. */
+  .webmars-icons-ready #btn-compile-c0 {
+    background-image: none !important;
+  }
+
+  .webmars-icons-ready #btn-compile-c0::after {
+    content: "C0";
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .mode-tab-btn,
+  .subtab-btn {
+    min-height: 30px;
+    padding: 5px 12px;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .editor-file-tab {
+    min-height: 28px;
+    padding: 4px 10px;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .menu-item {
+    min-height: 32px;
+    padding: 5px 9px;
+  }
+
+  /* A single panel fills the screen, so minimize and maximize stay hidden.
+     Windows that already expose a close action keep only that action in
+     the title bar; the three fixed native panels have no close action. */
+  .desktop.desktop-stacked .desktop-window .window-controls {
+    display: none !important;
+  }
+
+  .desktop.desktop-stacked .desktop-window.window-closable .window-controls {
+    display: flex !important;
+  }
+
+  .desktop.desktop-stacked .desktop-window.window-closable .window-controls [data-win-action="min"],
+  .desktop.desktop-stacked .desktop-window.window-closable .window-controls [data-win-action="max"] {
+    display: none !important;
+  }
+
+  /* A panel fills the screen but its content still overflows on a phone.
+     These bodies clipped instead of scrolling, so the right-hand columns of
+     the register and segment tables were simply unreachable. */
+  .desktop-stacked .register-body,
+  .desktop-stacked .message-body,
+  .desktop-stacked .segment-panel,
+  .desktop-stacked .labels-panel,
+  .desktop-stacked .subtab-panel.active {
+    overflow: auto;
+    min-width: 0;
+  }
+
+  /* [hidden] is only a user-agent style, so the explicit display on
+     .data-nav beat it and the paging controls stayed on screen over the
+     borrowed pane. */
+  .desktop-stacked .data-subwindow-body > [hidden] {
+    display: none !important;
+  }
+
+  /* The bottom half of the Execute split can show the messages pane
+     instead of the data segment; the static title gives way to the pair. */
+  .desktop-stacked .execute-subwindow-title-text {
+    display: none;
+  }
+
+  .desktop-stacked .execute-bottom-switch {
+    display: flex;
+    gap: 4px;
+    width: 100%;
+  }
+
+  .desktop-stacked .execute-bottom-btn {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 26px;
+    padding: 2px 6px;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    background: var(--btn-face);
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .desktop-stacked .execute-bottom-btn.active {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--text-on-accent);
+  }
+
+  .desktop.desktop-stacked .desktop-window.window-closable .window-controls [data-win-action="close"] {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* The tool's own output is what the screen is for. The descriptive
+     heading repeats the window title, so it goes. */
+  .desktop-stacked .tool-window .mars-tool-heading {
+    display: none;
+  }
+
+  .desktop-stacked .tool-window .mars-tool-shell {
+    gap: 5px;
+  }
+
+  /* Section titles float over the top border, overlapping the panel above
+     once the gap shrinks. In the flow they cost a line and collide with
+     nothing. */
+  .desktop-stacked .tool-window .mars-tool-panel-title {
+    position: static;
+    transform: none;
+    display: block;
+    padding: 1px 6px 0;
+    background: transparent;
+    text-align: left;
+    font-size: 10px;
+    font-weight: 400;
+    opacity: 0.75;
+  }
+
+  /* Every tool spells this legend "Tool Control" next to self-explanatory
+     buttons; the width is worth more than the label. */
+  .desktop-stacked .tool-window [class$='-footer'] .ctrl {
+    display: none;
+  }
+
+  /* A squeezed panel scrolls rather than clipping what does not fit; the
+     keypads and block tables are otherwise cut off mid-row. */
+  .desktop-stacked .tool-window .mars-tool-panel-body {
+    padding: 4px 6px 6px;
+    overflow: auto;
+  }
+
+  .desktop-stacked .tool-window .mars-tool-footer,
+  .desktop-stacked .tool-window [class$='-footer'] {
+    gap: 5px;
+    margin-top: 0;
+    padding: 4px 6px 6px;
+  }
+
+  /* New/Open/Save/Undo/Redo are all in the File and Edit menus, and on a
+     phone the run controls are what the toolbar is for. */
+  .toolbar-file-group {
+    display: none !important;
+  }
+
+  /* Scoped under .toolbar to outrank the generic .toolbar-group order. */
+  .toolbar .toolbar-run-group {
+    order: 1;
+    flex: 1 0 100%;
+    justify-content: space-between;
+  }
+
+  .toolbar .toolbar-speed-group { order: 3; }
+  .toolbar .toolbar-benchmark-group { order: 4; }
+
+  .toolbar-group {
+    display: flex;
+    flex: 0 1 auto;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 3px;
+    order: 2;
+    width: auto;
+    min-width: 0;
+    padding: 0;
+  }
+
+  /* The speed label and preset stay together in their dedicated mode. */
+  .toolbar-speed-group {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+  }
+
+  .run-speed-label {
+    display: inline-block;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 11px;
+  }
+
+  .run-speed-slider-wrap {
+    display: none;
+  }
+
+  .run-speed-select-mobile {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    min-height: 30px;
+    font-size: 12px;
+  }
+
+  .toolbar-benchmark-group {
+    min-width: 100%;
+    width: 100%;
+  }
+
+  .benchmark-status {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .desktop {
+    overflow: visible;
+    min-height: auto;
+  }
+
+  .menu-bar.panel,
+  .toolbar.panel {
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .desktop.desktop-stacked {
+    position: relative;
+    height: 100% !important;
+    min-height: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  /* The selected panel fills the desktop area; the others are detached from
+     the flow entirely so no stray scroll height survives. Dialogs keep
+     floating above and are excluded. */
+  .desktop.desktop-stacked .desktop-window:not(.dialog-window),
+  .desktop.desktop-stacked .desktop-window.mobile-panel-window {
+    position: absolute;
+    inset: 0;
+    height: auto !important;
+    resize: none;
+  }
+
+  .desktop.desktop-stacked .desktop-window.mobile-panel-hidden {
+    display: none !important;
+  }
+
+  .desktop.desktop-stacked .desktop-window {
+    box-sizing: border-box;
+    max-width: 100%;
+    min-width: 0 !important;
+  }
+
+  .desktop.desktop-stacked .desktop-window:not(.tool-window) {
+    left: 0 !important;
+    right: 0 !important;
+    width: auto !important;
+    min-width: 0;
+    max-width: 100%;
+    border-radius: 0;
+  }
+
+  .desktop.desktop-stacked .desktop-window.window-minimized {
+    height: auto !important;
+    resize: none;
+  }
+
+  .desktop.desktop-stacked .desktop-window:not(.tool-window).window-minimized {
+    height: 28px !important;
+    min-height: 28px !important;
+  }
+
+  .desktop.desktop-stacked .desktop-window.tool-window:not(.dialog-window).window-minimized {
+    height: 31px !important;
+    min-height: 31px !important;
+  }
+
+  .desktop.desktop-stacked .desktop-window.tool-window:not(.dialog-window),
+  .desktop.desktop-stacked .desktop-window.tool-window.mobile-panel-window {
+    left: 0 !important;
+    right: 0 !important;
+    width: auto !important;
+    min-width: 0;
+    max-width: 100%;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .desktop.desktop-stacked .desktop-window:not(.tool-window) .window-titlebar {
+    cursor: default;
+    height: 26px;
+    font-size: 12px;
+    padding: 0 7px 0 8px;
+  }
+
+  .desktop.desktop-stacked .desktop-window.tool-window:not(.dialog-window) .window-titlebar {
+    cursor: default;
+    height: 29px;
+    font-size: 12px;
+    padding: 0 7px 0 8px;
+  }
+
+  .desktop.desktop-stacked .desktop-window .window-controls {
+    gap: 4px;
+  }
+
+  .desktop.desktop-stacked .desktop-window .win-btn {
+    min-width: 20px;
+    height: 20px;
+    font-size: 12px;
+    padding: 0 3px;
+  }
+
+  .desktop.desktop-stacked .desktop-window.tool-window:not(.dialog-window) .win-btn {
+    min-width: 21px;
+    height: 21px;
+  }
+
+  .desktop.desktop-stacked .desktop-window:not(.tool-window) .window-content {
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+  }
+
+  .desktop.desktop-stacked .desktop-window.tool-window:not(.dialog-window) .window-content {
+    min-height: 0;
+    padding: 2px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+  }
+
+  .desktop.desktop-stacked .desktop-window.tool-window:not(.dialog-window) .window-content,
+  .desktop.desktop-stacked .desktop-window.tool-window:not(.dialog-window) .window-content * {
+    box-sizing: border-box;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .desktop.desktop-stacked .desktop-window.mobile-panel-window .window-titlebar {
+    cursor: default;
+    height: 29px;
+    font-size: 12px;
+    padding: 0 7px 0 8px;
+  }
+
+  .desktop.desktop-stacked .desktop-window.interaction-dialog {
+    max-height: 100%;
+  }
+
+  .desktop.desktop-stacked .interaction-dialog .dialog-body {
+    padding: 10px;
+  }
+
+  .desktop.desktop-stacked .interaction-dialog :is(.dialog-actions, .dialog-entry) {
+    padding-inline: 10px;
+  }
+
+  /* These were visible so the whole page could scroll them. The page no
+     longer scrolls, so visible now means clipped: the body scrolls itself. */
+  .desktop.desktop-stacked #window-registers .window-content,
+  .desktop.desktop-stacked #window-registers .subtab-panel {
+    overflow: hidden;
+    min-height: 0;
+  }
+
+  .desktop.desktop-stacked #window-registers .window-content {
+    touch-action: pan-x pan-y;
+  }
+
+  .desktop.desktop-stacked #window-registers .register-body {
+    overflow: auto;
+  }
+
+  .desktop.desktop-stacked .desktop-window:not(#window-main) .window-controls [data-win-action="max"] {
+    display: none;
+  }
+
+  .desktop.desktop-stacked .desktop-window:not(.tool-window) .window-resize-handle {
+    display: none;
+  }
+
+  .desktop.desktop-stacked .desktop-window.tool-window:not(.dialog-window) .window-resize-handle {
+    display: none;
+  }
+
+  .desktop.desktop-stacked .desktop-shared-splitter.splitter-vertical {
+    display: none;
+  }
+
+  .desktop.desktop-stacked .desktop-shared-splitter.splitter-horizontal {
+    left: 0 !important;
+    width: 100% !important;
+  }
+
+  .desktop.desktop-stacked .desktop-shared-splitter.splitter-horizontal::before {
+    inset: 0;
+    background: var(--splitter-hover-strong);
+  }
+
+  .desktop.desktop-stacked.desktop-main-maximized .desktop-shared-splitter {
+    display: none !important;
+  }
+}
+
+@media (max-width: 499px) {
+  .menu-bar {
+    padding: 2px 4px;
+  }
+
+  .menu-item {
+    padding: 2px 6px;
+    font-size: 11px;
+  }
+
+  .toolbar {
+    padding: 2px 4px;
+  }
+
+  .run-speed-label {
+    font-size: 11px;
+  }
+
+  .benchmark-status {
+    gap: 3px;
+    padding-inline: 4px;
+    font-size: 9px;
+  }
+
+  .benchmark-title {
+    padding-right: 3px;
+  }
+
+  .window-titlebar {
+    padding: 0 4px 0 5px;
+  }
+
+  #window-registers table th,
+  #window-registers table td,
+  #window-main table th,
+  #window-main table td {
+    font-size: 11px;
+  }
+}

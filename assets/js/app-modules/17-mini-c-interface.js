@@ -14,34 +14,9 @@
     const stem = baseName.replace(/\.[^.]+$/g, "");
     return `${stem || "program"}.generated.s`;
   }
-  const sourceUrl = root.document?.currentScript?.src;
-  // Allow the browser to finish a slow first download, including when the
-  // background resources are still transferring, while retaining recovery.
-  const compilerWaitMs = 120_000;
-  let pending = null;
   function load() {
-    if (registry.miniCCompiler) return Promise.resolve(registry.miniCCompiler);
-    if (pending) return pending;
-    pending = new Promise((resolve, reject) => {
-      const script = root.document.createElement("script");
-      const path = sourceUrl ? new URL("17-mini-c-compiler.js", sourceUrl).href : "./assets/js/app-modules/17-mini-c-compiler.js";
-      script.src = root.WebMarsAppVersion?.withVersion?.(path) || path;
-      script.async = true;
-      let timer;
-      function finish(error) {
-        root.clearTimeout(timer);
-        script.onload = script.onerror = null;
-        if (error) { script.remove(); reject(error); }
-        else resolve(registry.miniCCompiler);
-      }
-      const failure = () => finish(new Error(root.WebMarsI18n?.t?.("Failed to load file.") || "Failed to load file."));
-      script.onload = () => typeof registry.miniCCompiler?.compile === "function" ? finish() : failure();
-      script.onerror = failure;
-      timer = root.setTimeout(failure, compilerWaitMs);
-      root.document.head.appendChild(script);
-    });
-    pending = pending.catch(error => { pending = null; throw error; });
-    return pending;
+    if (typeof registry.miniCCompiler?.compile === "function") return Promise.resolve(registry.miniCCompiler);
+    return registry.startup.loadCompiler();
   }
   registry.miniCInterface = Object.freeze({ defaultTemplate, deriveGeneratedAsmName,
     isSourceFile: name => /\.(c|c0)$/i.test(String(name || "").trim()), load });

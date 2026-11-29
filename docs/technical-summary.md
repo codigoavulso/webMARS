@@ -1,6 +1,6 @@
 # webMARS: a browser MIPS assembler, simulator and pipeline teaching model
 
-**Technical summary for academic use — webMARS 0.7.5**
+**Technical summary for academic use — webMARS 0.8.1**
 
 A short, citable description of what the system is, how it was built and what
 has been measured about it. Intended for inclusion in a paper, a thesis chapter
@@ -31,7 +31,7 @@ and console output.
 | Assembler | Two-pass, with macros, pseudo-instructions and MARS directives |
 | Runtime | Instruction-level interpreter with backstep, breakpoints, COP0/COP1 and exceptions |
 | Timing model | Pipeline Lab, five stages, configurable and versioned, separate from the runtime |
-| Localisation | Twenty languages, four right-to-left |
+| Localisation | Twenty languages, three right-to-left (Arabic, Persian and Urdu) |
 | Licence | MIT |
 
 The application is composed of ordered, non-module scripts sharing browser
@@ -143,8 +143,9 @@ tested the system. See `accessibility.md`.
   it is evidence of compatibility, not proof of it.
 - Benchmark figures come from one machine under Node.js. No cross-browser or
   cross-machine claim is made.
-- Coverage is measurable at file level for five shipped files; the remainder are
-  exercised through extracted source fragments and are reported as unmeasured.
+- The coverage report lists the shipped files measured by V8. Tests that run
+  extracted source fragments can exercise other modules without recording
+  coverage for the complete file.
 - The mutation set is hand-written and therefore not exhaustive; a perfect score
   does not mean the suite would catch every possible fault.
 - No usability study has been conducted. There is no empirical evidence that the
@@ -171,7 +172,7 @@ There is no hidden configuration and no external service.
 ## Citation
 
 See [CITATION.cff](../CITATION.cff). Cite the version, not the repository: every
-figure in this summary is anchored to webMARS 0.7.5, and
+figure in this summary is anchored to webMARS 0.8.1, and
 [release-process.md](release-process.md) records what a version bump promises.
 
 ## Related work

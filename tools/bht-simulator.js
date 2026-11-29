@@ -1,20 +1,10 @@
 (() => {
   const host = window.MarsWebTools;
   if (!host || typeof host.register !== "function") return;
-
-  function t(message, variables = {}) {
-    if (typeof translateText === "function") return translateText(message, variables);
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (i18n && typeof i18n.t === "function") return i18n.t(message, variables);
-    return String(message ?? "");
-  }
-
-  function subscribeLanguageChange(listener) {
-    const i18n = typeof window !== "undefined" ? window.WebMarsI18n : globalThis.WebMarsI18n;
-    if (!i18n || typeof i18n.subscribe !== "function" || typeof listener !== "function") return () => {};
-    return i18n.subscribe(listener);
-  }
-
+  const i18n = host.i18n || window.WebMarsI18n;
+  const t = i18n?.t?.bind(i18n)
+    || (typeof translateText === "function" ? translateText : (message) => String(message ?? ""));
+  const subscribeLanguageChange = (listener) => i18n?.subscribe?.(listener) || (() => {});
 
   const STYLE_ID = "mars-web-tool-bht-style";
   if (!document.getElementById(STYLE_ID)) {
@@ -210,6 +200,12 @@
       const resetButton = root.querySelector("[data-bht='reset']");
       const closeButton = root.querySelector("[data-bht='close']");
 
+      const escapeHtml = typeof ctx.escapeHtml === "function"
+        ? ctx.escapeHtml
+        : (value) => String(value ?? "").replace(/[&<>\"']/g, (character) => ({
+            "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+          })[character]);
+
       let connected = false;
       let entries = 16;
       let historySize = 1;
@@ -288,7 +284,7 @@
           return `<tr class="${classes.join(" ")}">
             <td>${index}</td>
             <td>${entry.historyText()}</td>
-            <td>${entry.predictionText()}</td>
+            <td>${escapeHtml(entry.predictionText())}</td>
             <td>${entry.correct}</td>
             <td>${entry.incorrect}</td>
             <td>${entry.precision().toFixed(2).replace(".", ",")}</td>

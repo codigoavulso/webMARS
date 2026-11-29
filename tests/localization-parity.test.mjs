@@ -21,6 +21,7 @@ import vm from "node:vm";
 import { resolve } from "node:path";
 import { projectRoot } from "./helpers/engines.mjs";
 import { appendEntry, replaceEntry, validateTranslatedBatch } from "../scripts/translate-new-keys.mjs";
+import { loadCatalog, shouldTranslate } from "../scripts/locale-catalogs.mjs";
 
 const run = promisify(execFile);
 
@@ -36,31 +37,8 @@ const UNTRANSLATED_CEILING = {
   es: 63, pt: 71
 };
 
-async function loadCatalog(language, englishCatalog = null) {
-  const source = await readFile(resolve(projectRoot, "assets", "js", "i18n", `${language}.js`), "utf8");
-  let registered = null;
-  const i18n = {
-    getCatalog: (requested) => (requested === "en" && englishCatalog ? { ...englishCatalog } : {}),
-    registerLanguage: (_id, catalog) => { registered = catalog; }
-  };
-  vm.runInNewContext(source, { window: { WebMarsI18n: i18n }, globalThis: { WebMarsI18n: i18n } });
-  assert.ok(registered, `${language} did not register a catalog`);
-  return registered;
-}
-
-// The same predicate scripts/translate-new-keys.mjs uses to decide what is
-// worth sending to a translator. Keeping them in step is what makes the
-// measurement below mean the same thing as the script's report.
-function isTranslatable(text) {
-  const value = String(text || "").trim();
-  if (!value || !/[A-Za-z]/.test(value)) return false;
-  if (/^(?:https?:\/\/|mailto:|\.\.?\/)/i.test(value)) return false;
-  if (/^[A-Z0-9_$./:+*<>=|&^%!?-]{1,20}$/.test(value)) return false;
-  return true;
-}
-
 function untranslated(catalog, english) {
-  return Object.keys(english).filter((key) => catalog[key] === english[key] && isTranslatable(english[key]));
+  return Object.keys(english).filter((key) => catalog[key] === english[key] && shouldTranslate(english[key]));
 }
 
 test("no language answers more of the interface in English than it did", async () => {

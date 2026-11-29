@@ -3,6 +3,15 @@
 Todas as alterações relevantes deste subprojeto são registadas aqui. O formato
 segue *Keep a Changelog* e o manual usa versionamento semântico próprio.
 
+## [0.3.1] — 2026-11-29
+
+Tag prevista para esta edição: `manual-v0.3.1`.
+
+- Atualizada a referência do produto e dos três catálogos para o webMARS 0.8.1.
+- Explicada a recuperação de rascunhos quando dois separadores alteram o mesmo projeto, com os passos para conservar o texto em conflito.
+- Corrigido o procedimento para transferir um projeto completo como `.webmars.json` e reimportá-lo na vista **Neste dispositivo**.
+- Documentadas as condições em que uma atualização da aplicação pode recarregar a página e a ação a tomar após uma publicação posterior à abertura do separador.
+
 ## [0.3.0] — 2026-11-13
 
 Tag independente: `manual-v0.3.0`.

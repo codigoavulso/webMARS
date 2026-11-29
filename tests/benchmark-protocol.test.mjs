@@ -7,10 +7,10 @@
 // is recorded, and that the report says what it cannot tell you.
 
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import test from "node:test";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import {
   PROTOCOL,
   WORKLOADS,
@@ -259,6 +259,46 @@ test("invalid history fails closed and pair publication rolls back", async () =>
   } finally {
     await rm(sandbox, { recursive: true, force: true });
   }
+});
+
+test("benchmark history rejects oversized files before parsing", async (t) => {
+  const sandbox = await mkdtemp(resolve(tmpdir(), "webmars-benchmark-history-limit-"));
+  t.after(() => rm(sandbox, { recursive: true, force: true }));
+  const historyPath = join(sandbox, "benchmark-history.json");
+  await writeFile(historyPath, Buffer.alloc(1024 * 1024 + 1, 0x20));
+
+  await assert.rejects(() => readBenchmarkHistory(historyPath), /Benchmark history exceeds 1048576 bytes/);
+});
+
+test("benchmark publication refuses a symlinked destination directory", async (t) => {
+  const sandbox = await mkdtemp(resolve(tmpdir(), "webmars-benchmark-output-link-"));
+  t.after(() => rm(sandbox, { recursive: true, force: true }));
+  const outside = join(sandbox, "outside");
+  const linked = join(sandbox, "linked");
+  await mkdir(outside);
+  const history = join(outside, "benchmark-history.json");
+  const report = join(outside, "benchmark.md");
+  await writeFile(history, "preserve benchmark history", "utf8");
+  await writeFile(report, "preserve benchmark report", "utf8");
+  try {
+    await symlink(outside, linked, process.platform === "win32" ? "junction" : "dir");
+  } catch (error) {
+    if (["EACCES", "EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"].includes(error?.code)) {
+      t.skip("directory symlinks are unavailable");
+      return;
+    }
+    throw error;
+  }
+
+  await assert.rejects(
+    publishBenchmarkArtifacts({ history: "new history", report: "new report" }, {
+      historyPath: join(linked, "benchmark-history.json"),
+      reportPath: join(linked, "benchmark.md")
+    }),
+    /unsafe benchmark destination directory/
+  );
+  assert.equal(await readFile(history, "utf8"), "preserve benchmark history");
+  assert.equal(await readFile(report, "utf8"), "preserve benchmark report");
 });
 
 test("the published report records the environment it was produced on", async () => {

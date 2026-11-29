@@ -6,6 +6,7 @@
   const BUILD_NUMBER = /^(?:[0-9]{12}|[0-9]{6}\.[0-9]{2}\.[0-9]{4})$/;
   const RETRY_INTERVAL_MS = 60_000;
   const REQUEST_TIMEOUT_MS = 5_000;
+  const MAX_BUILD_MANIFEST_BYTES = 64 * 1024;
   const FAILED_NAVIGATION_COOLDOWN_MS = 24 * 60 * 60 * 1_000;
   const MAX_CONFIRMATION_ATTEMPTS = 5;
   const currentId = window.WebMarsAppVersion?.id;
@@ -100,6 +101,45 @@
     return runtimeReady && pageActive && !reloading && document.visibilityState === "visible" && isOnline();
   }
 
+  async function readBuildManifest(response) {
+    const body = response.body;
+    const contentLength = response.headers?.get?.("content-length");
+    if (typeof contentLength === "string" && /^\d+$/.test(contentLength)
+        && Number(contentLength) > MAX_BUILD_MANIFEST_BYTES) {
+      try { await body?.cancel(); } catch { /* preserve the size-limit error */ }
+      throw new RangeError("Build manifest exceeds its response size limit.");
+    }
+    if (!body || typeof body.getReader !== "function") {
+      throw new TypeError("Build manifest has no readable response body.");
+    }
+
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let bytes = 0;
+    let text = "";
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const size = value?.byteLength;
+        if (!Number.isSafeInteger(size) || size < 0) {
+          throw new TypeError("Build manifest stream yielded a non-byte chunk.");
+        }
+        if (bytes + size > MAX_BUILD_MANIFEST_BYTES) {
+          throw new RangeError("Build manifest exceeds its response size limit.");
+        }
+        bytes += size;
+        text += decoder.decode(value, { stream: true });
+      }
+      return JSON.parse(text + decoder.decode());
+    } catch (error) {
+      try { await reader.cancel(error); } catch { /* preserve the original error */ }
+      throw error;
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
   async function confirmArrival() {
     if (!runtimeReady || !pageActive || confirming) return;
     const marker = readMarker();
@@ -133,7 +173,7 @@
         signal: controller.signal
       });
       if (!response.ok) return null;
-      const manifest = await response.json();
+      const manifest = await readBuildManifest(response);
       return isArtifactId(manifest?.id) && typeof manifest.build === "string" && BUILD_NUMBER.test(manifest.build)
         ? manifest.id
         : null;
@@ -143,7 +183,7 @@
   }
 
   async function checkForUpdate() {
-    if (!runtimeReady || checked) return;
+    if (checked || !canCheck()) return;
     checked = true;
     try {
       const target = await getPublishedId();
@@ -186,6 +226,7 @@
   function checkWhenVisible() {
     if (!canCheck()) return;
     void confirmArrival();
+    void checkForUpdate();
     tryReload();
   }
 

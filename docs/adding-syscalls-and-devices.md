@@ -1,18 +1,19 @@
 # Adding a syscall or a memory-mapped device
 
-Both are extension points of `assets/js/app-modules/00-core.js`. A syscall is a
-service the program requests explicitly; a memory-mapped device is one it
-reaches by reading or writing an address. They fail in different ways and are
-tested differently, so they are documented separately here.
+A syscall is a service the program requests explicitly. A memory-mapped device
+is accessed by reading or writing an address. Service cases live in
+`assets/js/app-modules/00-mips-syscalls.js`. The engine in
+`assets/js/app-modules/00-core.js` supplies the machine and handles device
+accesses.
 
 ## Syscalls
 
 ### Where the dispatch happens
 
-`executeSyscall()` reads the service number from `$v0` and runs a `switch`.
-Everything a syscall may need is set up around that switch: buffer helpers,
-strict number parsing, the runtime hooks that reach the interface, and the
-transaction that lets a syscall be undone.
+`executeSyscall()` reads the service number from `$v0`, opens the transaction
+and calls `dispatchSyscall`. The dispatcher contains the service switch and
+its buffer, input and number parsing helpers. The engine owns journal updates
+and rollback. The dispatcher reads and changes the machine through the engine.
 
 `assets/js/reference/syscalls.generated.js` is the matrix extracted from MARS
 4.5. It records the number, name, category and capabilities of each service and
@@ -30,7 +31,7 @@ protocol between the engine and the run loop:
 | `{ message, runIo: true }` | Done, and this text goes to the Run I/O pane |
 | `{ waitForInput: true, ... }` | Suspended; the run loop must collect input and resume |
 | `{ halt: true, haltReason }` | The program has ended |
-| `this.raiseException(code, text)` | A trap; control goes to the exception handler |
+| `machine.raiseException(code, text)` | Trap that transfers control to the exception handler |
 
 Returning nothing at all is a defect: the run loop cannot tell the difference
 between "finished" and "forgot to return".
@@ -47,9 +48,9 @@ between "finished" and "forgot to return".
 - **Write memory through the atomic helpers.** `writeBytesAtomic` plus
   `notifyMemoryObservers` keeps backstep and connected devices correct. A direct
   array write is invisible to both.
-- **Do not touch the interface directly.** Anything that needs the user - input,
-  a dialog, a file picker - goes through `this.runtimeHooks`. The core has no
-  DOM, which is what lets the whole engine run under Node in the test suite.
+- **Use the runtime hooks for user interaction.** Input and dialogs go
+  through `machine.runtimeHooks`. The same hooks work in the browser and in
+  the Node test suite.
 - **A waiting syscall must be resumable.** When you return `waitForInput`, the
   machine state must be exactly what it was before the call, so resuming
   re-enters the service cleanly. The syscall transaction captured at the top of
@@ -62,7 +63,7 @@ between "finished" and "forgot to return".
 1. Choose the service number. Match MARS 4.5 if the service exists there. A
    number MARS does not define makes this a webMARS extension, and it must be
    labelled as one.
-2. Add the `case` to the switch in `executeSyscall`.
+2. Add the `case` to the switch in `dispatchSyscall`.
 3. Update `assets/js/reference/syscalls.generated.js` so the help system and the
    compatibility matrix know about it, including `implementedInWeb`.
 4. Add a test. `tests/runtime-regression.test.mjs` covers services that produce

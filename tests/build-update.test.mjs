@@ -14,6 +14,24 @@ const MARKER = "webmars:build-update";
 const UPDATE_PARAM = "__webmars_update";
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
+function jsonResponse(value) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  let delivered = false;
+  return {
+    ok: true,
+    headers: { get: () => String(bytes.byteLength) },
+    body: { getReader: () => ({
+      async read() {
+        if (delivered) return { done: true };
+        delivered = true;
+        return { done: false, value: bytes };
+      },
+      async cancel() {},
+      releaseLock() {}
+    }) }
+  };
+}
+
 function browser(options = {}) {
   let time = options.time ?? 1_000;
   let nextTimer = 0;
@@ -76,8 +94,7 @@ function browser(options = {}) {
     fetch(url, request) {
       requests.push({ url, request });
       return options.fetch?.(request) ?? Promise.resolve({
-        ok: true,
-        json: () => ({ id: options.published?.() ?? options.id ?? A, build: BUILD })
+        ...jsonResponse({ id: options.published?.() ?? options.id ?? A, build: BUILD })
       });
     },
     addEventListener: (...args) => on("window", ...args),
@@ -85,7 +102,8 @@ function browser(options = {}) {
     setInterval: (fn, delay) => timer(fn, delay, true),
     clearTimeout: (id) => timers.delete(id)
   };
-  script.runInNewContext({ window, document, URL, AbortController, Date: { now: () => time } });
+  script.runInNewContext({ window, document, URL, AbortController, TextDecoder,
+    Date: { now: () => time } });
   return {
     window, session, requests, navigations, events, emit,
     ready: () => emit("webmars:ready"),
@@ -205,10 +223,28 @@ test("the reload waits for a safe runtime and an available tab marker", async ()
   assert.deepEqual(blocked.events, []);
 });
 
+test("the one discovery attempt waits until the document is online and visible", async () => {
+  const env = browser({ published: () => B });
+  env.window.navigator.onLine = false;
+  env.show(false);
+  env.ready();
+  await flush();
+  assert.equal(env.requests.length, 0);
+  env.window.navigator.onLine = true;
+  env.emit("online");
+  await flush();
+  assert.equal(env.requests.length, 0);
+  env.show(true);
+  env.emit("focus");
+  await flush();
+  assert.equal(env.requests.length, 1);
+  assert.equal(env.navigations.length, 1);
+});
+
 test("a timeout stays a single attempt until reload, including after reconnecting", async () => {
   let connected = false;
   const env = browser({ fetch: ({ signal }) => new Promise((resolve, reject) => {
-    if (connected) resolve({ ok: true, json: () => ({ id: B, build: BUILD }) });
+    if (connected) resolve(jsonResponse({ id: B, build: BUILD }));
     else signal.addEventListener("abort", () => reject(Error("timeout")), { once: true });
   }) });
   env.ready();
@@ -228,11 +264,29 @@ test("a timeout stays a single attempt until reload, including after reconnectin
   assert.equal(env.requests.length, 1);
 
   for (const manifest of [{ id: [B], build: BUILD }, { id: B, build: "not a build" }, { id: "bad", build: BUILD }]) {
-    const invalid = browser({ fetch: () => Promise.resolve({ ok: true, json: () => manifest }) });
+    const invalid = browser({ fetch: () => Promise.resolve(jsonResponse(manifest)) });
     invalid.ready();
     await flush();
     assert.deepEqual(invalid.navigations, []);
   }
+});
+
+test("an oversized build manifest is cancelled before it can trigger a reload", async () => {
+  let cancelled = false;
+  const response = {
+    ok: true,
+    headers: { get: () => null },
+    body: { getReader: () => ({
+      async read() { return { done: false, value: new Uint8Array(64 * 1024 + 1) }; },
+      async cancel() { cancelled = true; },
+      releaseLock() {}
+    }) }
+  };
+  const env = browser({ fetch: () => Promise.resolve(response) });
+  env.ready();
+  await flush();
+  assert.equal(cancelled, true);
+  assert.deepEqual(env.navigations, []);
 });
 
 test("confirmation can be retried after reload and collector failure never delays navigation", async () => {

@@ -71,6 +71,25 @@ test("a device interrupt runs the MARS handler and eret resumes the interrupted 
   assert.equal(readWordAt(engine, "cause") & 0xffc, 0x400);
 });
 
+test("a pending interrupt survives a JSON state roundtrip and older states clear it", async () => {
+  const engine = await assembledEngine();
+  const fresh = await assembledEngine();
+  engine.step();
+  const legacy = JSON.parse(JSON.stringify(engine.exportRuntimeState()));
+  delete legacy.pendingExternalInterrupt;
+  assert.equal(engine.requestExternalInterrupt(0x100), true);
+
+  const saved = JSON.parse(JSON.stringify(engine.exportRuntimeState()));
+  assert.equal(saved.pendingExternalInterrupt, 0x100);
+  assert.equal(fresh.importRuntimeState(saved), true);
+  assert.equal(fresh.getSnapshot().pendingExternalInterrupt, 0x100);
+  assert.equal(fresh.step().snapshot.pc, 0x80000180);
+
+  assert.equal(engine.importRuntimeState(legacy), true);
+  assert.equal(engine.getSnapshot().pendingExternalInterrupt, 0);
+  assert.equal(engine.step().snapshot.pc, legacy.pc + 4);
+});
+
 test("interrupts respect the interrupt enable and mask bits, unlike a bare device poke", async () => {
   const engine = await assembledEngine();
   engine.step();

@@ -38,19 +38,25 @@
   }
 
   function projectRoot(project) {
-    return String(project?.rootPath || project?.name || "project.p").trim().toLocaleLowerCase();
+    // Root identity must match the workspace's locale-independent key; locale
+    // casing can otherwise make the IndexedDB unique index disagree with it.
+    return String(project?.rootPath || project?.name || "project.p").trim().toLowerCase();
+  }
+
+  function isProjectEntry(project) {
+    return project !== null && typeof project === "object" && !Array.isArray(project);
   }
 
   function legacyProjects() {
     const library = parseStorage(LOCAL_LIBRARY_KEY, null);
-    if (Array.isArray(library?.projects)) return library.projects.filter(Boolean);
+    if (Array.isArray(library?.projects)) return library.projects.filter(isProjectEntry);
     const active = parseStorage(LOCAL_PROJECT_KEY, null);
-    return active && typeof active === "object" ? [active] : [];
+    return isProjectEntry(active) ? [active] : [];
   }
 
   function legacyTrash() {
     const value = parseStorage(TRASH_KEY, []);
-    return Array.isArray(value) ? value.filter(Boolean) : [];
+    return Array.isArray(value) ? value.filter(isProjectEntry) : [];
   }
 
   function request(db, store, mode, action) {
@@ -70,10 +76,12 @@
     });
   }
 
+  let databaseUnavailable = false;
   function openDatabase() {
-    if (typeof root.indexedDB === "undefined") return Promise.resolve(null);
+    if (typeof root.indexedDB?.open !== "function") return Promise.resolve(null);
     return new Promise((resolve, reject) => {
       const opening = root.indexedDB.open(DB_NAME, DB_VERSION);
+      let blocked = false;
       opening.onupgradeneeded = () => {
         const db = opening.result;
         if (!db.objectStoreNames.contains(PROJECT_STORE)) {
@@ -87,9 +95,15 @@
         }
         if (!db.objectStoreNames.contains(META_STORE)) db.createObjectStore(META_STORE, { keyPath: "key" });
       };
-      opening.onsuccess = () => resolve(opening.result);
+      opening.onsuccess = () => {
+        if (blocked) opening.result.close();
+        else resolve(opening.result);
+      };
       opening.onerror = () => reject(opening.error || new Error("IndexedDB is unavailable."));
-      opening.onblocked = () => reject(new Error("IndexedDB is blocked by another tab."));
+      opening.onblocked = () => {
+        blocked = true;
+        reject(new Error("IndexedDB is blocked by another tab."));
+      };
     });
   }
 
@@ -154,6 +168,26 @@
     return request(db, storeName, "readonly", (store) => store.getAll());
   }
 
+  // A healthy local catalogue (including an intentional empty one) needs no
+  // async startup step. Otherwise read the entire mirror, not just the last
+  // active project; do not turn an unreadable mirror into an empty one.
+  function recoverStartupLibrary() {
+    if (Array.isArray(parseStorage(LOCAL_LIBRARY_KEY, null)?.projects)) return null;
+    return (async () => {
+      try {
+        const db = await ready;
+        if (!db) return databaseUnavailable ? { unverified: true } : null;
+        const entries = await all(db, PROJECT_STORE);
+        const projects = entries.map(entry => entry?.project).filter(isProjectEntry);
+        return projects.length ? {
+          library: { activeRootPath: parseStorage(LOCAL_PROJECT_KEY, null)?.rootPath || "", projects }
+        } : null;
+      } catch {
+        return { unverified: true };
+      }
+    })();
+  }
+
   let mirrorQueue = Promise.resolve();
   function mirrorLibrary() {
     // Serialize mirrors and read the committed source at execution time.
@@ -163,18 +197,24 @@
       if (!db) return false;
       const library = parseStorage(LOCAL_LIBRARY_KEY, null);
       if (!Array.isArray(library?.projects)) return false;
-      const incoming = library.projects.map((project) => record(project));
-      const trash = legacyTrash().map((project) => record(project, { deletedAt: project.deletedAt, deletedFrom: "local" }));
+      const incoming = library.projects.filter(isProjectEntry).map((project) => record(project));
+      const trashSnapshot = parseStorage(TRASH_KEY, null);
+      // A valid empty snapshot clears the mirror. Missing or damaged storage
+      // is not an empty snapshot: IndexedDB may hold the only recovery copy.
+      const trash = Array.isArray(trashSnapshot) ? trashSnapshot.filter(isProjectEntry)
+        .map((project) => record(project, { deletedAt: project.deletedAt, deletedFrom: "local" })) : null;
       await new Promise((resolve, reject) => {
-        const transaction = db.transaction([PROJECT_STORE, TRASH_STORE], "readwrite");
+        const transaction = db.transaction(trash ? [PROJECT_STORE, TRASH_STORE] : [PROJECT_STORE], "readwrite");
         const store = transaction.objectStore(PROJECT_STORE);
-        const trashStore = transaction.objectStore(TRASH_STORE);
         // Clear within the same transaction before inserts: replacing IDs or
         // swapping names must not collide with an old rootKey unique index.
         store.clear();
-        trashStore.clear();
         incoming.forEach((project) => store.put(project));
-        trash.forEach((project) => trashStore.put(project));
+        if (trash) {
+          const trashStore = transaction.objectStore(TRASH_STORE);
+          trashStore.clear();
+          trash.forEach((project) => trashStore.put(project));
+        }
         transaction.oncomplete = resolve;
         transaction.onerror = () => reject(transaction.error || new Error("Project repository update failed."));
         transaction.onabort = () => reject(transaction.error || new Error("Project repository update aborted."));
@@ -190,7 +230,7 @@
     // an explicitly empty one. IDB is only a recovery source when absent.
     const legacy = parseStorage(options.trash ? TRASH_KEY : LOCAL_LIBRARY_KEY, null);
     if (options.trash ? Array.isArray(legacy) : Array.isArray(legacy?.projects)) {
-      return (options.trash ? legacy : legacy.projects).map((project) => record(project,
+      return (options.trash ? legacy : legacy.projects).filter(isProjectEntry).map((project) => record(project,
         options.trash ? { deletedAt: project.deletedAt, deletedFrom: "local" } : {}));
     }
     const db = await ready;
@@ -257,14 +297,16 @@
       if (!db) return null;
       await migrate(db);
       return db;
-    }).catch(() => null);
+    }).catch(() => { databaseUnavailable = true; return null; });
   } catch {
+    databaseUnavailable = true;
     ready = Promise.resolve(null);
   }
 
   root.WebMarsProjectRepository = Object.freeze({
     dbName: DB_NAME,
     ready,
+    recoverStartupLibrary,
     listProjects,
     saveProject,
     mirrorLibrary,

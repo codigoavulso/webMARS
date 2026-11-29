@@ -1,24 +1,37 @@
-import { lstat, readFile, readdir, rm } from "node:fs/promises";
+import { lstat, opendir, readFile, readdir, rm } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const releaseName = /^webmars-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(\.zip(?:\.sha256)?)?$/;
+const releaseName = /^webmars-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+?)?)(\.zip(?:\.sha256)?)?$/;
 const generatedDirectories = [
   "manual/dist", "coverage/raw", "tmp/pdfs",
   "tests/__pycache__"
 ];
+const MAX_CLEANUP_ENTRIES = 100_000;
+const MAX_CLEANUP_DEPTH = 64;
 
-function allowedTarget(path) {
-  return generatedDirectories.includes(path)
-    || /^hs_err_pid\d+\.log$/.test(path)
-    || (path.startsWith("dist/") && releaseName.test(path.slice(5)));
+function cleanupTargetType(path) {
+  if (generatedDirectories.includes(path)) return "directory";
+  if (/^hs_err_pid\d+\.log$/.test(path)) return "file";
+  const release = path.startsWith("dist/") && path.slice(5).match(releaseName);
+  if (release) return release[2] ? "file" : "directory";
+  return null;
+}
+
+async function assertCleanupRoot(root) {
+  const info = await lstat(root);
+  if (!info.isDirectory() || info.isSymbolicLink()) {
+    throw new Error(`Refusing cleanup through an unsafe workspace root: ${root}`);
+  }
 }
 
 async function inspectTarget(root, path) {
+  await assertCleanupRoot(root);
   const absolute = resolve(root, path);
   const local = relative(root, absolute);
-  if (!allowedTarget(path) || !local || isAbsolute(local) || local.split(sep).includes("..")) {
+  const expectedType = cleanupTargetType(path);
+  if (!expectedType || !local || isAbsolute(local) || local.split(sep).includes("..")) {
     throw new Error(`Refusing cleanup outside the generated-file allowlist: ${path}`);
   }
   // Check every parent as well as the target: a junction named manual/dist or
@@ -32,28 +45,42 @@ async function inspectTarget(root, path) {
       if (error.code === "ENOENT") return null;
       throw error;
     }
-    if (info.isSymbolicLink()) throw new Error(`Refusing cleanup through a link: ${path}`);
+    if (info.isSymbolicLink()) throw new Error("Refusing cleanup through a link: " + path);
   }
-  let bytes = 0, files = 0;
-  async function visit(target) {
+  const targetInfo = await lstat(absolute);
+  if (expectedType === "directory" ? !targetInfo.isDirectory() : !targetInfo.isFile()) {
+    throw new Error(`Refusing an unexpected cleanup target type: ${path}`);
+  }
+  let bytes = 0, files = 0, entries = 1;
+  const pending = [{ target: absolute, depth: 0 }];
+  while (pending.length) {
+    const { target, depth } = pending.pop();
     const info = await lstat(target);
     if (info.isSymbolicLink()) throw new Error(`Refusing linked cleanup input: ${target}`);
     if (info.isDirectory()) {
-      for (const entry of await readdir(target)) {
-        if (entry === ".git") throw new Error(`Refusing nested Git repository: ${target}`);
-        await visit(resolve(target, entry));
+      if (depth >= MAX_CLEANUP_DEPTH) {
+        throw new Error(`Cleanup input exceeds the ${MAX_CLEANUP_DEPTH}-level depth limit: ${target}`);
+      }
+      const directory = await opendir(target);
+      for await (const entry of directory) {
+        if (entry.name === ".git") throw new Error(`Refusing nested Git repository: ${target}`);
+        entries += 1;
+        if (entries > MAX_CLEANUP_ENTRIES) {
+          throw new Error(`Cleanup input contains more than ${MAX_CLEANUP_ENTRIES} entries: ${path}`);
+        }
+        pending.push({ target: resolve(target, entry.name), depth: depth + 1 });
       }
     } else if (info.isFile()) {
       bytes += info.size;
       files += 1;
     } else throw new Error(`Unsupported cleanup input: ${target}`);
   }
-  await visit(absolute);
   return { path, bytes, files };
 }
 
 export async function planWorkspaceCleanup(root = projectRoot) {
   root = resolve(root);
+  await assertCleanupRoot(root);
   const metadata = JSON.parse(await readFile(resolve(root, "package.json"), "utf8"));
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(metadata.version || "")) {
     throw new Error("Cannot identify the current release to preserve its ZIP.");

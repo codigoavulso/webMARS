@@ -26,14 +26,15 @@
 
 import { execFile } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { writeDocumentationReport } from "./write-documentation-report.mjs";
+import { parseMutationTestArguments } from "./mutation-test-arguments.mjs";
 
 const run = promisify(execFile);
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const reportPath = resolve(projectRoot, "docs/mutation-report.md");
 const TIMEOUT_MS = 180000;
 
 const CORE = "assets/js/app-modules/00-core.js";
@@ -184,9 +185,14 @@ const MUTANTS = [
 ];
 
 async function runSlice(files) {
+  const environment = { ...process.env };
+  // These are independent test runs, even when this CLI is called by node:test.
+  // Inheriting its worker marker makes Node skip the entire slice and exit 0.
+  delete environment.NODE_TEST_CONTEXT;
   try {
     await run(process.execPath, ["--test", ...files], {
       cwd: projectRoot,
+      env: environment,
       timeout: TIMEOUT_MS,
       maxBuffer: 32 * 1024 * 1024
     });
@@ -377,9 +383,15 @@ ${invalid.length
 }
 
 async function main() {
-  const idIndex = process.argv.indexOf("--id");
-  const only = idIndex === -1 ? null : process.argv[idIndex + 1];
-  const write = !process.argv.includes("--no-write");
+  let options;
+  try {
+    options = parseMutationTestArguments(process.argv.slice(2), MUTANTS.map((mutant) => mutant.id));
+  } catch (error) {
+    process.stderr.write(`[mutation] ${error.message}\nUsage: node scripts/mutation-test.mjs [--id <id>] [--no-write]\n`);
+    process.exitCode = 2;
+    return;
+  }
+  const { only, write } = options;
   const selected = only ? MUTANTS.filter((mutant) => mutant.id === only) : MUTANTS;
   if (!selected.length) {
     process.stderr.write(`No mutant matches '${only}'.\n`);
@@ -398,7 +410,7 @@ async function main() {
   }
 
   const version = JSON.parse(await readFile(resolve(projectRoot, "package.json"), "utf8")).version;
-  if (write && !only) await writeFile(reportPath, buildReport(results, version), "utf8");
+  if (write && !only) await writeDocumentationReport(projectRoot, "mutation-report.md", buildReport(results, version));
 
   const survived = results.filter((entry) => entry.outcome === "survived");
   const invalid = results.filter((entry) => entry.outcome === "invalid");

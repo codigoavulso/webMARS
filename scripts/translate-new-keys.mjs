@@ -21,11 +21,15 @@
 // the same masking protects placeholders, register names and product names
 // from being translated into something the runtime cannot substitute.
 
-import { randomUUID } from "node:crypto";
-import { readFile, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import vm from "node:vm";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  generatedLocales, loadCatalog, placeholders, prepareTranslationBatch, shouldTranslate, unmaskTechnicalText
+} from "./locale-catalogs.mjs";
+import { readBoundedJson } from "./read-bounded-json.mjs";
+import { readRegularLocaleFile, writeRegularLocaleFile } from "./locale-input-safety.mjs";
+import { fetchTranslationWithTimeout, retryAfterDelayMs } from "./translation-http.mjs";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sourceLanguage = "en";
@@ -34,34 +38,7 @@ const sourceLanguage = "en";
 // person, not for a machine.
 const handMaintained = new Set(["en", "es", "pt"]);
 
-const generatedLocales = [
-  { id: "zh", translate: "zh-CN" },
-  { id: "hi", translate: "hi" },
-  { id: "ar", translate: "ar" },
-  { id: "fr", translate: "fr" },
-  { id: "bn", translate: "bn" },
-  { id: "ru", translate: "ru" },
-  { id: "id", translate: "id" },
-  { id: "de", translate: "de" },
-  { id: "ja", translate: "ja" },
-  { id: "ko", translate: "ko" },
-  { id: "tr", translate: "tr" },
-  { id: "vi", translate: "vi" },
-  { id: "ur", translate: "ur" },
-  { id: "it", translate: "it" },
-  { id: "pl", translate: "pl" },
-  { id: "fa", translate: "fa" },
-  { id: "th", translate: "th" }
-];
-
-// Kept identical to generate-locales.mjs on purpose: the two must agree about
-// what counts as a technical token, or the same string would be masked
-// differently depending on which script last touched it.
-const technicalTokenSource = /\b(?:webMARS|BackMars|Cloud|MARS|MIPS32?|Mini-C|JavaScript|WASM|COP1|TTY|MMIO|ANSI|C0-S[0-4]|C1-NATIVE|[A-Z][A-Z0-9_]{2,})\b|\{[A-Za-z0-9_]+\}|\$[A-Za-z0-9]+|0x[0-9A-Fa-f]+|https?:\/\/[^\s<]+|mailto:[^\s<]+|&(?:[A-Za-z]+|#\d+|#x[0-9A-Fa-f]+);|`[^`\r\n]+`/.source;
-
-const delay = (milliseconds) => new Promise((done) => setTimeout(done, milliseconds));
-
-function parseArguments(argv) {
+export function parseArguments(argv) {
   const options = { apply: false, languages: null, limit: Infinity, missingOnly: false, fromKey: null, throughKey: null };
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index];
@@ -92,8 +69,8 @@ function parseArguments(argv) {
       const value = argv[index + 1];
       if (!value || value.startsWith("--")) throw new TypeError("--limit requires a value");
       const parsed = Number(value);
-      if (!Number.isInteger(parsed) || parsed < 1) {
-        throw new TypeError("--limit must be a positive integer");
+      if (!Number.isSafeInteger(parsed) || parsed < 1) {
+        throw new TypeError("--limit must be a positive safe integer");
       }
       options.limit = parsed;
       index += 1;
@@ -102,28 +79,6 @@ function parseArguments(argv) {
     throw new TypeError(`Unknown argument: ${argument}`);
   }
   return options;
-}
-
-// Catalogs are executable modules, so they are read by running them against a
-// stub rather than by parsing them.
-async function loadCatalog(language, englishCatalog = null) {
-  const source = await readFile(resolve(projectRoot, "assets", "js", "i18n", `${language}.js`), "utf8");
-  let registered = null;
-  const i18n = {
-    getCatalog: (requested) => (requested === "en" && englishCatalog ? { ...englishCatalog } : {}),
-    registerLanguage: (_id, catalog) => { registered = catalog; }
-  };
-  vm.runInNewContext(source, { window: { WebMarsI18n: i18n }, globalThis: { WebMarsI18n: i18n } });
-  if (!registered) throw new Error(`${language}.js did not register a catalog`);
-  return registered;
-}
-
-function shouldTranslate(text) {
-  const value = String(text || "").trim();
-  if (!value || !/[A-Za-z]/.test(value)) return false;
-  if (/^(?:https?:\/\/|mailto:|\.\.?\/)/i.test(value)) return false;
-  if (/^[A-Z0-9_$./:+*<>=|&^%!?-]{1,20}$/.test(value)) return false;
-  return true;
 }
 
 // A value identical to the English one is either an untranslated entry or a
@@ -136,22 +91,6 @@ function untranslatedKeys(catalog, english) {
     if (value !== english[key]) return false;
     return shouldTranslate(english[key]);
   });
-}
-
-function maskTechnicalText(text) {
-  const tokens = [];
-  const pattern = new RegExp(technicalTokenSource, "g");
-  const masked = String(text).replace(pattern, (token) => {
-    const index = tokens.push(token) - 1;
-    return `[[[WMTOKEN${String(index).padStart(4, "0")}]]]`;
-  });
-  return { masked, tokens };
-}
-
-function unmaskTechnicalText(text, tokens) {
-  return String(text).replace(/\[{1,4}\s*WMTOKEN(\d{4})\s*\]{1,4}/g, (match, rawIndex) => (
-    tokens[Number(rawIndex)] ?? match
-  ));
 }
 
 function translatedPayload(response) {
@@ -175,16 +114,16 @@ async function requestTranslation(text, target, attempt = 0) {
   if (!useAlternate) url.searchParams.set("dt", "t");
   url.searchParams.set("q", text);
   try {
-    const response = await fetch(url, { headers: { "User-Agent": "webMARS locale generator" } });
+    const response = await fetchTranslationWithTimeout(url, { headers: { "User-Agent": "webMARS locale generator" } });
     if (!response.ok) {
       if (!useAlternate && response.status === 429) {
         primaryThrottledUntil = Date.now() + 10 * 60 * 1000;
       }
       const error = new Error(`HTTP ${response.status}`);
-      error.retryAfterMs = Math.max(0, Number(response.headers.get("retry-after") || 0) * 1000);
+      error.retryAfterMs = retryAfterDelayMs(response.headers.get("retry-after"));
       throw error;
     }
-    const translated = translatedPayload(await response.json());
+    const translated = translatedPayload(await readBoundedJson(response));
     if (!translated) throw new Error("empty translation response");
     // The public endpoint throttles bursts even when the aggregate request
     // volume is small. A modest pause keeps release-time catalogue updates
@@ -192,6 +131,7 @@ async function requestTranslation(text, target, attempt = 0) {
     await delay(1_000);
     return translated;
   } catch (error) {
+    if (error?.code === "ERR_RESPONSE_TOO_LARGE") throw error;
     if (attempt >= 5) throw error;
     const switchingEndpoint = !useAlternate && /^HTTP 429$/.test(String(error?.message || ""));
     const retryDelay = switchingEndpoint
@@ -217,6 +157,11 @@ export function validateTranslatedBatch(translated, prepared) {
 
   const parts = String(translated).split(/\s*\[\[\[\s*WMSEP\d{4}\s*\]\]\]\s*/g);
   if (parts.length !== prepared.length) return null;
+  // Catalog values are later consumed by UI code, including some HTML-backed
+  // views. Translation output is untrusted: never let a provider add markup to
+  // a string that was sent as plain text. A single unsafe item is retried and
+  // then left in English by translateBatch rather than written to the catalog.
+  if (parts.some((part) => /<\/?[a-z][^>]*>/i.test(part))) return null;
   const tokensPreserved = parts.every((part, index) => {
     const actual = markerIndexes(part, "WMTOKEN").sort((left, right) => left - right);
     const expected = prepared[index].tokens.map((_token, tokenIndex) => tokenIndex);
@@ -227,13 +172,7 @@ export function validateTranslatedBatch(translated, prepared) {
 }
 
 async function translateBatch(items, target) {
-  const prepared = items.map((text) => maskTechnicalText(text));
-  const separators = prepared.slice(0, -1).map((_item, index) => (
-    `[[[WMSEP${String(index).padStart(4, "0")}]]]`
-  ));
-  const payload = prepared.map((item, index) => (
-    index < separators.length ? `${item.masked}\n${separators[index]}\n` : item.masked
-  )).join("");
+  const { prepared, payload } = prepareTranslationBatch(items);
   const translated = await requestTranslation(payload, target);
   const parts = validateTranslatedBatch(translated, prepared);
   // A batch the endpoint split differently is retried one string at a time
@@ -252,10 +191,6 @@ async function translateBatch(items, target) {
     return output;
   }
   return parts.map((part, index) => unmaskTechnicalText(part, prepared[index].tokens).trim());
-}
-
-function placeholders(value) {
-  return [...String(value).matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map((match) => match[1]).sort();
 }
 
 export function escapeForSource(value) {
@@ -300,23 +235,14 @@ export function appendEntry(source, key, value) {
 }
 
 export async function atomicWriteCatalog(path, source) {
-  const temporaryPath = `${path}.tmp-${randomUUID()}`;
-  const backupPath = `${path}.bak-${randomUUID()}`;
-  let originalMoved = false;
-  await writeFile(temporaryPath, source, { encoding: "utf8", flag: "wx" });
-  try {
-    await rename(path, backupPath);
-    originalMoved = true;
-    await rename(temporaryPath, path);
-    await rm(backupPath, { force: true });
-  } catch (error) {
-    await rm(temporaryPath, { force: true });
-    if (originalMoved) {
-      await rm(path, { force: true });
-      await rename(backupPath, path);
-    }
-    throw error;
+  const catalogRoot = resolve(projectRoot, "assets/js/i18n");
+  const absolutePath = resolve(path);
+  const relativePath = relative(catalogRoot, absolutePath);
+  if (!relativePath || relativePath === ".." || relativePath.startsWith(`..${sep}`)
+      || isAbsolute(relativePath) || !/^[a-z]{2}\.js$/.test(relativePath)) {
+    throw new Error(`Refusing unsafe locale catalog output: ${absolutePath}`);
   }
+  await writeRegularLocaleFile(catalogRoot, relativePath, source, "utf8");
 }
 
 export async function main(argv = process.argv.slice(2)) {
@@ -391,7 +317,7 @@ export async function main(argv = process.argv.slice(2)) {
     }
 
     const catalogPath = resolve(projectRoot, "assets", "js", "i18n", `${locale.id}.js`);
-    let source = await readFile(catalogPath, "utf8");
+    let source = (await readRegularLocaleFile(resolve(projectRoot, "assets/js/i18n"), `${locale.id}.js`)).toString("utf8");
     let written = 0;
     for (const key of pending) {
       const value = translations.get(key);

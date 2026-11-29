@@ -11,6 +11,11 @@ mantidos, o que é verificado automaticamente e o que continua por decidir.
 | Revisto | `es`, `pt` | À mão, por uma pessoa. |
 | Gerado | os restantes 17 | Por script, a partir de `en`. |
 
+Em `assets/js/i18n/en.js`, acrescente a mensagem inglesa uma única vez à lista
+`messages`. Se o texto apresentado for diferente da chave, use um par como
+`["Manual", "User manual"]`. Nos catálogos traduzidos, a chave continua a ser
+`"Manual"`.
+
 Um catálogo gerado não é pior por ser gerado — é apenas não revisto. A
 distinção existe para que nenhuma ferramenta automática reescreva trabalho
 humano.
@@ -86,6 +91,19 @@ propósito:
 
 Por isso nenhum teto é zero, e por isso o número por si só não é uma medida de
 qualidade da tradução.
+
+## Comentários dos exemplos Assembly partilhados
+
+No manifesto de exemplos, `"languages": "*"` disponibiliza o exemplo em todos
+os idiomas do manifesto. Para disponibilizar um subconjunto, indique a lista
+explícita. Os ficheiros de exercícios mantêm os seus endereços de download.
+
+Nos programas Assembly partilhados, `examples/shared-comment-keys.json` associa
+cada comentário inglês ao seu identificador. Para rever uma tradução, procure o
+identificador em `examples/<idioma>/shared-comments.json` e edite o texto em
+`byId`. O gerador calcula o identificador a partir do comentário. Mover uma linha
+ou reordenar o catálogo conserva a tradução. Créditos e expressões literais
+podem usar o original em todos os idiomas.
 
 ## O que continua por decidir
 

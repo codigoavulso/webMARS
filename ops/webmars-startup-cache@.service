@@ -1,0 +1,21 @@
+[Unit]
+Description=webMARS startup files in RAM (%i)
+RequiresMountsFor=/var/www/webmars-deploy
+Before=nginx.service
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 /usr/local/lib/webmars-startup-cache.py /var/www/webmars-deploy %i
+DynamicUser=yes
+LimitMEMLOCK=64M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+Restart=always
+RestartSec=2s
+TimeoutStartSec=15s
+TimeoutStopSec=10s
+
+[Install]
+WantedBy=multi-user.target

@@ -1,13 +1,16 @@
 import { createHash } from "node:crypto";
+import { constants } from "node:fs";
 import { spawnSync } from "node:child_process";
 import {
-  copyFile,
   lstat,
   mkdir,
+  mkdtemp,
+  open,
   readFile,
   readdir,
   rename,
   rm,
+  rmdir,
   writeFile
 } from "node:fs/promises";
 import { basename, dirname, extname, join, posix, resolve, sep } from "node:path";
@@ -43,7 +46,7 @@ const PUBLIC_ROOT_FILES = Object.freeze([
 const PUBLIC_TREES = Object.freeze([
   {
     root: "assets",
-    extensions: [".css", ".gif", ".ico", ".jpg", ".js", ".json", ".png"]
+    extensions: [".css", ".gif", ".ico", ".jpg", ".js", ".json", ".mjs", ".png"]
   },
   {
     root: "examples",
@@ -81,6 +84,7 @@ const PUBLIC_TREES = Object.freeze([
 
 const FORBIDDEN_RELEASE_PATH = /(^|\/)(?:\.git|\.github|docs|node_modules|scripts|test-results|tests)(?:\/|$)/i;
 const TEMPORARY_NAME = /(?:^|[._-])(?:tmp|temp)(?:[._-]|$)|(?:\.bak|~)$/i;
+const WINDOWS_RESERVED_COMPONENT = /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])$/i;
 const APP_VERSION_PATH = "assets/js/app-version.js";
 const BUILD_MANIFEST = "build.json";
 const BUILD_ID_PATTERN = /^[a-f0-9]{64}$/;
@@ -89,15 +93,27 @@ const STARTUP_PACKAGES_META = '<meta name="webmars-startup-packages" content="">
 const BUILD_STAMP = /\bAPP_BUILD\s*=\s*"(\d{6}\.\d{2}\.\d{4})"/;
 const APP_ASSET_STAMPS = /(\b(?:href|src)="\.\/(?:webmars-config\.js|assets\/[^"]*?)(?:\?|&amp;)b=)(?:\d{6}\.\d{2}\.\d{4}|\d{12})(?=")/g;
 const CHECKSUM_MANIFEST = "SHA256SUMS";
+export const MAX_RELEASE_FILES = 16_384;
+export const MAX_RELEASE_FILE_BYTES = 128 * 1024 * 1024;
+export const MAX_RELEASE_TOTAL_FILE_BYTES = 768 * 1024 * 1024;
 const ZIP_FLAG_UTF8 = 0x0800;
 const ZIP_METHOD_DEFLATE = 8;
 const ZIP_DOS_TIME = 0;
 const ZIP_DOS_DATE = 0x5021; // 2020-01-01, fixed for reproducible archives.
 
+function normalizePortableReleasePath(path) {
+  const source = String(path);
+  const normalized = sep === "\\" ? source.replaceAll(sep, "/") : source;
+  if (!normalized || normalized.includes("\\") || /[:\u0000-\u001f\u007f]/.test(normalized)
+    || normalized.split("/").some((part) => !part || part.startsWith(".")
+      || /[<>"|?*]/.test(part) || /[ .]$/.test(part)
+      || WINDOWS_RESERVED_COMPONENT.test(part.split(".", 1)[0].replace(/[ .]+$/g, "")))) return "";
+  return normalized;
+}
+
 function isPublicReleasePath(path) {
-  const normalized = String(path).replaceAll("\\", "/");
-  if (normalized.split("/").some((part) => !part || part.startsWith("."))
-    || FORBIDDEN_RELEASE_PATH.test(normalized) || TEMPORARY_NAME.test(normalized)) return false;
+  const normalized = normalizePortableReleasePath(path);
+  if (!normalized || FORBIDDEN_RELEASE_PATH.test(normalized) || TEMPORARY_NAME.test(normalized)) return false;
   return normalized === BUILD_MANIFEST || PUBLIC_ROOT_FILES.includes(normalized) || PUBLIC_TREES.some((tree) =>
     normalized.startsWith(`${tree.root}/`) && tree.extensions.includes(extname(normalized).toLowerCase()));
 }
@@ -132,6 +148,49 @@ async function assertRegularFile(absolutePath, label) {
     throw new Error(`Missing required release file: ${label}`);
   }
   assert(info.isFile() && !info.isSymbolicLink(), `Release input is not a regular file: ${label}`);
+  assert(info.nlink === 1, `Hard-linked release input is not allowed: ${label}`);
+  return info;
+}
+
+export function accountReleaseFile(info, path, budget) {
+  assert(Number.isSafeInteger(info.size) && info.size >= 0, `Invalid release file size: ${path}`);
+  assert(info.size <= MAX_RELEASE_FILE_BYTES,
+    `Release file exceeds ${MAX_RELEASE_FILE_BYTES} bytes: ${path}`);
+  budget.files += 1;
+  budget.bytes += info.size;
+  assert(budget.files <= MAX_RELEASE_FILES, `Release inventory exceeds ${MAX_RELEASE_FILES} files`);
+  assert(budget.bytes <= MAX_RELEASE_TOTAL_FILE_BYTES,
+    `Release inputs exceed ${MAX_RELEASE_TOTAL_FILE_BYTES} total bytes`);
+}
+
+async function readReleaseInput(absolutePath, label) {
+  const before = await lstat(absolutePath);
+  assert(before.isFile() && !before.isSymbolicLink() && before.nlink === 1,
+    `Release input changed or is linked: ${label}`);
+  assert(Number.isSafeInteger(before.size) && before.size >= 0 && before.size <= MAX_RELEASE_FILE_BYTES,
+    `Release file exceeds ${MAX_RELEASE_FILE_BYTES} bytes: ${label}`);
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0);
+  const handle = await open(absolutePath, flags);
+  try {
+    const opened = await handle.stat();
+    assert(opened.isFile() && opened.nlink === 1
+        && opened.dev === before.dev && opened.ino === before.ino && opened.size === before.size,
+    `Release input changed while opening: ${label}`);
+    const buffer = Buffer.alloc(before.size + 1);
+    let size = 0;
+    while (size < buffer.length) {
+      const result = await handle.read(buffer, size, buffer.length - size, size);
+      if (result.bytesRead === 0) break;
+      size += result.bytesRead;
+    }
+    assert(size === before.size, `Release input changed while reading: ${label}`);
+    const after = await handle.stat();
+    assert(after.size === opened.size && after.mtimeMs === opened.mtimeMs && after.ctimeMs === opened.ctimeMs,
+      `Release input changed while reading: ${label}`);
+    return buffer.subarray(0, size);
+  } finally {
+    await handle.close();
+  }
 }
 
 async function assertRegularDirectory(absolutePath, label) {
@@ -168,7 +227,7 @@ async function readPackageMetadata() {
   return { name: String(metadata.name || "webmars"), version };
 }
 
-async function collectTreeFiles(tree, sourceRoot = projectRoot) {
+async function collectTreeFiles(tree, sourceRoot = projectRoot, budget = { files: 0, bytes: 0 }) {
   const allowedExtensions = new Set(tree.extensions);
   const files = [];
 
@@ -183,6 +242,10 @@ async function collectTreeFiles(tree, sourceRoot = projectRoot) {
 
     for (const entry of entries) {
       const relativePath = toPosix(posix.join(relativeDirectory, entry.name));
+      assert(
+        normalizePortableReleasePath(relativePath) === relativePath,
+        `Release input path cannot be represented portably: ${relativePath}`
+      );
       const info = await lstat(resolveInside(sourceRoot, relativePath));
       assert(!info.isSymbolicLink(), `Symlinks are not allowed in release inputs: ${relativePath}`);
       assert(!entry.name.startsWith("."), `Hidden release input requires an explicit decision: ${relativePath}`);
@@ -194,10 +257,12 @@ async function collectTreeFiles(tree, sourceRoot = projectRoot) {
       }
 
       assert(info.isFile(), `Unsupported release input type: ${relativePath}`);
+      assert(info.nlink === 1, `Hard-linked release input is not allowed: ${relativePath}`);
       assert(
         allowedExtensions.has(extname(entry.name).toLowerCase()),
         `Extension is not allowlisted for ${tree.root}: ${relativePath}`
       );
+      accountReleaseFile(info, relativePath, budget);
       files.push(relativePath);
     }
   }
@@ -209,11 +274,13 @@ async function collectTreeFiles(tree, sourceRoot = projectRoot) {
 
 async function collectReleaseInputs() {
   const files = [];
+  const budget = { files: 0, bytes: 0 };
   for (const relativePath of PUBLIC_ROOT_FILES) {
-    await assertRegularFile(resolveInside(projectRoot, relativePath), relativePath);
+    const info = await assertRegularFile(resolveInside(projectRoot, relativePath), relativePath);
+    accountReleaseFile(info, relativePath, budget);
     files.push(relativePath);
   }
-  for (const tree of PUBLIC_TREES) files.push(...await collectTreeFiles(tree));
+  for (const tree of PUBLIC_TREES) files.push(...await collectTreeFiles(tree, projectRoot, budget));
 
   const sorted = [...new Set(files)].sort((left, right) => left.localeCompare(right, "en"));
   assert(sorted.length === files.length, "The public release allowlist contains duplicate paths.");
@@ -241,12 +308,11 @@ async function listFiles(root, relativeDirectory = "") {
   return files;
 }
 
-async function copyReleaseInputs(files, targetRoot) {
-  for (const relativePath of files) {
-    const source = resolveInside(projectRoot, relativePath);
-    const target = resolveInside(targetRoot, relativePath);
+async function writeReleaseFiles(files, targetRoot) {
+  for (const [path, content] of files) {
+    const target = resolveInside(targetRoot, path);
     await mkdir(dirname(target), { recursive: true });
-    await copyFile(source, target);
+    await writeFile(target, content);
   }
 }
 
@@ -270,87 +336,69 @@ function renderReleaseManual(index, id) {
   ].join("\n  "));
 }
 
-async function writeReleaseBuild(files, targetRoot, startupPackaged = false) {
-  // Hash the staged public payload before injecting its ID into the shell. The
-  // paths separate files with identical bytes, and sorting keeps IDs reproducible.
+function stampReleaseFiles(files, startupPackaged = false) {
+  // Include the paths in the hash and stamp the shells after deriving the ID.
   const payload = createHash("sha256").update("webmars release\0");
-  for (const path of [...files].sort()) {
-    payload.update(path).update("\0").update(sha256(await readFile(resolveInside(targetRoot, path))));
+  for (const path of [...files.keys()].sort()) {
+    payload.update(path).update("\0").update(sha256(files.get(path)));
   }
   const id = payload.digest("hex");
-  const versionSource = await readFile(resolveInside(targetRoot, APP_VERSION_PATH), "utf8");
-  const build = versionSource.match(BUILD_STAMP)?.[1];
+  const build = files.get(APP_VERSION_PATH).toString("utf8").match(BUILD_STAMP)?.[1];
   assert(build, `${APP_VERSION_PATH} must declare a fixed YYYYMM.DD.hhmm build.`);
   const releaseBuild = { id, build };
-  const indexPath = resolveInside(targetRoot, "index.html");
-  await writeFile(indexPath, renderReleaseIndex(await readFile(indexPath, "utf8"), id, startupPackaged), "utf8");
-  if (files.includes("manual/index.html")) {
-    const manualIndex = resolveInside(targetRoot, "manual/index.html");
-    await writeFile(manualIndex, renderReleaseManual(await readFile(manualIndex, "utf8"), id), "utf8");
+  files.set("index.html", Buffer.from(renderReleaseIndex(files.get("index.html").toString("utf8"), id, startupPackaged)));
+  if (files.has("manual/index.html")) {
+    files.set("manual/index.html", Buffer.from(renderReleaseManual(files.get("manual/index.html").toString("utf8"), id)));
   }
-  await writeFile(resolveInside(targetRoot, BUILD_MANIFEST), `${JSON.stringify(releaseBuild)}\n`, "utf8");
+  files.set(BUILD_MANIFEST, Buffer.from(`${JSON.stringify(releaseBuild)}\n`));
   return releaseBuild;
 }
 
-function releasePayloadFiles(sourceFiles) {
-  return [...sourceFiles, BUILD_MANIFEST].sort((left, right) => left.localeCompare(right, "en"));
-}
-
-async function writePayloadChecksums(files, targetRoot) {
-  const lines = [];
-  for (const relativePath of files) {
-    const content = await readFile(resolveInside(targetRoot, relativePath));
-    lines.push(`${sha256(content)}  ${relativePath}`);
+async function prepareReleaseFiles() {
+  const files = new Map();
+  let totalBytes = 0;
+  for (const path of await collectReleaseInputs()) {
+    const content = await readReleaseInput(resolveInside(projectRoot, path), path);
+    totalBytes += content.byteLength;
+    assert(totalBytes <= MAX_RELEASE_TOTAL_FILE_BYTES,
+      `Release inputs exceed ${MAX_RELEASE_TOTAL_FILE_BYTES} total bytes`);
+    files.set(path, content);
   }
-  await writeFile(
-    resolveInside(targetRoot, CHECKSUM_MANIFEST),
-    `${lines.join("\n")}\n`,
-    "utf8"
-  );
+  for (const [path, content] of await generateStartupPackages(files)) {
+    assert(content.byteLength <= MAX_RELEASE_FILE_BYTES,
+      `Generated release file exceeds ${MAX_RELEASE_FILE_BYTES} bytes: ${path}`);
+    assert(files.size < MAX_RELEASE_FILES, `Release inventory exceeds ${MAX_RELEASE_FILES} files`);
+    totalBytes += content.byteLength;
+    assert(totalBytes <= MAX_RELEASE_TOTAL_FILE_BYTES,
+      `Generated release exceeds ${MAX_RELEASE_TOTAL_FILE_BYTES} total bytes`);
+    files.set(path, content);
+  }
+  stampReleaseFiles(files, true);
+  const checksums = [...files.keys()].sort((left, right) => left.localeCompare(right, "en"))
+    .map(path => `${sha256(files.get(path))}  ${path}\n`).join("");
+  files.set(CHECKSUM_MANIFEST, Buffer.from(checksums));
+  assert(files.size <= MAX_RELEASE_FILES, `Release inventory exceeds ${MAX_RELEASE_FILES} files`);
+  totalBytes = 0;
+  for (const [path, content] of files) {
+    assert(content.byteLength <= MAX_RELEASE_FILE_BYTES,
+      `Release file exceeds ${MAX_RELEASE_FILE_BYTES} bytes: ${path}`);
+    totalBytes += content.byteLength;
+  }
+  assert(totalBytes <= MAX_RELEASE_TOTAL_FILE_BYTES,
+    `Release package exceeds ${MAX_RELEASE_TOTAL_FILE_BYTES} total bytes`);
+  return files;
 }
 
-async function validateCopyIntegrity(sourceFiles, targetRoot, releaseBuild, startupPackages) {
-  const payloadFiles = releasePayloadFiles(sourceFiles);
+async function validateCopyIntegrity(files, targetRoot) {
   const generatedFiles = await listFiles(targetRoot);
-  const expectedFiles = [...payloadFiles, CHECKSUM_MANIFEST]
-    .sort((left, right) => left.localeCompare(right, "en"));
   assert(
-    JSON.stringify(generatedFiles) === JSON.stringify(expectedFiles),
+    generatedFiles.length === files.size && generatedFiles.every(path => files.has(path)),
     "Generated release contains missing or unexpected files."
   );
 
-  const checksumSource = await readFile(resolveInside(targetRoot, CHECKSUM_MANIFEST), "utf8");
-  const checksumEntries = checksumSource.trimEnd().split("\n");
-  assert(checksumEntries.length === payloadFiles.length, "SHA256SUMS does not cover every payload file.");
-
-  for (let index = 0; index < payloadFiles.length; index += 1) {
-    const relativePath = payloadFiles[index];
-    let expectedContent;
-    if (relativePath === BUILD_MANIFEST) {
-      expectedContent = Buffer.from(`${JSON.stringify(releaseBuild)}\n`, "utf8");
-    } else if (startupPackages.has(relativePath)) {
-      expectedContent = startupPackages.get(relativePath);
-    } else {
-      expectedContent = await readFile(resolveInside(projectRoot, relativePath));
-      if (relativePath === "index.html") {
-        expectedContent = Buffer.from(renderReleaseIndex(expectedContent.toString("utf8"), releaseBuild.id, true), "utf8");
-      } else if (relativePath === "manual/index.html") {
-        expectedContent = Buffer.from(renderReleaseManual(expectedContent.toString("utf8"), releaseBuild.id), "utf8");
-      }
-    }
-    const targetContent = await readFile(resolveInside(targetRoot, relativePath));
-    const digest = sha256(targetContent);
-    assert(
-      expectedContent.equals(targetContent),
-      `Generated file differs from its source: ${relativePath}`
-    );
-    assert(
-      checksumEntries[index] === `${digest}  ${relativePath}`,
-      `Invalid or out-of-order checksum entry for: ${relativePath}`
-    );
-  }
-
   for (const relativePath of generatedFiles) {
+    const targetContent = await readFile(resolveInside(targetRoot, relativePath));
+    assert(files.get(relativePath).equals(targetContent), `Generated file differs from its source: ${relativePath}`);
     assert(!FORBIDDEN_RELEASE_PATH.test(relativePath), `Development content leaked into release: ${relativePath}`);
     assert(!TEMPORARY_NAME.test(posix.basename(relativePath)), `Temporary content leaked into release: ${relativePath}`);
     assert(
@@ -473,7 +521,7 @@ function validateJavaScriptFiles(targetRoot, generatedFiles) {
 function manifestPath(value, owner) {
   const normalized = toPosix(String(value || "").trim()).replace(/^\.\/+/, "");
   assert(
-    normalized && !posix.isAbsolute(normalized) && !normalized.split("/").includes(".."),
+    normalized && normalizePortableReleasePath(normalized) === normalized && !posix.isAbsolute(normalized),
     `Unsafe path in ${owner}: ${value}`
   );
   return normalized;
@@ -540,6 +588,12 @@ async function validateManifestReferences(targetRoot, generatedFiles) {
     : examplesManifest.examples;
   assert(Array.isArray(examples) && examples.length > 0, "Empty examples manifest.");
   const defaultLanguage = manifestPath(examplesManifest.defaultLanguage || "en", "examples manifest");
+  if (examplesManifest.sharedCommentIndex) {
+    requireFile(`examples/${manifestPath(examplesManifest.sharedCommentIndex, "comment index")}`, "comment index");
+    for (const language of examplesManifest.languages.filter(id => id !== defaultLanguage)) {
+      requireFile(`examples/${manifestPath(language, "comment catalog")}/shared-comments.json`, "comment catalog");
+    }
+  }
   for (const example of examples) {
     const fallbackPath = manifestPath(example?.path || example?.file || example?.name, "examples manifest");
     const fileEntries = Array.isArray(example?.files) && example.files.length
@@ -551,7 +605,8 @@ async function validateManifestReferences(targetRoot, generatedFiles) {
       // per language would fail on a file that is correct as it stands.
       shared: typeof entry === "object" && entry?.shared === true
     }));
-    const languages = Array.isArray(example?.languages) ? example.languages : [];
+    const declared = example?.languages === "*" ? examplesManifest.languages : example?.languages;
+    const languages = Array.isArray(declared) ? declared : [];
 
     for (const { path, shared } of specs) {
       const fallbackCandidates = [
@@ -581,13 +636,9 @@ async function validateRuntimeReferences(targetRoot, generatedFiles) {
     assertPackagedReference(fileSet, "index.html", match[1]);
   }
 
-  const bundleSource = await readFile(resolveInside(targetRoot, "assets/js/app.bundle.js"), "utf8");
-  for (const match of bundleSource.matchAll(/["']\.\/([^"'?#]+\.js)["']/g)) {
-    requireExactFile(fileSet, match[1], "assets/js/app.bundle.js");
-  }
-
   for (const relativePath of generatedFiles) {
-    if (extname(relativePath).toLowerCase() !== ".js") continue;
+    const extension = extname(relativePath).toLowerCase();
+    if (extension !== ".js" && !(extension === ".mjs" && relativePath.startsWith("assets/js/"))) continue;
     const source = await readFile(resolveInside(targetRoot, relativePath), "utf8");
     for (const match of source.matchAll(/["'`]((?:\.\/|\/)?(?:assets|examples|help|libs|tools)\/[^"'`?#\s)]+)["'`]/g)) {
       const reference = match[1];
@@ -645,8 +696,8 @@ function requireExactFile(fileSet, relativePath, owner) {
   assert(fileSet.has(relativePath), `${owner} references a file absent from the package: ${relativePath}`);
 }
 
-async function validateIsolatedRelease(targetRoot, sourceFiles, releaseBuild, startupPackages) {
-  const generatedFiles = await validateCopyIntegrity(sourceFiles, targetRoot, releaseBuild, startupPackages);
+async function validateIsolatedRelease(targetRoot, files) {
+  const generatedFiles = await validateCopyIntegrity(files, targetRoot);
   const requiredFiles = [
     "index.html",
     "webmars-config.js",
@@ -659,6 +710,7 @@ async function validateIsolatedRelease(targetRoot, sourceFiles, releaseBuild, st
     "assets/css/styles.css",
     "assets/images/screenshot-main.png",
     "assets/js/app.bundle.js",
+    "assets/js/startup.mjs",
     "assets/js/app-modules/startup-engine.js",
     "assets/js/app-modules/startup-ui.js",
     "assets/startup-resources.json",
@@ -904,70 +956,56 @@ async function packageRelease(outputRoot = distRoot) {
   const metadata = await readPackageMetadata();
   assert(metadata.name === "webmars", `Unexpected package name: ${metadata.name}`);
   const releaseName = `webmars-${metadata.version}`;
-  const releaseDirectory = resolveInside(outputRoot, releaseName);
-  const zipPath = resolveInside(outputRoot, `${releaseName}.zip`);
-  const zipChecksumPath = resolveInside(outputRoot, `${releaseName}.zip.sha256`);
-  const stagingDirectory = resolveInside(outputRoot, `.${releaseName}.staging-${process.pid}`);
-  const temporaryZipPath = resolveInside(outputRoot, `.${releaseName}.zip-${process.pid}.tmp`);
-  const temporaryChecksumPath = resolveInside(outputRoot, `.${releaseName}.zip.sha256-${process.pid}.tmp`);
-  const backupDirectory = resolveInside(outputRoot, `.${releaseName}.backup-${process.pid}`);
-  const backupZipPath = resolveInside(outputRoot, `.${releaseName}.zip.backup-${process.pid}`);
-  const backupChecksumPath = resolveInside(outputRoot, `.${releaseName}.zip.sha256.backup-${process.pid}`);
-
-  await mkdir(outputRoot, { recursive: true });
-  await rm(stagingDirectory, { recursive: true, force: true });
-  await rm(temporaryZipPath, { force: true });
-  await rm(temporaryChecksumPath, { force: true });
+  const resolvedOutputRoot = resolve(outputRoot);
+  await mkdir(resolvedOutputRoot, { recursive: true });
+  // The fixed default `dist/` (or a caller-selected output directory) must be
+  // a real directory, not a symlink/junction redirecting package writes.
+  await assertRegularDirectory(resolvedOutputRoot, "release output root");
+  const staging = await mkdtemp(resolveInside(resolvedOutputRoot, `.${releaseName}-`));
+  const zipName = `${releaseName}.zip`;
+  const entries = [releaseName, zipName, `${zipName}.sha256`].map(name => ({
+    staged: resolveInside(staging, name),
+    target: resolveInside(resolvedOutputRoot, name),
+    backup: resolveInside(staging, `${name}.backup`)
+  }));
+  const [directory, zip, checksum] = entries;
 
   try {
-    const sourceFiles = await collectReleaseInputs();
-    await mkdir(stagingDirectory, { recursive: true });
-    await copyReleaseInputs(sourceFiles, stagingDirectory);
-    const startupPackages = await generateStartupPackages(stagingDirectory);
-    for (const [path, content] of startupPackages) {
-      await writeFile(resolveInside(stagingDirectory, path), content);
-    }
-    const stagedFiles = [...new Set([...sourceFiles, ...startupPackages.keys()])];
-    const releaseBuild = await writeReleaseBuild(stagedFiles, stagingDirectory, true);
-    await writePayloadChecksums(releasePayloadFiles(stagedFiles), stagingDirectory);
-    const generatedFiles = await validateIsolatedRelease(stagingDirectory, stagedFiles, releaseBuild, startupPackages);
+    const files = await prepareReleaseFiles();
+    await writeReleaseFiles(files, directory.staged);
+    const generatedFiles = await validateIsolatedRelease(directory.staged, files);
 
     const archivePaths = generatedFiles.map((relativePath) => `${releaseName}/${relativePath}`);
-    const archive = await createZipArchive(stagingDirectory, releaseName, generatedFiles);
+    const archive = await createZipArchive(directory.staged, releaseName, generatedFiles);
     validateZipArchive(archive, archivePaths);
-    await writeFile(temporaryZipPath, archive);
+    await writeFile(zip.staged, archive);
 
-    const archiveDigest = sha256(await readFile(temporaryZipPath));
-    const checksumLine = `${archiveDigest}  ${releaseName}.zip\n`;
-    await writeFile(temporaryChecksumPath, checksumLine, "utf8");
+    const archiveDigest = sha256(archive);
+    const checksumLine = `${archiveDigest}  ${zipName}\n`;
+    await writeFile(checksum.staged, checksumLine, "utf8");
     assert(
-      await readFile(temporaryChecksumPath, "utf8") === checksumLine,
-      "Could not verify the generated ZIP checksum file."
+      sha256(await readFile(zip.staged)) === archiveDigest
+        && await readFile(checksum.staged, "utf8") === checksumLine,
+      "Could not verify the written ZIP and checksum."
     );
 
-    await publishReleaseSet([
-      { staged: stagingDirectory, target: releaseDirectory, backup: backupDirectory },
-      { staged: temporaryZipPath, target: zipPath, backup: backupZipPath },
-      { staged: temporaryChecksumPath, target: zipChecksumPath, backup: backupChecksumPath }
-    ], { allowArchiveOnly: true });
+    await publishReleaseSet(entries, { allowArchiveOnly: true });
 
-    console.log(`[package] Release directory: ${toPosix(releaseDirectory)}`);
-    console.log(`[package] ZIP archive: ${toPosix(zipPath)}`);
-    console.log(`[package] ZIP checksum: ${toPosix(zipChecksumPath)}`);
+    console.log(`[package] Release directory: ${toPosix(directory.target)}`);
+    console.log(`[package] ZIP archive: ${toPosix(zip.target)}`);
+    console.log(`[package] ZIP checksum: ${toPosix(checksum.target)}`);
     console.log(`[package] Validated ${generatedFiles.length} packaged files.`);
   } finally {
-    await rm(stagingDirectory, { recursive: true, force: true });
-    await rm(temporaryZipPath, { force: true });
-    await rm(temporaryChecksumPath, { force: true });
+    for (const entry of entries) await rm(entry.staged, { recursive: true, force: true });
+    // Failed rollbacks may leave the only copies in the backup paths.
+    if (!(await readdir(staging)).length) await rmdir(staging);
   }
 }
 
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : "";
 if (invokedPath === fileURLToPath(import.meta.url)) {
   try {
-    const outputArgument = process.argv.indexOf("--out-dir");
-    const outputPath = outputArgument === -1 ? process.env.WEBMARS_OUTPUT_DIR : process.argv[outputArgument + 1];
-    assert(outputArgument === -1 || (outputPath && !outputPath.startsWith("--")), "Missing directory after --out-dir.");
+    const { outputPath } = parsePackageReleaseArguments(process.argv.slice(2));
     await packageRelease(outputPath ? resolve(outputPath) : distRoot);
   } catch (error) {
     console.error(`[package] ${error instanceof Error ? error.message : String(error)}`);
@@ -975,7 +1013,26 @@ if (invokedPath === fileURLToPath(import.meta.url)) {
   }
 }
 
+export function parsePackageReleaseArguments(args, environmentOutputDir = process.env.WEBMARS_OUTPUT_DIR) {
+  if (!Array.isArray(args)) throw new TypeError("Package-release arguments must be an array.");
+  let outputPath = environmentOutputDir || null;
+  let outputOptionSeen = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index];
+    if (argument !== "--out-dir") throw new TypeError(`Unknown package-release argument: ${String(argument)}`);
+    if (outputOptionSeen) throw new TypeError("--out-dir may be supplied only once.");
+    outputOptionSeen = true;
+    const value = args[index + 1];
+    if (typeof value !== "string" || !value || value.startsWith("--")) {
+      throw new TypeError("Missing directory after --out-dir.");
+    }
+    outputPath = value;
+    index += 1;
+  }
+  return { outputPath };
+}
+
 export {
   BUILD_MANIFEST, BUILD_ID_PATTERN, collectReleaseInputs, collectTreeFiles, publishReleaseSet,
-  validateDocumentReferences, isPublicReleasePath, writeReleaseBuild
+  validateDocumentReferences, isPublicReleasePath, stampReleaseFiles, writeReleaseFiles
 };

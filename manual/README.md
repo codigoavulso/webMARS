@@ -3,7 +3,7 @@
 ![Área de trabalho do webMARS no tema claro](./assets/screenshots/workspace-overview-light.png)
 
 O Manual do webMARS é um subprojeto editorial autónomo, com versão e ciclo de
-lançamento próprios. A versão `0.3.0` documenta o webMARS `0.7.4` em português
+lançamento próprios. A versão `0.3.1` documenta o webMARS `0.8.1` em português
 e foi concebida para poder ser publicada tanto em `/manual/` juntamente com a
 aplicação como num alojamento estático independente.
 
@@ -15,7 +15,7 @@ aplicação como num alojamento estático independente.
   diretivas;
 - distinguir comportamento compatível com MARS 4.5 de extensões webMARS;
 - manter procedimentos reproduzíveis e imagens reais no tema claro;
-- funcionar sem frameworks, serviços externos, cookies ou telemetria.
+- permitir a leitura e a pesquisa local sem conta ou ligação a um coletor de métricas.
 
 A edição contém 21 capítulos numerados, apêndices e páginas editoriais, além de
 37 capturas: 16 estados gerais da aplicação e uma captura para cada uma
@@ -96,7 +96,7 @@ O manual usa versionamento semântico independente da aplicação:
 - **major** — reorganização incompatível de URLs, formato ou público-alvo.
 
 As releases usam o prefixo de tag `manual-v`, por exemplo
-`manual-v0.3.0`, para não colidirem com as tags da aplicação.
+`manual-v0.3.1`, para não colidirem com as tags da aplicação.
 
 A versão compatível da aplicação é sempre mostrada no cabeçalho e registada no
 changelog. Uma nova versão do webMARS não muda automaticamente a versão do

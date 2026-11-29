@@ -4,6 +4,7 @@ import vm from "node:vm";
 import { readFile } from "node:fs/promises";
 
 const ui = await readFile(new URL("../assets/js/app-modules/19-usage-statistics.js", import.meta.url), "utf8");
+const httpResponse = await readFile(new URL("../assets/js/app-modules/19-http-response.js", import.meta.url), "utf8");
 const definition = name => ui.match(new RegExp(`  function ${name}\\([^\\n]*\\) \\{[\\s\\S]*?\\n  \\}`))[0];
 const evaluate = name => vm.runInNewContext(`(${definition(name)})`, { URL });
 const nested = name => {
@@ -121,7 +122,7 @@ function loadHarness(fetch) {
   for (const role of ["kpis-primary", "trend-chart", "status", "coverage", "chart-help", "processing-status", "cloud-period"]) fields[role] = node("private values");
   fields["trend-chart"].onpointermove = fields["trend-chart"].onfocus = fields["trend-chart"].onkeydown = () => "private chart values";
   const state = { request: 0, cloudRequest: 0, processingRequest: 0, activeTab: "overview" }, requests = [], metrics = [], renders = [], events = [], classes = new Set();
-  const scope = { location: new URL("https://webmars.test/"), WebMarsConfig: { backMarsApiBase: "https://backmars.test/api", metrics: {} },
+  const scope = { location: new URL("https://webmars.test/"), WebMarsConfig: { backMarsApiBase: "https://backmars.test/api", metrics: {} }, WebMarsModules: {},
     dispatchEvent: event => events.push(event.type), fetch: async (url, options) => {
       requests.push({ url, options });
       if (fetch) return fetch(url, options);
@@ -130,7 +131,7 @@ function loadHarness(fetch) {
         ? { processing: { totals: { operations: 5 }, recent: [] } }
         : sample(parsed.searchParams.get("window"), parsed.searchParams.get("audience")) };
     } };
-  const context = { state, URL, AbortController, AbortSignal, Event, scope, isSessionStatistics: evaluate("isSessionStatistics"),
+  const context = { state, URL, AbortController, AbortSignal, Event, TextDecoder, window: scope, scope, isSessionStatistics: evaluate("isSessionStatistics"),
     processingReport: evaluate("processingReport"), getApi: () => scope.WebMarsConfig.backMarsApiBase,
     field: key => fields[key], processingClock: () => 0, recordClientProcess: (...args) => metrics.push(args),
     render: () => renders.push({ data: state.data, loading: state.loading }), renderProcessing() {}, renderTransmissions() {}, loadCloud() { throw Error("Unexpected Cloud request"); },
@@ -138,6 +139,14 @@ function loadHarness(fetch) {
       querySelectorAll: selector => { assert.equal(selector, ".usage-stats-table-wrap"); return tables; } }
   };
   vm.createContext(context);
+  vm.runInContext(httpResponse, context);
+  const readBoundedResponseText = scope.WebMarsModules.httpResponse.readBoundedResponseText;
+  scope.WebMarsModules.httpResponse = { readBoundedResponseText(response, maximumBytes) {
+    // Most existing unit cases use a minimal JSON-response stub; exercise the
+    // real streaming guard for Fetch Response objects and preserve those stubs.
+    if (response?.body) return readBoundedResponseText(response, maximumBytes);
+    return Promise.resolve(response?.json?.()).then(value => value == null ? "" : JSON.stringify(value));
+  } };
   const requestOptions = ui.match(/    const requestOptions = [^\n]+/)[0];
   vm.runInContext(`${definition("createStatisticsCache")}\n${definition("statisticsUrl")}\nconst statisticsCache=createStatisticsCache(), cloudCache=createStatisticsCache();\n${requestOptions}\nconst statisticsEndpoint=()=>statisticsUrl(scope,getApi());\n${["checkAccess", "stopCloud", "closeRequests", "revoke", "load", "loadProcessing"].map(nested).join("\n")}`, context);
   return { context, state, scope, requests, metrics, renders, fields, tables, events, classes, load: context.load, loadProcessing: context.loadProcessing, revoke: context.revoke };
@@ -158,6 +167,18 @@ test("period changes load only session statistics and reuse fresh app data", asy
   assert.equal(env.state.data.window, "7d");
   assert.equal(env.metrics.at(-1)[0], "client_cache_hit");
   await env.load(true); assert.equal(env.requests.length, 3);
+});
+
+test("usage statistics reject oversized API bodies and cancel the stream", async () => {
+  let cancelled = false;
+  const response = new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode("{}")); },
+    cancel() { cancelled = true; }
+  }), { headers: { "content-length": String(16 * 1024 * 1024 + 1) } });
+  const env = loadHarness(async () => response);
+  await env.load();
+  assert.equal(env.state.error, true);
+  assert.equal(cancelled, true);
 });
 
 test("stale session data stays visible on refresh failure and legacy data is rejected", async () => {
@@ -288,7 +309,8 @@ test("statistics polling pauses for hidden documents, minimized windows and Sent
 test("execution distinguishes normal exit, fall-through, cancellation, and structured faults", async () => {
   const runtime = await readFile(new URL("../assets/js/app-modules/20-app-runtime.js", import.meta.url), "utf8");
   const start = runtime.indexOf("function postExecutionSuccess(");
-  const end = runtime.indexOf("let audioContext", start);
+  const end = runtime.indexOf("function clearInputPauseState(", start);
+  assert.ok(start >= 0 && end > start);
   const events = [];
   const context = { window: { WebMarsUsage: { track: (...args) => events.push(args) } }, translateText: (s) => s, postMarsSystemLine() {}, postRunSystemLine() {}, postMarsRaw() {}, formatDiagnosticMessage() {}, messagesPane: {} };
   vm.createContext(context);

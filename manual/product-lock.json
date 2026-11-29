@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "manual": {
     "name": "webmars-manual",
-    "version": "0.3.0"
+    "version": "0.3.1"
   },
   "product": {
     "name": "webmars",
-    "version": "0.7.4",
-    "verificationStatus": "verified",
-    "verifiedCommit": "32377560cd282b59060059085765bc3f427e3456",
-    "verifiedAt": "2026-11-13"
+    "version": "0.8.1",
+    "verificationStatus": "pending",
+    "verifiedCommit": null,
+    "verifiedAt": null
   },
   "catalogs": {
     "helpReference": {

@@ -5,6 +5,15 @@
   const MiB = 1024 * 1024;
   const imageTypes = ["image/png", "image/jpeg", "image/webp"];
 
+  async function isFeedbackEnabledResponse(response) {
+    if (!response?.ok) return false;
+    const readBoundedResponseText = registry.httpResponse?.readBoundedResponseText;
+    if (typeof readBoundedResponseText !== "function") throw new Error("Bounded HTTP response reader is unavailable.");
+    const rawText = await readBoundedResponseText(response, 64 * 1024);
+    if (!rawText) return false;
+    return JSON.parse(rawText)?.enabled === true;
+  }
+
   function createGate(prompt) {
     let time = 0, kind = "", signature = "", count = 0;
     function request() { if (time >= 10 * minute || count >= 3) prompt(); }
@@ -124,7 +133,7 @@
         const response = await scope.fetch(endpoint(), {
           credentials: "omit", redirect: "error", signal: AbortSignal.timeout(3000)
         });
-        if (!response.ok || !(await response.json()).enabled || shown || document.visibilityState !== "visible") return;
+        if (!(await isFeedbackEnabledResponse(response)) || shown || document.visibilityState !== "visible") return;
         nudge = document.createElement("aside");
         nudge.className = "feedback-nudge";
         nudge.setAttribute("aria-label", translate("Send feedback"));
@@ -174,5 +183,5 @@
     return { open, outcome: gate.outcome };
   }
 
-  registry.feedback = Object.freeze({ create, createGate });
+  registry.feedback = Object.freeze({ create, createGate, isFeedbackEnabledResponse });
 })();
