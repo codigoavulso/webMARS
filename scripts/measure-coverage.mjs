@@ -241,22 +241,58 @@ function measureFile(source, functions) {
   };
 }
 
-// V8 can report different sets of functions as it compiles a module lazily.
-// Compatible profiles contribute counts by index. For different function
-// counts the retained profile can omit paths covered only by another suite.
-function mergeFunctions(existing, incoming) {
-  if (!existing) return incoming.map((fn) => ({ ...fn, ranges: fn.ranges.map((range) => ({ ...range })) }));
-  if (existing.length !== incoming.length) {
-    // Different instrumentation of the same path: keep whichever saw more.
-    const score = (list) => list.reduce((sum, fn) => sum + fn.ranges.filter((range) => range.count > 0).length, 0);
-    return score(incoming) > score(existing) ? incoming : existing;
+// V8 can compile functions lazily and split their blocks differently across
+// runs. Add counts only when every interval of the function matches exactly.
+export class FunctionCoverageProfiles {
+  #functions = new Map();
+
+  add(functions) {
+    let rangeCount = 0;
+    for (const fn of functions) {
+      const ranges = fn.ranges;
+      if (!Array.isArray(ranges) || !ranges.length) throw new TypeError("Missing V8 function ranges.");
+      rangeCount += ranges.length;
+      if (rangeCount > MAX_COVERAGE_RANGE_COUNT) {
+        throw new RangeError(`Coverage input exceeds the ${MAX_COVERAGE_RANGE_COUNT}-range count limit.`);
+      }
+      const outer = ranges[0];
+      const functionKey = JSON.stringify([outer.startOffset, outer.endOffset, fn.functionName]);
+      let layouts = this.#functions.get(functionKey);
+      if (!layouts) {
+        layouts = new Map();
+        this.#functions.set(functionKey, layouts);
+      }
+      const layoutKey = JSON.stringify([fn.isBlockCoverage, ranges], ["startOffset", "endOffset"]);
+      const matching = layouts.get(layoutKey);
+      if (matching) {
+        ranges.forEach((range, index) => { matching.ranges[index].count += range.count; });
+      } else {
+        layouts.set(layoutKey, { ...fn, ranges: ranges.map(range => ({ ...range })) });
+      }
+    }
   }
-  existing.forEach((fn, index) => {
-    const other = incoming[index];
-    if (!other || fn.ranges.length !== other.ranges.length) return;
-    fn.ranges.forEach((range, rangeIndex) => { range.count += other.ranges[rangeIndex].count; });
-  });
-  return existing;
+
+  functions() {
+    const selected = [];
+    for (const layouts of this.#functions.values()) {
+      let best;
+      let bestScore = -1;
+      let bestKey;
+      for (const [key, fn] of layouts) {
+        const score = fn.ranges.reduce((count, range) => count + Number(range.count > 0), 0);
+        if (score > bestScore || (score === bestScore && (fn.ranges.length > best.ranges.length
+            || (fn.ranges.length === best.ranges.length && key < bestKey)))) {
+          best = fn;
+          bestScore = score;
+          bestKey = key;
+        }
+      }
+      selected.push(best);
+    }
+    // Use source order so equal-sized ranges are measured consistently.
+    return selected.sort((a, b) => a.ranges[0].startOffset - b.ranges[0].startOffset
+      || b.ranges[0].endOffset - a.ranges[0].endOffset || a.functionName.localeCompare(b.functionName));
+  }
 }
 
 async function collectRawCoverage() {
@@ -274,10 +310,15 @@ async function collectRawCoverage() {
       if (!script || typeof script.url !== "string" || !Array.isArray(script.functions)) continue;
       const path = normalizeCoveragePath(script.url, projectRoot);
       if (!isMeasured(path)) continue;
-      byPath.set(path, mergeFunctions(byPath.get(path), script.functions));
+      let profiles = byPath.get(path);
+      if (!profiles) {
+        profiles = new FunctionCoverageProfiles();
+        byPath.set(path, profiles);
+      }
+      profiles.add(script.functions);
     }
   }
-  return byPath;
+  return new Map(Array.from(byPath, ([path, profiles]) => [path, profiles.functions()]));
 }
 
 function formatPercent(value) {
@@ -350,9 +391,11 @@ This report states exactly what it measured:
 The application modules run through \`vm.runInContext\` in the test harness, so
 \`node --test --experimental-test-coverage\` reports nothing for them. These
 numbers come from raw V8 coverage instead, which does observe vm scripts.
-When V8 reports different function counts for the same file, the measurement
-keeps the profile with the most executed ranges. A path exercised only in a
-discarded profile can therefore appear uncovered.
+For each function, runs with identical block offsets contribute to the same
+counts. When V8 produces different block layouts, the report uses the layout
+with the most executed ranges, then the most detail. An offset-based ordering
+breaks remaining ties. A branch seen only in another layout can remain
+unreported. Counts from differently bounded blocks are never added together.
 
 Files not measured: generated reference data, translation catalogs, the loader
 bundle, build scripts and the tests themselves.

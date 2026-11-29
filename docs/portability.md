@@ -4,6 +4,12 @@
 reports in [evidence.md](evidence.md), this one records what a person actually
 ran, so it cannot be produced by a script.
 
+For 0.8.2, Chromium on Windows passed 31 scenarios against the checkout and
+31 against the release package. The scenarios include restoring a project
+after navigating away from the recycle bin, plus MIPS execution and backstep,
+Mini-C lazy loading, and a compact right-to-left layout. Cloud scenarios
+used simulated BackMars responses.
+
 For 0.8.1, Chromium 151 on Windows exercised both the source site and the
 release package. A desktop check (1360 × 900) and a mobile check (390 × 844)
 covered the Manual's search and chapter navigation. At 200% browser zoom,
