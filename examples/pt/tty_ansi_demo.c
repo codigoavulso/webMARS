@@ -43,11 +43,11 @@ int main(void) {
   tty_frame(2, 2, 44, 10);
 
   tty_move(4, 5);
-  tty_puts("webMARS TTY + ANSI demo");
+  tty_puts("Demonstracao TTY + ANSI no webMARS");
   tty_style_reset();
 
   tty_move(6, 5);
-  tty_puts("Prime qualquer tecla dentro da tool...");
+  tty_puts("Prime uma tecla no terminal...");
 
   {
     char key = tty_getchar();
@@ -59,7 +59,7 @@ int main(void) {
   }
 
   tty_move(12, 2);
-  tty_puts("Suporta cursor ANSI, clear screen, cores e box drawing.");
+  tty_puts("Move o cursor, limpa o ecra e desenha cores e molduras com ANSI.");
   tty_move(25, 1);
   return 0;
 }

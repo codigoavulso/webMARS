@@ -4,7 +4,7 @@
 
 int main(void) {
   int values[6] = {3, 5, 8, 2, 11, 13};   //صف مین کے فریم میں رہتی ہے۔
-  print_string("sum=");
+  print_string("majmua=");
   print_int(array_sum(values, 6));   //صف کو ایڈریس کے طور پر پاس کیا جاتا ہے، کاپی نہیں کیا جاتا ہے۔
   print_char(10);
   print_string("max=");

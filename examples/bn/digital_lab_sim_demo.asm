@@ -9,9 +9,9 @@
 #প্রোগ্রাম স্ক্যান কোড ডিকোড করে এবং চাপা কী মান (0..f) প্রদর্শন করে।
 
 .data
-msg0:   .asciiz "\n=== Digital Lab Sim demo ===\n"
-msg1:   .asciiz "Open Tools > Digital Lab Sim and click keypad buttons.\n"
-msg2:   .asciiz "Displaying pressed key value (0..f) on 7-segment.\n"
+msg0:   .asciiz "\n=== dijitala lyaba ===\n"
+msg1:   .asciiz "saranjama theke dijitala lyaba khule kipyade klika karuna.\n"
+msg2:   .asciiz "sata khandera pradarsake capa botamera mana dekha yaya (0..f).\n"
 segmap: .byte 0x3f,0x06,0x5b,0x4f,0x66,0x6d,0x7d,0x07,0x7f,0x6f,0x77,0x7c,0x39,0x5e,0x79,0x71
 
 .text

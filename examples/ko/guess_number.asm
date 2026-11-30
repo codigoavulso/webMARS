@@ -3,11 +3,11 @@
 #$s0 syscall 전체에서 비밀을 유지합니다. $s1는 루프 반복 전반에 걸친 시도를 계산합니다.
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== susja majhigi ===\n"
+prompt:     .asciiz "yesang susjaleul iblyeoghaseyo (1..100): "
+lowMsg:     .asciiz "neomu jagseubnida!\n"
+highMsg:    .asciiz "neomu keubnida!\n"
+winMsg:     .asciiz "jeongdab! sido hoes-su: "
 newline:    .asciiz "\n"
 
 .text

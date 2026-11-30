@@ -2,7 +2,7 @@
 #打印前 N 个数字。
 
 .data
-ask: .asciiz "How many Fibonacci terms? "
+ask: .asciiz "yao xian shi duo shao xiang fei bo na qi shu? "
 sep: .asciiz " "
 
 .text

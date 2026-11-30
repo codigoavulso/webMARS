@@ -3,11 +3,11 @@
 #$s0 menjaga rahasia di seluruh syscall; $s1 menghitung upaya di seluruh iterasi loop.
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== Tebak angka ===\n"
+prompt:     .asciiz "Masukkan tebakan (1..100): "
+lowMsg:     .asciiz "Terlalu kecil!\n"
+highMsg:    .asciiz "Terlalu besar!\n"
+winMsg:     .asciiz "Benar! Jumlah percobaan: "
 newline:    .asciiz "\n"
 
 .text

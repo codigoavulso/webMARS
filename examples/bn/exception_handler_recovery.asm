@@ -3,7 +3,7 @@
 #কারণ, EPC এবং BadVAddr, ত্রুটিপূর্ণ নির্দেশনা এড়িয়ে যায় এবং ERET দিয়ে ফিরে আসে।
 
 .data
-recovered:     .asciiz "Recovered from the exception.\n"
+recovered:     .asciiz "byatikramera para kaja abara suru hayeche.\n"
 cause_label:   .asciiz "Cause: "
 epc_label:     .asciiz "EPC: "
 badvaddr_label:.asciiz "BadVAddr: "

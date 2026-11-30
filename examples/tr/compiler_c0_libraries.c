@@ -11,15 +11,15 @@ int main(void) {
   rand_t b = init_rand(17);
   string rendered = string_join("hex=", int2hex(*parsed));   //int2hex sayıyı hata ayıklayıcının gösterdiği şekilde biçimlendirir
 
-  print("Parsed and formatted: ");
+  print("Ayristirilan ve bi\xE7imlendirilen: ");
   print(rendered);
   printchar('\n');
 
-  print("Token count: ");
+  print("Belirte\xE7 sayisi: ");
   printint(num_tokens("alpha beta gamma"));   //ayrıştırma kitaplığı metni manuel işaretçi çalışması olmadan böler
   printchar('\n');
 
-  print("Deterministic rand: ");
+  print("Belirlenimci rastgele deger: ");
   printbool(rand(a) == rand(b));
   printchar('\n');
   return 0;

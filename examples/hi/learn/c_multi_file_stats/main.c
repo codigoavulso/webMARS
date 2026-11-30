@@ -4,7 +4,7 @@
 
 int main(void) {
   int values[6] = {3, 5, 8, 2, 11, 13};   //सरणी मुख्य फ़्रेम में रहती है
-  print_string("sum=");
+  print_string("yoga=");
   print_int(array_sum(values, 6));   //सरणी को एक पते के रूप में पारित किया गया है, कॉपी नहीं किया गया है
   print_char(10);
   print_string("max=");

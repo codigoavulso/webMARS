@@ -11,15 +11,15 @@ int main(void) {
   rand_t b = init_rand(17);
   string rendered = string_join("hex=", int2hex(*parsed));   //int2hex نمبر کو فارمیٹ کرتا ہے جس طرح ڈیبگر اسے دکھاتا ہے۔
 
-  print("Parsed and formatted: ");
+  print("Parha aur sanwara: ");
   print(rendered);
   printchar('\n');
 
-  print("Token count: ");
+  print("Nishanon ki tadaad: ");
   printint(num_tokens("alpha beta gamma"));   //پارس لائبریری دستی پوائنٹر کے کام کے بغیر متن کو تقسیم کرتی ہے۔
   printchar('\n');
 
-  print("Deterministic rand: ");
+  print("Muayyan rand: ");
   printbool(rand(a) == rand(b));
   printchar('\n');
   return 0;

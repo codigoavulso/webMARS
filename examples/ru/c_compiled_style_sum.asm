@@ -2,7 +2,7 @@
 #Имитирует общий пролог/эпилог и локальные переменные в стеке.
 
 .data
-msg0: .asciiz "Result sumSquares(3,7) = "
+msg0: .asciiz "Rezul'tat sumSquares(3,7) = "
 
 .text
 main:

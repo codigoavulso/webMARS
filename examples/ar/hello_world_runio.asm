@@ -4,7 +4,7 @@
 
 .data
 #يقوم .asciiz بتخزين الأحرف المتبوعة بالفاصل الصفري المطلوب بواسطة syscall 4.
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "Marhaban ya webMARS! Run I/O ya'mal.\n"
 
 .text
 main:

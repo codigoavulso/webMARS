@@ -3,6 +3,10 @@
   if (!i18n || typeof i18n.registerLanguage !== "function") return;
 
   i18n.registerLanguage("vi",{
+    "ParkMgr parking garage on the DOS TTY": "Quản lý bãi đỗ xe ParkMgr trên TTY kiểu DOS",
+    "A member designator requires a struct initializer.": "Chỉ định thành viên theo tên đòi hỏi bộ khởi tạo cấu trúc.",
+    "Designated array initialization exceeds the compiler limit of 65536 scalar slots.": "Khởi tạo mảng theo chỉ số chỉ định vượt quá giới hạn 65536 vị trí vô hướng của trình biên dịch.",
+    "A scalar initializer cannot contain a designator.": "Bộ khởi tạo vô hướng không được chứa chỉ định thành viên hoặc chỉ số.",
     "Sessions with reports": "Phiên có báo cáo",
     "Activity reported in the selected period, including sessions started earlier.": "Hoạt động được báo cáo trong khoảng thời gian đã chọn, kể cả các phiên bắt đầu trước đó.",
     "Partial activity data: {count} older reports have no interval detail.": "Dữ liệu hoạt động chưa đầy đủ: {count} báo cáo cũ không có chi tiết theo khoảng thời gian.",

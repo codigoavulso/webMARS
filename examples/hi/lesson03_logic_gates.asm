@@ -10,9 +10,9 @@
 # मास्क `0xF0` आज़माएं।
 
         .data
-ma:     .asciiz "AND keeps the low nibble: "
-mo:     .asciiz "OR sets the low nibble:   "
-mx:     .asciiz "XOR flips the low nibble: "
+ma:     .asciiz "AND nicale 4 bita rakhata hai: "
+mo:     .asciiz "OR nicale 4 bita ko 1 karata hai:   "
+mx:     .asciiz "XOR nicale 4 bita palatata hai: "
         .text
         .globl main
 main:

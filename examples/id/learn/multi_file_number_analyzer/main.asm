@@ -12,15 +12,15 @@
 
 .data
 #Modul ini memiliki string yang dapat dilihat pengguna; modul pembantu memiliki data/kode pribadinya.
-title:         .asciiz "\n=== Multi-file number analyzer ===\n"
-hint:          .asciiz "This example uses 3 separate files assembled together.\n"
-prompt:        .asciiz "Enter a number [1..100] (0 to exit): "
-invalid_msg:   .asciiz "Please enter a value between 1 and 100.\n"
-result_prefix: .asciiz "Number "
-parity_prefix: .asciiz " is "
-prime_yes_msg: .asciiz " and it is prime.\n"
-prime_no_msg:  .asciiz " and it is not prime.\n"
-goodbye_msg:   .asciiz "Bye!\n"
+title:         .asciiz "\n=== Analisis bilangan dengan beberapa berkas ===\n"
+hint:          .asciiz "Contoh ini merakit tiga berkas sumber bersama-sama.\n"
+prompt:        .asciiz "Masukkan bilangan 1 sampai 100 (0 untuk keluar): "
+invalid_msg:   .asciiz "Masukkan nilai antara 1 dan 100.\n"
+result_prefix: .asciiz "Bilangan "
+parity_prefix: .asciiz " adalah "
+prime_yes_msg: .asciiz " dan termasuk bilangan prima.\n"
+prime_no_msg:  .asciiz " dan bukan bilangan prima.\n"
+goodbye_msg:   .asciiz "Sampai jumpa!\n"
 
 .text
 .globl main

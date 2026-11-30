@@ -2,8 +2,8 @@
 #IEEE-754 بٹ پیٹرن کو $f12 میں لکھتا ہے اور انہیں فلوٹ ویلیو کے طور پر پرنٹ کرتا ہے۔
 
 .data
-title:  .asciiz "\n=== Floating-point demo ===\n"
-label:  .asciiz "Value in $f12 = "
+title:  .asciiz "\n=== Ashariya adad ki misaal ===\n"
+label:  .asciiz "$f12 ki qeemat = "
 nl:     .asciiz "\n"
 values: .word 0x00000000, 0x3f800000, 0x40490fdb, 0xbf800000, 0x41200000, 0xc1200000   #خام IEEE 754 بٹ پیٹرن، اعشاریہ نمبر نہیں
 

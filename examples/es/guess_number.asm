@@ -3,11 +3,11 @@
 # $s0 conserva el secreto entre syscalls; $s1 cuenta intentos entre iteraciones.
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== Adivina el número ===\n"
+prompt:     .asciiz "Introduce un número (1..100): "
+lowMsg:     .asciiz "¡Demasiado bajo!\n"
+highMsg:    .asciiz "¡Demasiado alto!\n"
+winMsg:     .asciiz "¡Correcto! Número de intentos: "
 newline:    .asciiz "\n"
 
 .text

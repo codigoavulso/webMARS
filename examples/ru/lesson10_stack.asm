@@ -10,7 +10,7 @@
 # окончательное значение должно соответствовать его начальному значению.
 
         .data
-m1:     .asciiz "restored: "
+m1:     .asciiz "vosstanovleno: "
 sp2:    .asciiz " "
         .text
         .globl main

@@ -2,9 +2,9 @@
 #ٹولز کھولیں > BHT سمیلیٹر اور جڑیں۔
 
 .data
-msg0: .asciiz "\n=== Branch predictor demo ===\n"
-msg1: .asciiz "Running mixed taken/not-taken branches...\n"
-msg2: .asciiz "Done. Check precision in BHT Simulator.\n"
+msg0: .asciiz "\n=== Shaakh ki peshgoi ===\n"
+msg1: .asciiz "Kuch shaakhen li jati hain aur kuch nahin...\n"
+msg2: .asciiz "Mukammal. BHT Simulator mein durusti dekhen.\n"
 
 .text
 main:

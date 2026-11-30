@@ -4,7 +4,7 @@
 
 .data
 #.asciiz には、syscall 4 で必要なゼロ ターミネータが後に続く文字が格納されます。
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "Konnichiwa, webMARS! Nyushutsuryoku konsoru wa seijo desu.\n"
 
 .text
 main:

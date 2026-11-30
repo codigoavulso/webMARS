@@ -138,9 +138,9 @@ int main(void) {
   int right_box[1] = {0};
 
 
-  tty_puts("TTY calculator ready.");
+  tty_puts("Calcolatrice TTY pronta.");
   tty_newline();
-  tty_puts("Use +, -, *, /   |   q quits");
+  tty_puts("Usa +, -, *, / ; q per uscire");
   tty_newline();
   tty_newline();
 
@@ -148,19 +148,19 @@ int main(void) {
     tty_puts("calc> ");
     int len = read_line(line, 64);
     if (len == 1 && (line[0] == 113 || line[0] == 81)) {
-      tty_puts("Bye.");
+      tty_puts("Arrivederci.");
       tty_newline();
       return 0;
     }
 
     if (!parse_expression(line, left_box, op_box, right_box)) {
-      tty_puts("Invalid format. Use: a + b");
+      tty_puts("Formato non valido. Esempio: a + b");
       tty_newline();
       continue;
     }
 
     if (op_box[0] == 47 && right_box[0] == 0) {
-      tty_puts("Division by zero is not allowed.");
+      tty_puts("Non e possibile dividere per zero.");
       tty_newline();
       continue;
     }

@@ -3,6 +3,10 @@
   if (!i18n || typeof i18n.registerLanguage !== "function") return;
 
   i18n.registerLanguage("fa",{
+    "ParkMgr parking garage on the DOS TTY": "مدیریت پارکینگ ParkMgr در پایانهٔ TTY به سبک DOS",
+    "A member designator requires a struct initializer.": "تعیین عضو با نام به یک مقداردهندهٔ اولیهٔ ساختار نیاز دارد.",
+    "Designated array initialization exceeds the compiler limit of 65536 scalar slots.": "مقداردهی اولیهٔ آرایه با تعیین اندیس از حد کامپایلر، یعنی 65536 جایگاه اسکالر، فراتر می‌رود.",
+    "A scalar initializer cannot contain a designator.": "مقداردهندهٔ اولیهٔ اسکالر نمی‌تواند شامل تعیین‌کنندهٔ عضو یا اندیس باشد.",
     "Sessions with reports": "نشست‌های دارای گزارش",
     "Activity reported in the selected period, including sessions started earlier.": "فعالیت گزارش‌شده در بازه انتخاب‌شده، از جمله نشست‌هایی که پیش‌تر آغاز شده‌اند.",
     "Partial activity data: {count} older reports have no interval detail.": "داده‌های فعالیت ناقص است: {count} گزارش قدیمی جزئیات بازه زمانی ندارند.",

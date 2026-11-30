@@ -4,9 +4,9 @@
 #Zeichnet einen beweglichen horizontalen Balken mit wechselnden Farben.
 
 .data
-msg0: .asciiz "\n=== Bitmap Display demo ===\n"
-msg1: .asciiz "Open Tools > Bitmap Display and connect to MIPS.\n"
-msg2: .asciiz "Drawing animated color bars at 0x10010000...\n"
+msg0: .asciiz "\n=== Bitmap-Anzeige ===\n"
+msg1: .asciiz "Bitmap-Anzeige unter Werkzeuge öffnen und mit MIPS verbinden.\n"
+msg2: .asciiz "Animierte Farbbalken werden bei 0x10010000 gezeichnet...\n"
 
 .text
 main:

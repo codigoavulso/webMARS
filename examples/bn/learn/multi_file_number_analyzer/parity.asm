@@ -3,8 +3,8 @@
 #আউটপুট: $v0 = "জোড়" বা "বিজোড়" বার্তার ঠিকানা
 
 .data
-even_msg: .asciiz "even"
-odd_msg:  .asciiz "odd"
+even_msg: .asciiz "jora"
+odd_msg:  .asciiz "bijora"
 
 .text
 .globl get_parity_message

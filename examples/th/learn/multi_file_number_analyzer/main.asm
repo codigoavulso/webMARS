@@ -12,15 +12,15 @@
 
 .data
 #โมดูลนี้เป็นเจ้าของสตริงที่ผู้ใช้ต้องเผชิญ โมดูลตัวช่วยเป็นเจ้าของข้อมูล/รหัสส่วนตัว
-title:         .asciiz "\n=== Multi-file number analyzer ===\n"
-hint:          .asciiz "This example uses 3 separate files assembled together.\n"
-prompt:        .asciiz "Enter a number [1..100] (0 to exit): "
-invalid_msg:   .asciiz "Please enter a value between 1 and 100.\n"
-result_prefix: .asciiz "Number "
-parity_prefix: .asciiz " is "
-prime_yes_msg: .asciiz " and it is prime.\n"
-prime_no_msg:  .asciiz " and it is not prime.\n"
-goodbye_msg:   .asciiz "Bye!\n"
+title:         .asciiz "\n=== Wikhro tua lekh chak lai faem ===\n"
+hint:          .asciiz "Tuayang ni prakop duai 3 faem thi prakop khao duai kan.\n"
+prompt:        .asciiz "Sai tua lekh [1..100] (0 phuea ok): "
+invalid_msg:   .asciiz "Karuna sai kha rawang 1 thueng 100.\n"
+result_prefix: .asciiz "Tua lekh "
+parity_prefix: .asciiz " pen "
+prime_yes_msg: .asciiz " lae pen chamnuan chapho.\n"
+prime_no_msg:  .asciiz " lae mai pen chamnuan chapho.\n"
+goodbye_msg:   .asciiz "La kon!\n"
 
 .text
 .globl main

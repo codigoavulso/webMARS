@@ -11,15 +11,15 @@ int main(void) {
   rand_t b = init_rand(17);
   string rendered = string_join("hex=", int2hex(*parsed));   // int2hex formatea el número como lo muestra el depurador
 
-  print("Parseo y formato: ");
+  print("Valor analizado y formateado: ");
   print(rendered);
   printchar('\n');
 
-  print("Numero de tokens: ");
+  print("N\xFAmero de tokens: ");
   printint(num_tokens("alpha beta gamma"));   // la biblioteca parse divide texto sin manejar punteros a mano
   printchar('\n');
 
-  print("Rand deterministico: ");
+  print("Secuencias seudoaleatorias iguales: ");
   printbool(rand(a) == rand(b));
   printchar('\n');
   return 0;

@@ -3,9 +3,9 @@
 #พิมพ์บริเวณแป้นพิมพ์ด้านล่าง อักขระจะถูกสะท้อนไปยังพื้นที่แสดงผลด้านบน
 
 .data
-msg0: .asciiz "\n=== Keyboard/Display MMIO demo ===\n"
-msg1: .asciiz "Open Tools > Keyboard and Display MMIO Simulator and connect to MIPS.\n"
-msg2: .asciiz "Typed characters will be echoed by MMIO transmitter.\n"
+msg0: .asciiz "\n=== Satit paen phim lae cho phan MMIO ===\n"
+msg1: .asciiz "Poet Tools > Keyboard and Display MMIO Simulator laeo chueam to kap MIPS.\n"
+msg2: .asciiz "Tua song MMIO cha sadaeng tua akson thi phim klap ma.\n"
 
 .text
 main:

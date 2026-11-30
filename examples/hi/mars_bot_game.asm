@@ -5,13 +5,13 @@
 #टी = टॉगल ट्रेल, एक्स = रुकें, क्यू = छोड़ें
 
 .data
-intro0: .asciiz "\n=== Mars Bot demo ===\n"
-intro1: .asciiz "Commands: w/a/s/d move, t toggle trail, x stop, q quit\n"
-prompt: .asciiz "Command> "
+intro0: .asciiz "\n=== Mars Bot ka udaharana ===\n"
+intro1: .asciiz "w/a/s/d calem, t patha badalem, x rukem, q bahara ja'em\n"
+prompt: .asciiz "adesa> "
 posX:   .asciiz "  X="
 posY:   .asciiz " Y="
-trailOn:.asciiz "Trail ON\n"
-trailOff:.asciiz "Trail OFF\n"
+trailOn:.asciiz "patha calu\n"
+trailOff:.asciiz "patha banda\n"
 nl:     .asciiz "\n"
 
 .text

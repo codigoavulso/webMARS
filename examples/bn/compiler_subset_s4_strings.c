@@ -7,12 +7,12 @@ int main(void) {
   string joined = string_join("web", string_fromchar(suffix));   //স্ট্রিংগুলি স্তূপে তৈরি করা হয়, রেজিস্টারে নয়
   bool matches = string_equal(joined, "webM");   //টেক্সট তুলনা মানে বাইট দ্বারা বাইট তুলনা করা
 
-  print("Joined string: ");
+  print("sanyukta strim: ");
   print(joined);
   printchar('!');
   printchar('\n');
 
-  print("Matches expected: ");
+  print("pratyasita manera sange mila: ");
   printbool(matches);   //একটি বুল এখনও একটি শব্দ: 0 বা 1
   printchar('\n');
   return 0;

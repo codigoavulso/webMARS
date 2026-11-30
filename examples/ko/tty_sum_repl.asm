@@ -4,9 +4,9 @@
 #예: 3 + 4
 
 .data
-msg_banner: .asciiz "TTY calculator ready. Type: a + b"
+msg_banner: .asciiz "TTY gyesangi junbi wanlyo. iblyeog: a + b"
 msg_prompt: .asciiz "calc> "
-msg_err:    .asciiz "Invalid format. Use: 3 + 4"
+msg_err:    .asciiz "hyeongsig olyu. ye: 3 + 4"
 txt_plus:   .asciiz " + "
 txt_eq:     .asciiz " = "
 

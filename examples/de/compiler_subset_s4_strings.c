@@ -7,12 +7,12 @@ int main(void) {
   string joined = string_join("web", string_fromchar(suffix));   //Zeichenfolgen werden im Heap erstellt, nicht in Registern
   bool matches = string_equal(joined, "webM");   //Text zu vergleichen bedeutet, Byte für Byte zu vergleichen
 
-  print("Joined string: ");
+  print("Verkettete Zeichenfolge: ");
   print(joined);
   printchar('!');
   printchar('\n');
 
-  print("Matches expected: ");
+  print("Entspricht der Erwartung: ");
   printbool(matches);   //Ein Bool ist immer noch ein Wort: 0 oder 1
   printchar('\n');
   return 0;

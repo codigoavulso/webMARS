@@ -2,7 +2,7 @@
 #처음 N개 숫자를 인쇄합니다.
 
 .data
-ask: .asciiz "How many Fibonacci terms? "
+ask: .asciiz "pibonachi suyeol-eul myeoch hangkkaji pyosihalkkayo? "
 sep: .asciiz " "
 
 .text

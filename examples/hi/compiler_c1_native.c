@@ -21,24 +21,24 @@ int apply(binary_op operation, int left, int right) {
 
 int main(int argc, char** argv) {
   binary_op operation = add;
-  char* operation_name = "add";
+  char* operation_name = "jora";
 
   if (argc > 0 && strcmp(argv[0], "mul") == 0) {
     operation = multiply;
-    operation_name = "multiply";
+    operation_name = "guna";
   }
 
-  char buffer[24] = "byte";
-  strcat(buffer, "-addressed");
+  char buffer[32] = "byte se";
+  strcat(buffer, " pata nirdharit");
   int stored = 42;
   void* generic = (void*)&stored;
   int* recovered = (int*)generic;
 
   printf("argc=%d\n", argc);
   if (argc > 0) printf("argv[0]=%s\n", argv[0]);
-  printf("operation=%s\n", operation_name);
-  printf("result=%d\n", apply(operation, 6, 7));
-  printf("buffer=%s length=%d\n", buffer, (int)strlen(buffer));
-  printf("void pointer value=%d\n", *recovered);
+  printf("sankriya=%s\n", operation_name);
+  printf("parinama=%d\n", apply(operation, 6, 7));
+  printf("bafara=%s lamba'i=%d\n", buffer, (int)strlen(buffer));
+  printf("void po'intara se mana=%d\n", *recovered);
   return 0;
 }

@@ -2,7 +2,7 @@
 // El compilador convierte estos helpers en las mismas syscalls MIPS usadas por Assembly.
 int main(void) {
   // Los literales string se emiten en data con un byte cero final.
-  print_string("Hola desde C en webMARS!");
+  print_string("\xA1Hola desde C en webMARS!");
   // ASCII 10 es line feed; print_char emite exactamente un carácter.
   print_char(10);
   // Retornar desde main produce una salida limpia del programa.

@@ -2,7 +2,7 @@
 //Kompiler menurunkan pembantu ini ke syscall cetak MIPS yang sama yang digunakan oleh Majelis.
 int main(void) {
   //Literal string dipancarkan di segmen data dengan byte nol di belakangnya.
-  print_string("Hello from C on webMARS!");
+  print_string("Halo dari C di webMARS!");
   //ASCII 10 adalah umpan baris; print_char memancarkan tepat satu karakter.
   print_char(10);
   //Kembali dari main menjadi jalan keluar program yang bersih.

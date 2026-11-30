@@ -2,7 +2,7 @@
 #スタック上の共通のプロローグ/エピローグおよびローカル変数をシミュレートします。
 
 .data
-msg0: .asciiz "Result sumSquares(3,7) = "
+msg0: .asciiz "sumSquares(3,7) no kekka = "
 
 .text
 main:

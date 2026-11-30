@@ -4,7 +4,7 @@
 
 .data
 #.asciiz stocke les caractères suivis du terminateur zéro requis par l'appel système 4.
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "Bonjour, webMARS ! La console d'exécution fonctionne.\n"
 
 .text
 main:

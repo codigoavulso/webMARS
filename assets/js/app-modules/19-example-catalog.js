@@ -97,6 +97,7 @@
       minSubset,
       languages,
       files,
+      localizedStrings: entry.localizedStrings === true,
       id: String(entry.id || relativePath || label).trim() || relativePath || label
     };
   }
@@ -107,7 +108,7 @@
   }) {
     const entries = [];
     const exampleVariantCache = new Map();
-    const sharedExampleCommentCatalogs = new Map();
+    const sharedCatalogs = new Map();
     let defaultLanguage = "en";
     let manifestLanguages = [defaultLanguage];
     let sharedCommentIndex;
@@ -138,15 +139,15 @@
       return `${example?.id || example?.path || example?.label || "example"}::${currentLanguage()}`;
     }
 
-    function loadExampleCommentFile(path) {
-      if (!sharedExampleCommentCatalogs.has(path)) {
+    function loadSharedCatalog(path) {
+      if (!sharedCatalogs.has(path)) {
         const request = loadTextResource(path).then(JSON.parse).catch(error => {
-          sharedExampleCommentCatalogs.delete(path);
+          sharedCatalogs.delete(path);
           throw error;
         });
-        sharedExampleCommentCatalogs.set(path, request);
+        sharedCatalogs.set(path, request);
       }
-      return sharedExampleCommentCatalogs.get(path);
+      return sharedCatalogs.get(path);
     }
 
     async function loadSharedExampleComments(language) {
@@ -154,8 +155,8 @@
       try {
         const indexPath = sharedCommentIndex;
         const [catalog, ids] = await Promise.all([
-          loadExampleCommentFile(`./examples/${language}/shared-comments.json`),
-          indexPath ? loadExampleCommentFile(toExampleResourcePath(indexPath)).catch(() => null) : null
+          loadSharedCatalog(`./examples/${language}/shared-comments.json`),
+          indexPath ? loadSharedCatalog(toExampleResourcePath(indexPath)).catch(() => null) : null
         ]);
         if (catalog.byId && !ids) return null;
         return { translations: catalog.byId || catalog, ids: catalog.byId ? ids : null };
@@ -164,25 +165,90 @@
       }
     }
 
-    function localizeSharedAssembly(source, catalog) {
+    function translatedComment(comment, catalog) {
+      const text = comment.trim();
+      const key = catalog.ids ? catalog.ids[text] : text;
+      if (!key || !Object.hasOwn(catalog.translations, key)) return comment;
+      const translation = catalog.translations[key];
+      if (typeof translation !== "string" || !translation.trim() || /[\r\n\u2028\u2029]/.test(translation)) return comment;
+      return comment.replace(/\S(?:[\s\S]*\S)?/, () => translation);
+    }
+
+    function runtimeLiteral(original, key, strings) {
+      if (!strings || !Object.hasOwn(strings, key)) return original;
+      const value = strings[key];
+      // Translation values are single source-literal bodies. They cannot close
+      // the enclosing quote, introduce control bytes, or change a printf argument.
+      if (typeof value !== "string" || !value.length || value.includes("??/")
+          || !/^(?:[^"\\\x00-\x1f\x7f\u2028\u2029]|\\["'\\abfnrtv0-7x])*$/u.test(value)) return original;
+      const signature = text => (text.match(/\\(?:x[\da-fA-F]+|[0-7]{1,3}|[^"'\\])|%(?:%|[+#0-]*\d*(?:\.\d+)?(?:hh|ll|[hljztL])?[cdiufFeEgGosxXpn])/g) || []).join("|");
+      return signature(original) === signature(value) ? value : original;
+    }
+
+    function localizeSharedAssembly(source, catalog, strings) {
       return source.replace(/[^\r\n]+/g, (line) => {
         // Follow the assembler's quote rules so a "#" inside a string stays data.
         const code = stripComment(line);
-        if (code.length === line.length) return line;
-        const comment = line.slice(code.length + 1);
-        const original = comment.trim();
-        const key = catalog.ids ? catalog.ids[original] : original;
-        if (!Object.hasOwn(catalog.translations, key)) return line;
-        const translation = catalog.translations[key];
-        if (typeof translation !== "string" || /[\r\n]/.test(translation)) return line;
-        return `${code}#${comment.match(/^\s*/)[0]}${translation}`;
+        const suffix = line.slice(code.length);
+        const localized = strings ? code.replace(
+          /^(\s*([A-Za-z_.$][\w.$]*):\s*\.asciiz?\s+")((?:\\.|[^"\\])*)("\s*)$/i,
+          (_, head, label, body, tail) => head + runtimeLiteral(body, label, strings) + tail
+        ) : code;
+        return localized + (catalog && suffix ? "#" + translatedComment(suffix.slice(1), catalog) : suffix);
       });
+    }
+
+    function localizeSharedC(source, catalog, strings) {
+      // C joins continued lines before recognizing strings and comments. Keep
+      // the original offsets so the editor retains every macro and line break.
+      const splices = [];
+      let removed = 0;
+      const logical = source.replace(/\\(?:\r\n|[\r\n])/g, (splice, offset) => {
+        splices.push({ offset: offset - removed, width: splice.length });
+        removed += splice.length;
+        return "";
+      });
+      const tokens = /\bPM_TEXT(\s*\(\s*")((?:\\[^\r\n]|[^"\\\r\n])*)("\s*\))|"(?:\\[^\r\n]|[^"\\\r\n])*"?|'(?:\\[^\r\n]|[^'\\\r\n])*'?|\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\r\n]*/g;
+      let result = "", copied = 0, nextSplice = 0, shift = 0;
+      for (const token of logical.matchAll(tokens)) {
+        let replacement;
+        if (token[1] !== undefined) {
+          const translated = runtimeLiteral(token[2], token[2], strings);
+          if (translated === token[2]) continue;
+          replacement = "PM_TEXT" + token[1] + translated + token[3];
+        } else {
+          if (!catalog || !token[0].startsWith("//")) continue;
+          const original = token[0].slice(2);
+          if (/^\s*(?:@|#use\b)/.test(original)) continue;
+          const translated = translatedComment(original, catalog);
+          // A translation cannot turn a note into a contract or splice the next line.
+          if (translated === original || /^\s*@|(?:\\|\?\?\/)\s*$/.test(translated)) continue;
+          replacement = "//" + translated;
+        }
+        while (nextSplice < splices.length && splices[nextSplice].offset <= token.index) {
+          shift += splices[nextSplice++].width;
+        }
+        const start = token.index + shift;
+        if (!source.startsWith(token[0], start)) continue;
+        result += source.slice(copied, start) + replacement;
+        copied = start + token[0].length;
+      }
+      return result + source.slice(copied);
     }
 
     async function loadExampleVariant(example, language) {
       const files = Array.isArray(example?.files) ? example.files : [];
-      const sharedComments = files.some((file) => file.shared === true)
-        ? await loadSharedExampleComments(language) : null;
+      const [sharedComments, strings] = await Promise.all([
+        files.some((file) => file.shared === true) ? loadSharedExampleComments(language) : null,
+        example.localizedStrings && language
+          ? loadSharedCatalog(`./examples/${language}/runtime-strings.json`).then(catalog => {
+            const strings = catalog[example.id];
+            if (!Object.hasOwn(catalog, example.id) || !strings || typeof strings !== "object" || Array.isArray(strings)) {
+              throw new Error("Missing example strings: " + example.id);
+            }
+            return Object.keys(strings).length ? strings : null;
+          }) : null
+      ]);
       const loadedFiles = [];
       for (const file of files) {
         const logicalPath = normalizeExampleRelativePath(file.path);
@@ -204,8 +270,9 @@
           candidatePath = sharedPath;
           source = await loadTextResource(candidatePath);
         }
-        if (sharedComments && file.shared === true && /\.(?:asm|s)$/i.test(logicalPath)) {
-          source = localizeSharedAssembly(source, sharedComments);
+        if ((sharedComments || strings) && file.shared === true) {
+          if (/\.(?:asm|s)$/i.test(logicalPath)) source = localizeSharedAssembly(source, sharedComments, strings);
+          if (/\.(?:c|c0|h)$/i.test(logicalPath)) source = localizeSharedC(source, sharedComments, strings);
         }
         loadedFiles.push({
           path: candidatePath,
@@ -238,7 +305,8 @@
       const languages = normalizeExampleLanguageList(example?.languages).length
         ? buildExampleLanguageOrder(example)
         : [];
-      for (const language of [...languages, null]) {
+      const candidates = example.localizedStrings ? languages.filter(language => example.languages.includes(language)) : languages;
+      for (const language of [...candidates, null]) {
         try {
           const variant = await loadExampleVariant(example, language);
           exampleVariantCache.set(cacheKey, { language });

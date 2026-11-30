@@ -12,15 +12,15 @@
 
 .data
 #Ten moduł posiada ciągi znaków widoczne dla użytkownika; moduły pomocnicze posiadają swoje prywatne dane/kod.
-title:         .asciiz "\n=== Multi-file number analyzer ===\n"
-hint:          .asciiz "This example uses 3 separate files assembled together.\n"
-prompt:        .asciiz "Enter a number [1..100] (0 to exit): "
-invalid_msg:   .asciiz "Please enter a value between 1 and 100.\n"
-result_prefix: .asciiz "Number "
-parity_prefix: .asciiz " is "
-prime_yes_msg: .asciiz " and it is prime.\n"
-prime_no_msg:  .asciiz " and it is not prime.\n"
-goodbye_msg:   .asciiz "Bye!\n"
+title:         .asciiz "\n=== Analiza liczb w wielu plikach ===\n"
+hint:          .asciiz "W tym przykladzie trzy pliki sa asemblowane razem.\n"
+prompt:        .asciiz "Podaj liczbe od 1 do 100 (0 konczy): "
+invalid_msg:   .asciiz "Podaj wartosc z zakresu od 1 do 100.\n"
+result_prefix: .asciiz "Liczba "
+parity_prefix: .asciiz " jest "
+prime_yes_msg: .asciiz " i jest liczba pierwsza.\n"
+prime_no_msg:  .asciiz " i nie jest liczba pierwsza.\n"
+goodbye_msg:   .asciiz "Do widzenia!\n"
 
 .text
 .globl main

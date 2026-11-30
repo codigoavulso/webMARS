@@ -8,36 +8,36 @@ int main(void) {
   };
   int read_back[32];
 
-  puts("=== stdio file roundtrip ===");
+  puts("=== stdio ile dosya yazma ve okuma ===");
 
   //Dosya işlevleri başarı durumunda >= 0, başarısızlık durumunda negatif bir değer döndürür.
   int writer = fopen_write("stdio_demo.txt");
   if (writer < 0) {
-    puts("Could not open file for writing.");
+    puts("Dosya yazmak i\xE7in a\xE7ilamadi.");
     return 0;
   }
 
   //17 adet tek baytlık öğe yazın; sonlandırıcı kasıtlı olarak yazılmamıştır.
   int written = fwrite(payload, 1, 17, writer);
   fclose(writer);
-  printf("Bytes written: ");
+  printf("Yazilan bayt: ");
   print_int(written);
   print_char(10);
 
   int reader = fopen_read("stdio_demo.txt");
   if (reader < 0) {
-    puts("Could not open file for reading.");
+    puts("Dosya okumak i\xE7in a\xE7ilamadi.");
     return 0;
   }
 
   //SEEK_SET dosyanın başlangıcına göre 6 ofsetini yapar.
-  printf("fseek to byte 6 result: ");
+  printf("6. bayta fseek sonucu: ");
   print_int(fseek(reader, 6, SEEK_SET));
   print_char(10);
-  printf("ftell after seek: ");
+  printf("Konumlandirma sonrasi ftell: ");
   print_int(ftell(reader));
   print_char(10);
-  printf("First character after seek: ");
+  printf("Konumlandirma sonrasi ilk karakter: ");
   putchar(fgetc(reader));
   print_char(10);
   fclose(reader);
@@ -45,29 +45,29 @@ int main(void) {
   //Yükün tamamını okumadan önce imleci sıfırlamak için yeniden açın.
   reader = fopen_read("stdio_demo.txt");
   int read_count = fread(read_back, 1, 31, reader);
-  printf("Bytes read: ");
+  printf("Okunan bayt: ");
   print_int(read_count);
   print_char(10);
 
-  printf("ftell after read: ");
+  printf("Okuma sonrasi ftell: ");
   print_int(ftell(reader));
   print_char(10);
 
   //EOF/hata bayrakları akışa aittir ve clearerr her iki göstergeyi de sıfırlar.
-  printf("feof flag: ");
+  printf("feof bayragi: ");
   print_int(feof(reader));
   print_char(10);
 
-  printf("ferror flag: ");
+  printf("ferror bayragi: ");
   print_int(ferror(reader));
   print_char(10);
 
   clearerr(reader);
-  printf("feof after clearerr: ");
+  printf("clearerr sonrasi feof: ");
   print_int(feof(reader));
   print_char(10);
 
-  puts("File contents:");
+  puts("Dosya i\347erigi:");
   int i = 0;
   while (i < read_count) {
     //fread geçerli bayt sayısını bildirir, dolayısıyla burada dize sonlandırıcıya gerek yoktur.

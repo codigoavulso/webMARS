@@ -3,11 +3,11 @@
 #$s0 راز را در سراسر syscals حفظ می‌کند. $s1 تلاش‌ها را در تکرارهای حلقه شمارش می‌کند.
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== Adad ra hads bezanid ===\n"
+prompt:     .asciiz "Hadse khod ra vared konid (1..100): "
+lowMsg:     .asciiz "Kheili kam ast!\n"
+highMsg:    .asciiz "Kheili ziyad ast!\n"
+winMsg:     .asciiz "Dorost! Tedade talashha: "
 newline:    .asciiz "\n"
 
 .text

@@ -7,9 +7,9 @@
 # 比较十六进制的三个结果，然后尝试使用掩码 `0xF0` 处理下一组四位。
 
         .data
-ma:     .asciiz "AND keeps the low nibble: "
-mo:     .asciiz "OR sets the low nibble:   "
-mx:     .asciiz "XOR flips the low nibble: "
+ma:     .asciiz "AND bao liu di si wei:  "
+mo:     .asciiz "OR jiang di si wei zhi yi:    "
+mx:     .asciiz "XOR fan zhuan di si wei:  "
         .text
         .globl main
 main:

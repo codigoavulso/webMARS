@@ -2,8 +2,8 @@
 #Menulis pola bit IEEE-754 ke dalam $f12 dan mencetaknya sebagai nilai float.
 
 .data
-title:  .asciiz "\n=== Floating-point demo ===\n"
-label:  .asciiz "Value in $f12 = "
+title:  .asciiz "\n=== Demo titik mengambang ===\n"
+label:  .asciiz "Nilai dalam $f12 = "
 nl:     .asciiz "\n"
 values: .word 0x00000000, 0x3f800000, 0x40490fdb, 0xbf800000, 0x41200000, 0xc1200000   #mentah IEEE pola 754 bit, bukan angka desimal
 

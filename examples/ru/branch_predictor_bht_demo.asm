@@ -2,9 +2,9 @@
 #Откройте Инструменты > BHT Симулятор и подключитесь.
 
 .data
-msg0: .asciiz "\n=== Branch predictor demo ===\n"
-msg1: .asciiz "Running mixed taken/not-taken branches...\n"
-msg2: .asciiz "Done. Check precision in BHT Simulator.\n"
+msg0: .asciiz "\n=== Predskazanie perehodov ===\n"
+msg1: .asciiz "Vypolnautsa perehody s raznymi ishodami...\n"
+msg2: .asciiz "Gotovo. Prover'te tocnost' v simulatore BHT.\n"
 
 .text
 main:

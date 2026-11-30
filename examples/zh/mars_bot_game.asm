@@ -5,13 +5,13 @@
 #t = 切换轨迹，x = 停止，q = 退出
 
 .data
-intro0: .asciiz "\n=== Mars Bot demo ===\n"
-intro1: .asciiz "Commands: w/a/s/d move, t toggle trail, x stop, q quit\n"
-prompt: .asciiz "Command> "
+intro0: .asciiz "\n=== Mars Bot yan shi ===\n"
+intro1: .asciiz "w/a/s/d yi dong, t qie huan gui ji, x ting zhi, q tui chu\n"
+prompt: .asciiz "ming ling> "
 posX:   .asciiz "  X="
 posY:   .asciiz " Y="
-trailOn:.asciiz "Trail ON\n"
-trailOff:.asciiz "Trail OFF\n"
+trailOn:.asciiz "gui ji yi kai qi\n"
+trailOff:.asciiz "gui ji yi guan bi\n"
 nl:     .asciiz "\n"
 
 .text

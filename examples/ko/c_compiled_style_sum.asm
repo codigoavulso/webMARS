@@ -2,7 +2,7 @@
 #스택의 공통 프롤로그/에필로그 및 지역 변수를 시뮬레이션합니다.
 
 .data
-msg0: .asciiz "Result sumSquares(3,7) = "
+msg0: .asciiz "sumSquares(3,7) gyeolgwa = "
 
 .text
 main:

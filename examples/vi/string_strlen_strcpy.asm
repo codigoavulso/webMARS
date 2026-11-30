@@ -3,10 +3,10 @@
 #Chúng là các hàm lá nên không cần lưu $ra vào ngăn xếp.
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "Hop ngu MIPS cho webMARS"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "Do dài(src) = "
+msg1: .asciiz "\nVan ban dã sao chép: "
 
 .text
 main:

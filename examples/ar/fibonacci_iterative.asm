@@ -2,7 +2,7 @@
 #طباعة أرقام N الأولى.
 
 .data
-ask: .asciiz "How many Fibonacci terms? "
+ask: .asciiz "Kam haddan turid min mutataliyat Fibonacci? "
 sep: .asciiz " "
 
 .text

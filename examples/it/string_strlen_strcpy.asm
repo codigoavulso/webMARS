@@ -3,10 +3,10 @@
 #Sono funzioni foglia, quindi non è necessario salvare $ra nello stack.
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "Assembly MIPS per webMARS"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "Lunghezza(src) = "
+msg1: .asciiz "\nTesto copiato: "
 
 .text
 main:

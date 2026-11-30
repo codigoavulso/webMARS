@@ -9,8 +9,8 @@
 # रजिस्टरों में `0xFFFFFFFB` का निरीक्षण करें।
 
         .data
-m1:     .asciiz "zero minus 5 = "
-m2:     .asciiz "invert bits of 5, add 1 = "
+m1:     .asciiz "sun'ya ghata 5 = "
+m2:     .asciiz "5 ke bita palatem aura 1 jorem = "
         .text
         .globl main
 main:

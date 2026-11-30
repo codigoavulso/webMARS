@@ -6,34 +6,34 @@ int main(void) {
   int line[64];
   int value[1] = {0};
 
-  puts("=== stdio line parse ===");
-  puts("Type a line that starts with an integer (example: 42 apples).");
+  puts("=== Razbor stroki v stdio ===");
+  puts("Vvedite stroku, nacinausuusa s celogo cisla (primer: 42 abloka).");
   printf("> ");
 
   //fgets возвращает количество прочитанных байтов или неположительное значение в конце ввода.
   int len = fgets(line, 64, stdin_fd);
   if (len <= 0) {
-    puts("Input ended before a line was read.");
+    puts("Vvod zaversilsa do ctenia stroki.");
     return 0;
   }
 
   //sscanf возвращает количество успешно преобразованных полей.
   if (sscanf(line, "%d", value) == 1) {
-    printf("Parsed integer: ");
+    printf("Procitano celoe cislo: ");
     print_int(value[0]);
     print_char(10);
   } else {
-    puts("No integer found at line start.");
+    puts("V nacale stroki net celogo cisla.");
   }
 
   //Продемонстрируйте работу ungetc, прочитав один символ дважды.
-  puts("Now type one character:");
+  puts("Teper' vvedite odin simvol:");
   int ch = fgetc(stdin_fd);
   if (ch != EOF) {
     //ungetc возвращает один байт назад, поэтому следующий fgetc обрабатывает тот же байт.
     ungetc(ch, stdin_fd);
     int again = fgetc(stdin_fd);
-    printf("Read twice (same code expected): ");
+    printf("Dva ctenia (ozidaetsa odin i tot ze kod): ");
     print_int(ch);
     printf(" / ");
     print_int(again);

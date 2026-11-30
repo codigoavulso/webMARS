@@ -15,21 +15,21 @@ int main(void) {
   args_t remaining = args_parse();
 
   if (remaining == NULL) {
-    print_string("Invalid argument list.\n");
+    print_string("Hikisu risuto ga muko desu.\n");
     return 0;
   }
 
-  print_string("name=");
+  print_string("namae=");
   print_string(name);
   print_char(10);
-  print_string("repeat=");
+  print_string("kurikaeshi kaisu=");
   print_int(repeat);
   print_char(10);
-  print_string("verbose=");
+  print_string("shosai=");
   if (verbose) print_string("true\n");
   else print_string("false\n");
 
-  print_string("positional arguments=");
+  print_string("ichi hikisu=");
   print_int(remaining->argc);
   print_char(10);
   for (int i = 0; i < remaining->argc; i++) {

@@ -5,13 +5,13 @@
 #t = টগল ট্রেইল, x = থামুন, q = প্রস্থান করুন
 
 .data
-intro0: .asciiz "\n=== Mars Bot demo ===\n"
-intro1: .asciiz "Commands: w/a/s/d move, t toggle trail, x stop, q quit\n"
-prompt: .asciiz "Command> "
+intro0: .asciiz "\n=== Mars Bot-era udaharana ===\n"
+intro1: .asciiz "w/a/s/d caluna, t rekha badala, x thamuna, q prasthana\n"
+prompt: .asciiz "nirdesa> "
 posX:   .asciiz "  X="
 posY:   .asciiz " Y="
-trailOn:.asciiz "Trail ON\n"
-trailOff:.asciiz "Trail OFF\n"
+trailOn:.asciiz "rekha calu\n"
+trailOff:.asciiz "rekha bandha\n"
 nl:     .asciiz "\n"
 
 .text

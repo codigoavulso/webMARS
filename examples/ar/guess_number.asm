@@ -3,11 +3,11 @@
 #$s0 يحافظ على السر عبر مكالمات النظام؛ $s1 يقوم بحساب المحاولات عبر تكرارات الحلقة.
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== Khammin al-adad ===\n"
+prompt:     .asciiz "Adkhil takhminak (1..100): "
+lowMsg:     .asciiz "Takhminuka asghar min al-adad!\n"
+highMsg:    .asciiz "Takhminuka akbar min al-adad!\n"
+winMsg:     .asciiz "Sahih! Adad al-muhawalat: "
 newline:    .asciiz "\n"
 
 .text

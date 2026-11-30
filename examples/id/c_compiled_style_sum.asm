@@ -2,7 +2,7 @@
 #Mensimulasikan prolog/epilog umum dan variabel lokal di tumpukan.
 
 .data
-msg0: .asciiz "Result sumSquares(3,7) = "
+msg0: .asciiz "Hasil sumSquares(3,7) = "
 
 .text
 main:

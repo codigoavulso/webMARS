@@ -5,13 +5,13 @@
 #t = تبديل المسار، x = توقف، q = إنهاء
 
 .data
-intro0: .asciiz "\n=== Mars Bot demo ===\n"
-intro1: .asciiz "Commands: w/a/s/d move, t toggle trail, x stop, q quit\n"
-prompt: .asciiz "Command> "
+intro0: .asciiz "\n=== Tajribat Mars Bot ===\n"
+intro1: .asciiz "Al-awamir: w/a/s/d lil-haraka, t litabdil al-athar, x lil-iqaf, q lil-khuruj\n"
+prompt: .asciiz "Amr> "
 posX:   .asciiz "  X="
 posY:   .asciiz " Y="
-trailOn:.asciiz "Trail ON\n"
-trailOff:.asciiz "Trail OFF\n"
+trailOn:.asciiz "Al-athar mufa'al\n"
+trailOff:.asciiz "Al-athar mu'attal\n"
 nl:     .asciiz "\n"
 
 .text

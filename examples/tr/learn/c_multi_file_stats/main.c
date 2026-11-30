@@ -4,7 +4,7 @@
 
 int main(void) {
   int values[6] = {3, 5, 8, 2, 11, 13};   //dizi ana çerçevede yaşıyor
-  print_string("sum=");
+  print_string("toplam=");
   print_int(array_sum(values, 6));   //dizi kopyalanmaz, adres olarak iletilir
   print_char(10);
   print_string("max=");

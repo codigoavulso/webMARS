@@ -4,7 +4,7 @@
 
 int main(void) {
   int values[6] = {3, 5, 8, 2, 11, 13};   //배열은 메인 프레임에 있습니다.
-  print_string("sum=");
+  print_string("habgye=");
   print_int(array_sum(values, 6));   //배열은 복사되지 않고 주소로 전달됩니다.
   print_char(10);
   print_string("max=");

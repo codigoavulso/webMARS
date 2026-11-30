@@ -2,8 +2,8 @@
 #IEEE-754 ビット パターンを $f12 に書き込み、浮動小数点値として出力します。
 
 .data
-title:  .asciiz "\n=== Floating-point demo ===\n"
-label:  .asciiz "Value in $f12 = "
+title:  .asciiz "\n=== Fudo shosuten no demo ===\n"
+label:  .asciiz "$f12 no atai = "
 nl:     .asciiz "\n"
 values: .word 0x00000000, 0x3f800000, 0x40490fdb, 0xbf800000, 0x41200000, 0xc1200000   #raw IEEE 754 ビット パターン (10 進数ではない)
 

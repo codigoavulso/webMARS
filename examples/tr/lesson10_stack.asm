@@ -9,7 +9,7 @@
 # başlangıç ​​değeriyle eşleşmelidir.
 
         .data
-m1:     .asciiz "restored: "
+m1:     .asciiz "geri yüklendi: "
 sp2:    .asciiz " "
         .text
         .globl main

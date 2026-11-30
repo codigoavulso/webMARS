@@ -8,36 +8,36 @@ int main(void) {
   };
   int read_back[32];
 
-  puts("=== stdio file roundtrip ===");
+  puts("=== Zapis' i ctenie fajla v stdio ===");
 
   //Файловые функции возвращают дескриптор >= 0 в случае успеха и отрицательное значение в случае неудачи.
   int writer = fopen_write("stdio_demo.txt");
   if (writer < 0) {
-    puts("Could not open file for writing.");
+    puts("Ne udalos' otkryt' fajl dla zapisi.");
     return 0;
   }
 
   //Запишите 17 однобайтовых элементов; терминатор намеренно не написан.
   int written = fwrite(payload, 1, 17, writer);
   fclose(writer);
-  printf("Bytes written: ");
+  printf("Zapisano bajtov: ");
   print_int(written);
   print_char(10);
 
   int reader = fopen_read("stdio_demo.txt");
   if (reader < 0) {
-    puts("Could not open file for reading.");
+    puts("Ne udalos' otkryt' fajl dla ctenia.");
     return 0;
   }
 
   //SEEK_SET создает смещение 6 относительно начала файла.
-  printf("fseek to byte 6 result: ");
+  printf("Rezul'tat fseek k bajtu 6: ");
   print_int(fseek(reader, 6, SEEK_SET));
   print_char(10);
-  printf("ftell after seek: ");
+  printf("ftell posle perehoda: ");
   print_int(ftell(reader));
   print_char(10);
-  printf("First character after seek: ");
+  printf("Pervyj simvol posle perehoda: ");
   putchar(fgetc(reader));
   print_char(10);
   fclose(reader);
@@ -45,29 +45,29 @@ int main(void) {
   //Откройте повторно, чтобы сбросить курсор перед чтением всей полезной нагрузки.
   reader = fopen_read("stdio_demo.txt");
   int read_count = fread(read_back, 1, 31, reader);
-  printf("Bytes read: ");
+  printf("Procitano bajtov: ");
   print_int(read_count);
   print_char(10);
 
-  printf("ftell after read: ");
+  printf("ftell posle ctenia: ");
   print_int(ftell(reader));
   print_char(10);
 
   //Флаги EOF/error принадлежат потоку, иcleerr сбрасывает оба индикатора.
-  printf("feof flag: ");
+  printf("Flag feof: ");
   print_int(feof(reader));
   print_char(10);
 
-  printf("ferror flag: ");
+  printf("Flag ferror: ");
   print_int(ferror(reader));
   print_char(10);
 
   clearerr(reader);
-  printf("feof after clearerr: ");
+  printf("feof posle clearerr: ");
   print_int(feof(reader));
   print_char(10);
 
-  puts("File contents:");
+  puts("Soderzimoe fajla:");
   int i = 0;
   while (i < read_count) {
     //fread сообщает о допустимом количестве байт, поэтому здесь не требуется терминатор строки.

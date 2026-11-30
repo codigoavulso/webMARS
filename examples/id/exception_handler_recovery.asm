@@ -3,7 +3,7 @@
 #Penyebab, EPC dan BadVAddr, melewatkan instruksi kesalahan dan kembali dengan ERET.
 
 .data
-recovered:     .asciiz "Recovered from the exception.\n"
+recovered:     .asciiz "Eksekusi dilanjutkan setelah pengecualian.\n"
 cause_label:   .asciiz "Cause: "
 epc_label:     .asciiz "EPC: "
 badvaddr_label:.asciiz "BadVAddr: "

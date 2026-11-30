@@ -3,9 +3,9 @@
 #Введите текст в нижней части клавиатуры; символы отображаются в верхней области дисплея.
 
 .data
-msg0: .asciiz "\n=== Keyboard/Display MMIO demo ===\n"
-msg1: .asciiz "Open Tools > Keyboard and Display MMIO Simulator and connect to MIPS.\n"
-msg2: .asciiz "Typed characters will be echoed by MMIO transmitter.\n"
+msg0: .asciiz "\n=== Klaviatura i ekran MMIO ===\n"
+msg1: .asciiz "Otkrojte simulator klaviatury i ekrana MMIO v menu instrumentov i podklucite k MIPS.\n"
+msg2: .asciiz "Peredatcik MMIO vyvedet vvedennye simvoly.\n"
 
 .text
 main:

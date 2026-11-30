@@ -3,10 +3,10 @@
 #Bunlar yaprak işlevleridir, dolayısıyla yığına $ra kaydetmelerine gerek yoktur.
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "webMARS için MIPS assembly dili"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "Uzunluk(src) = "
+msg1: .asciiz "\nKopyalanan metin: "
 
 .text
 main:

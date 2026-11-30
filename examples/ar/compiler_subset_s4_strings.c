@@ -7,12 +7,12 @@ int main(void) {
   string joined = string_join("web", string_fromchar(suffix));   //يتم إنشاء السلاسل في الكومة، وليس في السجلات
   bool matches = string_equal(joined, "webM");   //مقارنة النص تعني مقارنة البايت بالبايت
 
-  print("Joined string: ");
+  print("Al-silsila ba'd al-damj: ");
   print(joined);
   printchar('!');
   printchar('\n');
 
-  print("Matches expected: ");
+  print("Yutabiq al-mutawaqqa': ");
   printbool(matches);   //المنطق لا يزال كلمة: 0 أو 1
   printchar('\n');
   return 0;

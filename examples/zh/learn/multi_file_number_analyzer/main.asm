@@ -12,15 +12,15 @@
 
 .data
 #该模块拥有面向用户的字符串；辅助模块拥有自己的私有数据/代码。
-title:         .asciiz "\n=== Multi-file number analyzer ===\n"
-hint:          .asciiz "This example uses 3 separate files assembled together.\n"
-prompt:        .asciiz "Enter a number [1..100] (0 to exit): "
-invalid_msg:   .asciiz "Please enter a value between 1 and 100.\n"
-result_prefix: .asciiz "Number "
-parity_prefix: .asciiz " is "
-prime_yes_msg: .asciiz " and it is prime.\n"
-prime_no_msg:  .asciiz " and it is not prime.\n"
-goodbye_msg:   .asciiz "Bye!\n"
+title:         .asciiz "\n=== duo wen jian shu zi fen xi qi ===\n"
+hint:          .asciiz "ben li jiang san ge yuan wen jian yi qi hui bian.\n"
+prompt:        .asciiz "shu ru 1 dao 100 de zheng shu (0 tui chu):  "
+invalid_msg:   .asciiz "qing shu ru 1 dao 100 zhi jian de zhi.\n"
+result_prefix: .asciiz "shu zi "
+parity_prefix: .asciiz " shi "
+prime_yes_msg: .asciiz " bing qie shi zhi shu.\n"
+prime_no_msg:  .asciiz " bing qie bu shi zhi shu.\n"
+goodbye_msg:   .asciiz "zai jian!\n"
 
 .text
 .globl main

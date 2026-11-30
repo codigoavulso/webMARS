@@ -3,10 +3,10 @@
 #Da es sich um Blattfunktionen handelt, müssen sie nicht $ra auf dem Stapel speichern.
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "MIPS-Assembler für webMARS"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "Länge(src) = "
+msg1: .asciiz "\nKopierter Text: "
 
 .text
 main:

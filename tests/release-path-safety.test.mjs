@@ -13,3 +13,11 @@ test("release serving rejects paths the portable verifier cannot represent", () 
   assert.equal(isPublicReleasePath("assets/js/app.js"), true);
   if (process.platform === "win32") assert.equal(isPublicReleasePath("assets\\js\\app.js"), true);
 });
+
+test("the parking example exposes its simulator sources and keeps native build inputs private", () => {
+  assert.equal(isPublicReleasePath("examples/parkmgr/src/main.c"), true);
+  assert.equal(isPublicReleasePath("examples/parkmgr/src/park.h"), true);
+  assert.equal(isPublicReleasePath("examples/parkmgr/build/generated.c"), false);
+  assert.equal(isPublicReleasePath("examples/ParkMgr/build/generated.c"), false);
+  assert.equal(isPublicReleasePath("examples/parkmgr/tests/checks.c"), false);
+});

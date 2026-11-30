@@ -5,13 +5,13 @@
 #   t = alternar rastro, x = detener, q = salir
 
 .data
-intro0: .asciiz "\n=== Mars Bot demo ===\n"
-intro1: .asciiz "Commands: w/a/s/d move, t toggle trail, x stop, q quit\n"
-prompt: .asciiz "Command> "
+intro0: .asciiz "\n=== Demostración de Mars Bot ===\n"
+intro1: .asciiz "w/a/s/d mover, t alternar rastro, x parar, q salir\n"
+prompt: .asciiz "Comando> "
 posX:   .asciiz "  X="
 posY:   .asciiz " Y="
-trailOn:.asciiz "Trail ON\n"
-trailOff:.asciiz "Trail OFF\n"
+trailOn:.asciiz "Rastro activado\n"
+trailOff:.asciiz "Rastro desactivado\n"
 nl:     .asciiz "\n"
 
 .text

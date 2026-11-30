@@ -12,6 +12,7 @@ import { cancelResponseBody, fetchTranslationWithTimeout } from "./translation-h
 import {
   collectSharedExamplePaths, listRegularLocaleFiles, readRegularLocaleFile, writeRegularLocaleFile
 } from "./locale-input-safety.mjs";
+import { isExampleSourceFile, preserveExampleOutput } from "./example-output-localization.mjs";
 
 async function main() {
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -426,7 +427,7 @@ async function collectSharedCommentIds() {
   for (const path of sharedFiles) {
     const source = (await readRegularLocaleFile(examplesRoot, path)).toString("utf8");
     for (const segment of commentSegments(source, extname(path).toLowerCase())) {
-      comments.add(segment.text.trim());
+      if (segment.singleLine) comments.add(segment.text.trim());
     }
   }
   const ids = Object.fromEntries([...comments].map(text => [
@@ -436,14 +437,25 @@ async function collectSharedCommentIds() {
   return ids;
 }
 
-async function generateExamples(locale, commentIds) {
+async function generateExamples(locale, commentIds, outputSources) {
   const englishRoot = resolve(projectRoot, "examples/en");
   const targetRoot = resolve(projectRoot, `examples/${locale.id}`);
   for (const relativePath of await listRegularLocaleFiles(englishRoot)) {
+    // Language-specific catalogs are data owned by their locale. The
+    // shared-comment catalog below is merged separately.
+    if (!isExampleSourceFile(relativePath)) continue;
     const targetPath = resolve(targetRoot, ...relativePath.split("/"));
     const extension = extname(relativePath).toLowerCase();
     const source = (await readRegularLocaleFile(englishRoot, relativePath)).toString("utf8");
-    await writeFileWithRetry(targetPath, await translateExampleSource(source, extension, locale), "utf8");
+    let previous = "";
+    try {
+      previous = (await readRegularLocaleFile(targetRoot, relativePath)).toString("utf8");
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+    const localized = preserveExampleOutput(source, previous, extension, outputSources[relativePath],
+      key => console.warn(`Review changed example output: ${locale.id}/${relativePath} (${key})`));
+    await writeFileWithRetry(targetPath, await translateExampleSource(localized, extension, locale), "utf8");
   }
 
   const catalogPath = resolve(targetRoot, "shared-comments.json");
@@ -496,13 +508,14 @@ async function updateLanguageManifests() {
 }
 
 const englishCatalog = await loadCatalog("en");
+const outputSources = JSON.parse((await readRegularLocaleFile(resolve(projectRoot, "scripts"), "example-output-sources.json")).toString("utf8"));
 const commentIds = await collectSharedCommentIds();
 await writeFileWithRetry(resolve(projectRoot, "examples/shared-comment-keys.json"), `${JSON.stringify(commentIds, null, 2)}\n`, "utf8");
 for (const locale of generatedLocales) {
   console.log(`Generating ${locale.id} (${locale.label})...`);
   await generateUiCatalog(locale, englishCatalog);
   await generateHelp(locale);
-  await generateExamples(locale, commentIds);
+  await generateExamples(locale, commentIds, outputSources);
 }
 await updateLanguageManifests();
 console.log("Locale generation complete.");

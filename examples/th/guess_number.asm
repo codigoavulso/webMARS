@@ -3,11 +3,11 @@
 #$s0 เก็บความลับระหว่าง syscalls; $s1 นับความพยายามในการวนซ้ำ
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== Thai tua lekh ===\n"
+prompt:     .asciiz "Sai tua lekh thi thai (1..100): "
+lowMsg:     .asciiz "Noi koen pai!\n"
+highMsg:    .asciiz "Mak koen pai!\n"
+winMsg:     .asciiz "Thuk tong! Chamnuan khrang thi thai: "
 newline:    .asciiz "\n"
 
 .text

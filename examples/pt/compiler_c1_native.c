@@ -28,7 +28,7 @@ int main(int argc, char** argv) {
     operation_name = "multiplicar";
   }
 
-  char buffer[24] = "por";
+  char buffer[32] = "por";
   strcat(buffer, "-byte");
   int stored = 42;
   void* generic = (void*)&stored;
@@ -36,7 +36,7 @@ int main(int argc, char** argv) {
 
   printf("argc=%d\n", argc);
   if (argc > 0) printf("argv[0]=%s\n", argv[0]);
-  printf("operacao=%s\n", operation_name);
+  printf("opera\xE7\xE3o=%s\n", operation_name);
   printf("resultado=%d\n", apply(operation, 6, 7));
   printf("buffer=%s comprimento=%d\n", buffer, (int)strlen(buffer));
   printf("valor do ponteiro void=%d\n", *recovered);

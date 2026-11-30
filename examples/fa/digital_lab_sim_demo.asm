@@ -9,9 +9,9 @@
 #برنامه کد اسکن را رمزگشایی می کند و مقدار کلید فشرده شده (0..f) را نمایش می دهد.
 
 .data
-msg0:   .asciiz "\n=== Digital Lab Sim demo ===\n"
-msg1:   .asciiz "Open Tools > Digital Lab Sim and click keypad buttons.\n"
-msg2:   .asciiz "Displaying pressed key value (0..f) on 7-segment.\n"
+msg0:   .asciiz "\n=== Namayeshe Digital Lab Sim ===\n"
+msg1:   .asciiz "Az Tools, Digital Lab Sim ra baz konid va kelidhaye safhe ra bezanid.\n"
+msg2:   .asciiz "Meghdare kelid (0..f) dar namayeshgare haftghesmati dide mishavad.\n"
 segmap: .byte 0x3f,0x06,0x5b,0x4f,0x66,0x6d,0x7d,0x07,0x7f,0x6f,0x77,0x7c,0x39,0x5e,0x79,0x71
 
 .text

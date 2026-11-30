@@ -2,11 +2,11 @@
 # Usa a syscall 42 para gerar aleatorios e a syscall 5 para ler inteiros.
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== Adivinha o número ===\n"
+prompt:     .asciiz "Indica um número (1..100): "
+lowMsg:     .asciiz "Demasiado baixo!\n"
+highMsg:    .asciiz "Demasiado alto!\n"
+winMsg:     .asciiz "Certo! Número de tentativas: "
 newline:    .asciiz "\n"
 
 .text

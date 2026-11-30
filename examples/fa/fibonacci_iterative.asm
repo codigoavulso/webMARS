@@ -2,7 +2,7 @@
 #N شماره اول را چاپ می کند.
 
 .data
-ask: .asciiz "How many Fibonacci terms? "
+ask: .asciiz "Chand jomleye Fibonacci? "
 sep: .asciiz " "
 
 .text

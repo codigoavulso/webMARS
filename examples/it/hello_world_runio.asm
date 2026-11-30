@@ -4,7 +4,7 @@
 
 .data
 #.asciiz memorizza i caratteri seguiti dal terminatore zero richiesto dalla syscall 4.
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "Ciao, webMARS! La console di esecuzione funziona.\n"
 
 .text
 main:

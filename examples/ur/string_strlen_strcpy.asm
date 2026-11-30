@@ -3,10 +3,10 @@
 #وہ لیف فنکشنز ہیں، اس لیے انہیں اسٹیک پر $ra کو محفوظ کرنے کی ضرورت نہیں ہے۔
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "webMARS ke liye MIPS assembly"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "Lambai(src) = "
+msg1: .asciiz "\nNaql shuda matn: "
 
 .text
 main:

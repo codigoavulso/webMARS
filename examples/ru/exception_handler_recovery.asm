@@ -3,7 +3,7 @@
 #Причина: EPC и BadVAddr пропускают команду, вызвавшую ошибку, и возвращаются с ERET.
 
 .data
-recovered:     .asciiz "Recovered from the exception.\n"
+recovered:     .asciiz "Vypolnenie prodolzeno posle isklucenia.\n"
 cause_label:   .asciiz "Cause: "
 epc_label:     .asciiz "EPC: "
 badvaddr_label:.asciiz "BadVAddr: "

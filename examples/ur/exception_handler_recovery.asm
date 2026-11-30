@@ -3,7 +3,7 @@
 #وجہ، EPC اور BadVAddr، غلطی والی ہدایات کو چھوڑ دیتا ہے اور ERET کے ساتھ واپس آتا ہے۔
 
 .data
-recovered:     .asciiz "Recovered from the exception.\n"
+recovered:     .asciiz "Istisna ke baad kaam bahal.\n"
 cause_label:   .asciiz "Cause: "
 epc_label:     .asciiz "EPC: "
 badvaddr_label:.asciiz "BadVAddr: "

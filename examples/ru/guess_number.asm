@@ -3,11 +3,11 @@
 #$s0 сохраняет секрет при всех системных вызовах; $s1 подсчитывает попытки на всех итерациях цикла.
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== Ugadajte cislo ===\n"
+prompt:     .asciiz "Vvedite cislo (1..100): "
+lowMsg:     .asciiz "Sliskom malo!\n"
+highMsg:    .asciiz "Sliskom mnogo!\n"
+winMsg:     .asciiz "Verno! Cislo popytok: "
 newline:    .asciiz "\n"
 
 .text

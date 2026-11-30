@@ -3,9 +3,9 @@
 #کی بورڈ کے نچلے حصے میں ٹائپ کریں؛ حروف اوپری ڈسپلے ایریا میں گونج رہے ہیں۔
 
 .data
-msg0: .asciiz "\n=== Keyboard/Display MMIO demo ===\n"
-msg1: .asciiz "Open Tools > Keyboard and Display MMIO Simulator and connect to MIPS.\n"
-msg2: .asciiz "Typed characters will be echoed by MMIO transmitter.\n"
+msg0: .asciiz "\n=== Keyboard aur display MMIO ===\n"
+msg1: .asciiz "Tools se Keyboard and Display MMIO Simulator kholen aur MIPS se joren.\n"
+msg2: .asciiz "MMIO transmitter likhe hue huroof wapas dikhata hai.\n"
 
 .text
 main:

@@ -9,8 +9,8 @@
 # d'entrée et comparez la nouvelle destination.
 
         .data
-lo:     .asciiz "a is smaller"
-hi:     .asciiz "a is not smaller"
+lo:     .asciiz "a est plus petit"
+hi:     .asciiz "a n'est pas plus petit"
         .text
         .globl main
 main:

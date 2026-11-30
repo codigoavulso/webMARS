@@ -4,7 +4,7 @@
 
 .data
 # .asciiz guarda los caracteres y el cero final que necesita la syscall 4.
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "¡Hola, webMARS! La consola de ejecución funciona.\n"
 
 .text
 main:

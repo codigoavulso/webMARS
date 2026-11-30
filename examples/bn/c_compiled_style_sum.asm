@@ -2,7 +2,7 @@
 #স্ট্যাকের সাধারণ প্রলোগ/এপিলগ এবং স্থানীয় ভেরিয়েবল অনুকরণ করে।
 
 .data
-msg0: .asciiz "Result sumSquares(3,7) = "
+msg0: .asciiz "sumSquares(3,7)-era phala = "
 
 .text
 main:

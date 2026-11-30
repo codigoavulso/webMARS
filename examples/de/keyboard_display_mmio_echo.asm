@@ -3,9 +3,9 @@
 #Geben Sie im unteren Tastaturbereich etwas ein; Zeichen werden im oberen Anzeigebereich wiedergegeben.
 
 .data
-msg0: .asciiz "\n=== Keyboard/Display MMIO demo ===\n"
-msg1: .asciiz "Open Tools > Keyboard and Display MMIO Simulator and connect to MIPS.\n"
-msg2: .asciiz "Typed characters will be echoed by MMIO transmitter.\n"
+msg0: .asciiz "\n=== MMIO-Tastatur und -Anzeige ===\n"
+msg1: .asciiz "MMIO-Tastatur und -Anzeige unter Werkzeuge öffnen und mit MIPS verbinden.\n"
+msg2: .asciiz "Der MMIO-Sender gibt die eingegebenen Zeichen aus.\n"
 
 .text
 main:

@@ -10,8 +10,8 @@
 # bandingkan tujuan baru.
 
         .data
-lo:     .asciiz "a is smaller"
-hi:     .asciiz "a is not smaller"
+lo:     .asciiz "a lebih kecil"
+hi:     .asciiz "a tidak lebih kecil"
         .text
         .globl main
 main:

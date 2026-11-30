@@ -6,7 +6,7 @@
 .eqv CLOCK_PERIOD  0xffff0058
 .data
 ticks: .word 0
-message: .asciiz "Timer interrupts handled: "
+message: .asciiz "yi chu li de ding shi qi zhong duan shu:  "
 .text
 .globl main
 main:

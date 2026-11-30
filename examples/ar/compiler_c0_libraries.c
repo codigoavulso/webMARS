@@ -11,15 +11,15 @@ int main(void) {
   rand_t b = init_rand(17);
   string rendered = string_join("hex=", int2hex(*parsed));   //يقوم int2hex بتنسيق الرقم بالطريقة التي يعرضها بها مصحح الأخطاء
 
-  print("Parsed and formatted: ");
+  print("Ba'd al-tahlil wal-tansiq: ");
   print(rendered);
   printchar('\n');
 
-  print("Token count: ");
+  print("Adad al-rumuz: ");
   printint(num_tokens("alpha beta gamma"));   //تقوم مكتبة التحليل بتقسيم النص دون عمل المؤشر اليدوي
   printchar('\n');
 
-  print("Deterministic rand: ");
+  print("rand hatmi: ");
   printbool(rand(a) == rand(b));
   printchar('\n');
   return 0;

@@ -47,7 +47,7 @@ int main(void) {
   tty_style_reset();
 
   tty_move(6, 5);
-  tty_puts("Press any key inside the terminal tool...");
+  tty_puts("Press any key in the terminal...");
 
   {
     char key = tty_getchar();

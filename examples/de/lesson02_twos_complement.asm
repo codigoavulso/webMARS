@@ -9,8 +9,8 @@
 # dieselben Bits im Hexadezimalformat aussehen.
 
         .data
-m1:     .asciiz "zero minus 5 = "
-m2:     .asciiz "invert bits of 5, add 1 = "
+m1:     .asciiz "null minus 5 = "
+m2:     .asciiz "Bits von 5 umkehren und 1 addieren = "
         .text
         .globl main
 main:

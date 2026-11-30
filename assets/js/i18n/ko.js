@@ -3,6 +3,10 @@
   if (!i18n || typeof i18n.registerLanguage !== "function") return;
 
   i18n.registerLanguage("ko",{
+    "ParkMgr parking garage on the DOS TTY": "DOS 스타일 TTY의 ParkMgr 주차장 관리",
+    "A member designator requires a struct initializer.": "멤버 지정자는 구조체 초기화에서 사용해야 합니다.",
+    "Designated array initialization exceeds the compiler limit of 65536 scalar slots.": "배열의 지정 초기화가 컴파일러의 한도인 스칼라 저장 위치 65536개를 초과합니다.",
+    "A scalar initializer cannot contain a designator.": "스칼라 초기화에는 지정자를 사용할 수 없습니다.",
     "Sessions with reports": "보고서가 있는 세션",
     "Activity reported in the selected period, including sessions started earlier.": "이전에 시작한 세션을 포함하여 선택한 기간에 보고된 활동입니다.",
     "Partial activity data: {count} older reports have no interval detail.": "일부 활동 데이터가 없습니다. 이전 보고서 {count}개에 시간 구간별 세부 정보가 없습니다.",

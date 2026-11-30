@@ -4,6 +4,10 @@
 
   // A string is both the lookup key and its English text. A pair overrides the display text.
   const messages = [
+    "ParkMgr parking garage on the DOS TTY",
+    "A member designator requires a struct initializer.",
+    "Designated array initialization exceeds the compiler limit of 65536 scalar slots.",
+    "A scalar initializer cannot contain a designator.",
     "Sessions with reports",
     "Activity reported in the selected period, including sessions started earlier.",
     "Partial activity data: {count} older reports have no interval detail.",

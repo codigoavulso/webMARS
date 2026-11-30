@@ -2,8 +2,8 @@
 #IEEE-754 비트 패턴을 $f12에 쓰고 부동 소수점 값으로 인쇄합니다.
 
 .data
-title:  .asciiz "\n=== Floating-point demo ===\n"
-label:  .asciiz "Value in $f12 = "
+title:  .asciiz "\n=== budong sosujeom yeje ===\n"
+label:  .asciiz "$f12ui gabs = "
 nl:     .asciiz "\n"
 values: .word 0x00000000, 0x3f800000, 0x40490fdb, 0xbf800000, 0x41200000, 0xc1200000   #raw IEEE 754 비트 패턴, 십진수가 아님
 

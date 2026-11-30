@@ -5,13 +5,13 @@
 #t = chuyển đổi đường mòn, x = dừng, q = thoát
 
 .data
-intro0: .asciiz "\n=== Mars Bot demo ===\n"
-intro1: .asciiz "Commands: w/a/s/d move, t toggle trail, x stop, q quit\n"
-prompt: .asciiz "Command> "
+intro0: .asciiz "\n=== Minh hoa Mars Bot ===\n"
+intro1: .asciiz "w/a/s/d di chuyen, t bat tat vet, x dung, q thoát\n"
+prompt: .asciiz "Lenh> "
 posX:   .asciiz "  X="
 posY:   .asciiz " Y="
-trailOn:.asciiz "Trail ON\n"
-trailOff:.asciiz "Trail OFF\n"
+trailOn:.asciiz "Bat vet\n"
+trailOff:.asciiz "Tat vet\n"
 nl:     .asciiz "\n"
 
 .text

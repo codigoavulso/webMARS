@@ -3,7 +3,7 @@
 #Przyczyna, EPC i BadVAddr, pomija instrukcję powodującą błąd i powraca z ERET.
 
 .data
-recovered:     .asciiz "Recovered from the exception.\n"
+recovered:     .asciiz "Wznowiono wykonanie po wyjatku.\n"
 cause_label:   .asciiz "Cause: "
 epc_label:     .asciiz "EPC: "
 badvaddr_label:.asciiz "BadVAddr: "

@@ -1,4 +1,4 @@
-# webMARS v0.8.2
+# webMARS v0.8.3
 
 **Write MIPS. Watch it run. Understand the machine.**
 
@@ -150,7 +150,10 @@ See the [self-hosting guide](docs/self-hosting.md) for deployment and optional
 Cloud configuration. The official installation's automatic usage statistics
 are explained in [Usage metrics and privacy](docs/usage-metrics.md).
 
-## Highlights in v0.8.2
+## Highlights in v0.8.3
+
+- `v0.8.3` adds ParkMgr, a mouse- and keyboard-operated parking desk for the ANSI terminal. Its menus, confirmations and help follow the language selected when opening the example.
+- C1 supports variadic functions with `stdarg.h` and improved aggregate layout. Lessons, MARS-OS and the Piano example display localized output across the 20 catalog languages. [Release notes](docs/release-v0.8.3.md).
 
 - `v0.8.2` keeps long simulations and large source files responsive. Large files remain editable in plain-text mode, and several simulator tools limit the history and input they retain.
 - Project recovery waits for persistent storage before restoring from the recycle bin. The Portuguese Manual 0.3.2 explains the editor's plain-text mode and the Stack Visualizer's frame limit. [Release details](docs/release-v0.8.2.md).

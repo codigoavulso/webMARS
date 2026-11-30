@@ -10,8 +10,8 @@
 # สลับค่าอินพุตทั้งสองและเปรียบเทียบปลายทางใหม่
 
         .data
-lo:     .asciiz "a is smaller"
-hi:     .asciiz "a is not smaller"
+lo:     .asciiz "a noi kwa"
+hi:     .asciiz "a mai noi kwa"
         .text
         .globl main
 main:

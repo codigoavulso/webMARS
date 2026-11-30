@@ -7,12 +7,12 @@ int main(void) {
   string joined = string_join("web", string_fromchar(suffix));   //dizeler kayıtlarda değil yığında oluşturulur
   bool matches = string_equal(joined, "webM");   //metni karşılaştırmak bayt bayt karşılaştırmak anlamına gelir
 
-  print("Joined string: ");
+  print("Birlesik dize: ");
   print(joined);
   printchar('!');
   printchar('\n');
 
-  print("Matches expected: ");
+  print("Beklenenle eslesiyor: ");
   printbool(matches);   //bool hala bir kelimedir: 0 veya 1
   printchar('\n');
   return 0;

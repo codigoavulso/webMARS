@@ -4,7 +4,7 @@
 
 .data
 #.asciiz حروف کو ذخیرہ کرتا ہے جس کے بعد syscall 4 کے لیے مطلوبہ صفر ٹرمینیٹر ہوتا ہے۔
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "Salam webMARS! Run I/O kaam kar raha hai.\n"
 
 .text
 main:

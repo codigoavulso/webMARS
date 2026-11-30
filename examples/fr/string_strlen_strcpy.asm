@@ -3,10 +3,10 @@
 #Ce sont des fonctions feuilles, elles n'ont donc pas besoin de sauvegarder $ra sur la pile.
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "Assembleur MIPS pour webMARS"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "Longueur(src) = "
+msg1: .asciiz "\nTexte copié : "
 
 .text
 main:

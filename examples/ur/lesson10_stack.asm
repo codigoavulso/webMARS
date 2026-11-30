@@ -10,7 +10,7 @@
 # ابتدائی قدر سے مماثل ہونی چاہیے۔
 
         .data
-m1:     .asciiz "restored: "
+m1:     .asciiz "bahal shuda: "
 sp2:    .asciiz " "
         .text
         .globl main

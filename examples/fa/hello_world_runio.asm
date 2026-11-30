@@ -4,7 +4,7 @@
 
 .data
 #.asciiz کاراکترهایی را ذخیره می کند که به دنبال آن پایان دهنده صفر مورد نیاز syscall 4 قرار می گیرد.
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "Salam webMARS! Run I/O kar mikonad.\n"
 
 .text
 main:

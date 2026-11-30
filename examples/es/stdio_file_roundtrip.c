@@ -8,7 +8,7 @@ int main(void) {
   };
   int read_back[32];
 
-  puts("=== roundtrip de archivo stdio ===");
+  puts("=== Escritura y lectura de un archivo con stdio ===");
 
   // Las funciones de archivo devuelven descriptor >= 0 o un valor negativo al fallar.
   int writer = fopen_write("stdio_demo.txt");
@@ -34,10 +34,10 @@ int main(void) {
   printf("Resultado de fseek al byte 6: ");
   print_int(fseek(reader, 6, SEEK_SET));
   print_char(10);
-  printf("ftell despues del seek: ");
+  printf("ftell despu\xE9s de cambiar de posici\xF3n: ");
   print_int(ftell(reader));
   print_char(10);
-  printf("Primer caracter despues del seek: ");
+  printf("Primer car\341cter despu\xE9s de cambiar de posici\xF3n: ");
   putchar(fgetc(reader));
   print_char(10);
   fclose(reader);
@@ -45,20 +45,20 @@ int main(void) {
   // Reabrir reinicia el cursor antes de leer el contenido completo.
   reader = fopen_read("stdio_demo.txt");
   int read_count = fread(read_back, 1, 31, reader);
-  printf("Bytes leidos: ");
+  printf("Bytes le\355dos: ");
   print_int(read_count);
   print_char(10);
 
-  printf("ftell despues de leer: ");
+  printf("ftell despu\xE9s de leer: ");
   print_int(ftell(reader));
   print_char(10);
 
   // Los flags EOF/error pertenecen al stream y clearerr reinicia ambos.
-  printf("Bandera feof: ");
+  printf("Indicador feof: ");
   print_int(feof(reader));
   print_char(10);
 
-  printf("Bandera ferror: ");
+  printf("Indicador ferror: ");
   print_int(ferror(reader));
   print_char(10);
 

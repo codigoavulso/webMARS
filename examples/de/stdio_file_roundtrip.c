@@ -8,36 +8,36 @@ int main(void) {
   };
   int read_back[32];
 
-  puts("=== stdio file roundtrip ===");
+  puts("=== Datei mit stdio schreiben und lesen ===");
 
   //Dateifunktionen geben bei Erfolg einen Deskriptor >= 0 und bei Fehler einen negativen Wert zurück.
   int writer = fopen_write("stdio_demo.txt");
   if (writer < 0) {
-    puts("Could not open file for writing.");
+    puts("Datei konnte nicht zum Schreiben ge\366ffnet werden.");
     return 0;
   }
 
   //Schreiben Sie 17 Ein-Byte-Elemente. Der Terminator wird absichtlich nicht geschrieben.
   int written = fwrite(payload, 1, 17, writer);
   fclose(writer);
-  printf("Bytes written: ");
+  printf("Geschriebene Bytes: ");
   print_int(written);
   print_char(10);
 
   int reader = fopen_read("stdio_demo.txt");
   if (reader < 0) {
-    puts("Could not open file for reading.");
+    puts("Datei konnte nicht zum Lesen ge\366ffnet werden.");
     return 0;
   }
 
   //SEEK_SET macht den Offset 6 relativ zum Anfang der Datei.
-  printf("fseek to byte 6 result: ");
+  printf("Ergebnis von fseek zu Byte 6: ");
   print_int(fseek(reader, 6, SEEK_SET));
   print_char(10);
-  printf("ftell after seek: ");
+  printf("ftell nach Positionierung: ");
   print_int(ftell(reader));
   print_char(10);
-  printf("First character after seek: ");
+  printf("Erstes Zeichen nach Positionierung: ");
   putchar(fgetc(reader));
   print_char(10);
   fclose(reader);
@@ -45,29 +45,29 @@ int main(void) {
   //Öffnen Sie erneut, um den Cursor zurückzusetzen, bevor Sie die gesamte Nutzlast lesen.
   reader = fopen_read("stdio_demo.txt");
   int read_count = fread(read_back, 1, 31, reader);
-  printf("Bytes read: ");
+  printf("Gelesene Bytes: ");
   print_int(read_count);
   print_char(10);
 
-  printf("ftell after read: ");
+  printf("ftell nach dem Lesen: ");
   print_int(ftell(reader));
   print_char(10);
 
   //EOF/error-Flags gehören zum Stream und clearerr setzt beide Indikatoren zurück.
-  printf("feof flag: ");
+  printf("feof-Status: ");
   print_int(feof(reader));
   print_char(10);
 
-  printf("ferror flag: ");
+  printf("ferror-Status: ");
   print_int(ferror(reader));
   print_char(10);
 
   clearerr(reader);
-  printf("feof after clearerr: ");
+  printf("feof nach clearerr: ");
   print_int(feof(reader));
   print_char(10);
 
-  puts("File contents:");
+  puts("Dateiinhalt:");
   int i = 0;
   while (i < read_count) {
     //fread meldet die gültige Byteanzahl, daher ist hier kein String-Abschlusszeichen erforderlich.

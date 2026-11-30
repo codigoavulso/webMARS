@@ -4,9 +4,9 @@
 #Ví dụ: 3 + 4
 
 .data
-msg_banner: .asciiz "TTY calculator ready. Type: a + b"
+msg_banner: .asciiz "May tinh TTY san sang. Nhap: a + b"
 msg_prompt: .asciiz "calc> "
-msg_err:    .asciiz "Invalid format. Use: 3 + 4"
+msg_err:    .asciiz "Sai dinh dang. Vi du: 3 + 4"
 txt_plus:   .asciiz " + "
 txt_eq:     .asciiz " = "
 

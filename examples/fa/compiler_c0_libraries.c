@@ -11,15 +11,15 @@ int main(void) {
   rand_t b = init_rand(17);
   string rendered = string_join("hex=", int2hex(*parsed));   //int2hex عدد را طوری فرمت می کند که دیباگر آن را نشان می دهد
 
-  print("Parsed and formatted: ");
+  print("Tahlil va ghalebbandi shod: ");
   print(rendered);
   printchar('\n');
 
-  print("Token count: ");
+  print("Tedade neshaneha: ");
   printint(num_tokens("alpha beta gamma"));   //کتابخانه تجزیه متن را بدون کار با اشاره گر دستی تقسیم می کند
   printchar('\n');
 
-  print("Deterministic rand: ");
+  print("rand-e ghatee: ");
   printbool(rand(a) == rand(b));
   printchar('\n');
   return 0;

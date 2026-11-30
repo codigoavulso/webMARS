@@ -11,15 +11,15 @@ int main(void) {
   rand_t b = init_rand(17);
   string rendered = string_join("hex=", int2hex(*parsed));   //int2hex는 디버거가 표시하는 방식으로 숫자 형식을 지정합니다.
 
-  print("Parsed and formatted: ");
+  print("bunseoghago seosig-eul jeog-yonghan gabs: ");
   print(rendered);
   printchar('\n');
 
-  print("Token count: ");
+  print("tokeun su: ");
   printint(num_tokens("alpha beta gamma"));   //구문 분석 라이브러리는 수동 포인터 작업 없이 텍스트를 분할합니다.
   printchar('\n');
 
-  print("Deterministic rand: ");
+  print("gyeoljeongjeog nansu: ");
   printbool(rand(a) == rand(b));
   printchar('\n');
   return 0;

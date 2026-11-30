@@ -3,6 +3,10 @@
   if (!i18n || typeof i18n.registerLanguage !== "function") return;
 
   i18n.registerLanguage("tr",{
+    "ParkMgr parking garage on the DOS TTY": "DOS tarzı TTY üzerinde ParkMgr otopark yönetimi",
+    "A member designator requires a struct initializer.": "Üye belirteci bir yapı ilklendiricisi gerektirir.",
+    "Designated array initialization exceeds the compiler limit of 65536 scalar slots.": "Diziye indis belirterek ilk değer verilmesi, derleyicinin 65536 skaler konum sınırını aşıyor.",
+    "A scalar initializer cannot contain a designator.": "Skaler bir ilklendirici belirteç içeremez.",
     "Sessions with reports": "Rapor içeren oturumlar",
     "Activity reported in the selected period, including sessions started earlier.": "Daha önce başlamış oturumlar dahil, seçilen dönemde bildirilen etkinlik.",
     "Partial activity data: {count} older reports have no interval detail.": "Eksik etkinlik verileri: {count} eski raporda aralık ayrıntısı yok.",

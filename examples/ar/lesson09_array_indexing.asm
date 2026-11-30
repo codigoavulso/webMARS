@@ -9,7 +9,7 @@
 
         .data
 arr:    .word 10, 20, 30, 40, 50
-m1:     .asciiz "sum = "
+m1:     .asciiz "Al-majmu' = "
         .text
         .globl main
 main:

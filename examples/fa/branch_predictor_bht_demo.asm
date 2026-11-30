@@ -2,9 +2,9 @@
 #Tools > BHT Simulator را باز کنید و متصل شوید.
 
 .data
-msg0: .asciiz "\n=== Branch predictor demo ===\n"
-msg1: .asciiz "Running mixed taken/not-taken branches...\n"
-msg2: .asciiz "Done. Check precision in BHT Simulator.\n"
+msg0: .asciiz "\n=== Pishbiniye enshab ===\n"
+msg1: .asciiz "Enshabhaye gerefte va nagerefte ba ham ejra mishavand...\n"
+msg2: .asciiz "Payan. Deghat ra dar BHT Simulator bebinid.\n"
 
 .text
 main:

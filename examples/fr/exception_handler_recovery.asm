@@ -3,7 +3,7 @@
 #Parce que EPC et BadVAddr ignorent l'instruction défaillante et renvoient avec ERET.
 
 .data
-recovered:     .asciiz "Recovered from the exception.\n"
+recovered:     .asciiz "Reprise après l'exception.\n"
 cause_label:   .asciiz "Cause: "
 epc_label:     .asciiz "EPC: "
 badvaddr_label:.asciiz "BadVAddr: "

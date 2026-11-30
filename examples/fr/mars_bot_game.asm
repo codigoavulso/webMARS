@@ -5,13 +5,13 @@
 #t = basculer le sentier, x = arrêter, q = quitter
 
 .data
-intro0: .asciiz "\n=== Mars Bot demo ===\n"
-intro1: .asciiz "Commands: w/a/s/d move, t toggle trail, x stop, q quit\n"
-prompt: .asciiz "Command> "
+intro0: .asciiz "\n=== Démonstration de Mars Bot ===\n"
+intro1: .asciiz "w/a/s/d déplacer, t basculer la trace, x arrêter, q quitter\n"
+prompt: .asciiz "Commande> "
 posX:   .asciiz "  X="
 posY:   .asciiz " Y="
-trailOn:.asciiz "Trail ON\n"
-trailOff:.asciiz "Trail OFF\n"
+trailOn:.asciiz "Trace activée\n"
+trailOff:.asciiz "Trace désactivée\n"
 nl:     .asciiz "\n"
 
 .text

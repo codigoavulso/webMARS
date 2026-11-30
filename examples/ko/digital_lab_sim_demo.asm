@@ -9,9 +9,9 @@
 #프로그램은 스캔 코드를 해독하고 누른 키 값(0..f)을 표시합니다.
 
 .data
-msg0:   .asciiz "\n=== Digital Lab Sim demo ===\n"
-msg1:   .asciiz "Open Tools > Digital Lab Sim and click keypad buttons.\n"
-msg2:   .asciiz "Displaying pressed key value (0..f) on 7-segment.\n"
+msg0:   .asciiz "\n=== dijiteol silheomsil yeje ===\n"
+msg1:   .asciiz "dogueseo dijiteol silheomsil-eul yeolgo kipaedeuleul keullighaseyo.\n"
+msg2:   .asciiz "nuleun kiui gabs(0..f)eul 7segeumeonteue pyosihabnida.\n"
 segmap: .byte 0x3f,0x06,0x5b,0x4f,0x66,0x6d,0x7d,0x07,0x7f,0x6f,0x77,0x7c,0x39,0x5e,0x79,0x71
 
 .text

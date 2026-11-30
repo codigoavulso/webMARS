@@ -9,9 +9,9 @@ right:         .double 2.25
 stored_sum:    .space 8
 round_source:  .float 1.6
 sum_label:     .asciiz "1.5 + 2.25 = "
-compare_true:  .asciiz "1.5 is less than 2.25\n"
-compare_false: .asciiz "Unexpected comparison result\n"
-round_label:   .asciiz "1.6 rounded with the default FCSR mode = "
+compare_true:  .asciiz "1.5, 2.25 se chota hai\n"
+compare_false: .asciiz "tulana ka anapeksita parinama\n"
+round_label:   .asciiz "difolta FCSR moda mem 1.6 ka purnankana = "
 newline:       .asciiz "\n"
 
 .text

@@ -2,7 +2,7 @@
 #Mô phỏng phần mở đầu/kết thúc chung và các biến cục bộ trên ngăn xếp.
 
 .data
-msg0: .asciiz "Result sumSquares(3,7) = "
+msg0: .asciiz "Ket qua sumSquares(3,7) = "
 
 .text
 main:

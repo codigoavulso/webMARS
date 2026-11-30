@@ -4,7 +4,7 @@
 
 .data
 #.asciiz 存储系统调用 4 所需的后跟零终止符的字符。
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "ni hao, webMARS! yun xing kong zhi tai gong zuo zheng chang.\n"
 
 .text
 main:

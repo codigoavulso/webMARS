@@ -4,7 +4,7 @@
 
 int main(void) {
   int values[6] = {3, 5, 8, 2, 11, 13};   //অ্যারে প্রধান এর ফ্রেমে বসবাস করে
-  print_string("sum=");
+  print_string("yogaphala=");
   print_int(array_sum(values, 6));   //অ্যারে একটি ঠিকানা হিসাবে পাস করা হয়, অনুলিপি করা হয় না
   print_char(10);
   print_string("max=");

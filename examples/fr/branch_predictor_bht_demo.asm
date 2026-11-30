@@ -2,9 +2,9 @@
 #Ouvrez Outils > BHT Simulateur et connectez-vous.
 
 .data
-msg0: .asciiz "\n=== Branch predictor demo ===\n"
-msg1: .asciiz "Running mixed taken/not-taken branches...\n"
-msg2: .asciiz "Done. Check precision in BHT Simulator.\n"
+msg0: .asciiz "\n=== Démonstration de la prédiction de branchement ===\n"
+msg1: .asciiz "Exécution de branchements pris et non pris...\n"
+msg2: .asciiz "Terminé. Consultez la précision dans le simulateur BHT.\n"
 
 .text
 main:

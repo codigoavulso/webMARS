@@ -3,7 +3,7 @@
 
 .data
 ask: .asciiz "n (0..12)? "
-out: .asciiz "factorial = "
+out: .asciiz "fatorial = "
 
 .text
 main:

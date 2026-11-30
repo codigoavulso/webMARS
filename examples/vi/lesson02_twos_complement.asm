@@ -8,8 +8,8 @@
 # trông như thế nào trong hệ thập lục phân.
 
         .data
-m1:     .asciiz "zero minus 5 = "
-m2:     .asciiz "invert bits of 5, add 1 = "
+m1:     .asciiz "so không tru 5 = "
+m2:     .asciiz "dao các bit cua 5 roi cong 1 = "
         .text
         .globl main
 main:

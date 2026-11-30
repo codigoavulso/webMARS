@@ -15,21 +15,21 @@ int main(void) {
   args_t remaining = args_parse();
 
   if (remaining == NULL) {
-    print_string("Invalid argument list.\n");
+    print_string("Fehreste argomanha namotabar ast.\n");
     return 0;
   }
 
-  print_string("name=");
+  print_string("nam=");
   print_string(name);
   print_char(10);
-  print_string("repeat=");
+  print_string("tekrar=");
   print_int(repeat);
   print_char(10);
-  print_string("verbose=");
+  print_string("joziyat=");
   if (verbose) print_string("true\n");
   else print_string("false\n");
 
-  print_string("positional arguments=");
+  print_string("argomanhaye jaygahi=");
   print_int(remaining->argc);
   print_char(10);
   for (int i = 0; i < remaining->argc; i++) {

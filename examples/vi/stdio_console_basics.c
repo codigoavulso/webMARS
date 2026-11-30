@@ -6,25 +6,25 @@ int main(void) {
   int number_box[1] = {0};
   int char_box[1] = {0};
 
-  puts("=== stdio console basics ===");
-  printf("Type one integer and press Enter: ");
+  puts("=== Co ban ve bang dieu khien stdio ===");
+  printf("Nhap mot so nguy\xEAn roi nhan Enter: ");
   //Console scanf chờ một số nguyên hợp lệ và do đó trả về một mục.
   scanf("%d", number_box);
-  printf("You typed: ");
+  printf("Ban vua nhap: ");
   print_int(number_box[0]);
   print_char(10);
 
-  printf("Type one visible character and press Enter: ");
+  printf("Nhap mot k\xFD tu hien thi duoc roi nhan Enter: ");
   //scanf_char lưu mã ký tự trong char_box[0].
   scanf_char(char_box);
-  printf("Character code: ");
+  printf("M\xE3 k\xFD tu: ");
   print_int(char_box[0]);
   print_char(10);
-  printf("Echo with putchar: ");
+  printf("In lai bang putchar: ");
   //putchar diễn giải số nguyên dưới dạng ký tự ASCII.
   putchar(char_box[0]);
   print_char(10);
 
-  puts("End of example.");
+  puts("Het v\xED du.");
   return 0;
 }

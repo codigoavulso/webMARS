@@ -4,7 +4,7 @@
 
 .data
 #.asciiz syscall 4-এর জন্য প্রয়োজনীয় শূন্য টার্মিনেটর অনুসরণ করে অক্ষর সংরক্ষণ করে।
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "sbagatama, webMARS! inaputa o a'utaputa kaja karache.\n"
 
 .text
 main:

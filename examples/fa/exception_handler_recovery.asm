@@ -3,7 +3,7 @@
 #علت، EPC و BadVAddr، دستور خطا را نادیده می گیرد و با ERET برمی گردد.
 
 .data
-recovered:     .asciiz "Recovered from the exception.\n"
+recovered:     .asciiz "Pas az estesna ejra edame yaft.\n"
 cause_label:   .asciiz "Cause: "
 epc_label:     .asciiz "EPC: "
 badvaddr_label:.asciiz "BadVAddr: "

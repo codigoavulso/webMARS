@@ -4,7 +4,7 @@
 
 int main(void) {
   int values[6] = {3, 5, 8, 2, 11, 13};   //آرایه در قاب اصلی زندگی می کند
-  print_string("sum=");
+  print_string("jam=");
   print_int(array_sum(values, 6));   //آرایه به عنوان آدرس ارسال می شود، کپی نمی شود
   print_char(10);
   print_string("max=");

@@ -4,7 +4,7 @@
 
 .data
 #.asciiz przechowuje znaki, po których następuje terminator zera wymagany przez wywołanie systemowe 4.
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "Witaj, webMARS! Konsola dziala.\n"
 
 .text
 main:

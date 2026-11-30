@@ -7,12 +7,12 @@ int main(void) {
   string joined = string_join("web", string_fromchar(suffix));   //文字列はレジスタではなくヒープに構築されます
   bool matches = string_equal(joined, "webM");   //テキストを比較するということは、バイトごとに比較することを意味します
 
-  print("Joined string: ");
+  print("Renketsu shita mojiretsu: ");
   print(joined);
   printchar('!');
   printchar('\n');
 
-  print("Matches expected: ");
+  print("Kitai shita atai to itchi: ");
   printbool(matches);   //bool は依然として単語です: 0 または 1
   printchar('\n');
   return 0;

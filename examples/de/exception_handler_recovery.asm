@@ -3,7 +3,7 @@
 #Ursache, EPC und BadVAddr, überspringt die fehlerhafte Anweisung und kehrt mit ERET zurück.
 
 .data
-recovered:     .asciiz "Recovered from the exception.\n"
+recovered:     .asciiz "Ausnahme behandelt, Ausführung fortgesetzt.\n"
 cause_label:   .asciiz "Cause: "
 epc_label:     .asciiz "EPC: "
 badvaddr_label:.asciiz "BadVAddr: "

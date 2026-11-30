@@ -8,8 +8,8 @@
 # ในรีจิสเตอร์เพื่อดูว่าบิตเดียวกันมีลักษณะเป็นเลขฐานสิบหกอย่างไร
 
         .data
-m1:     .asciiz "zero minus 5 = "
-m2:     .asciiz "invert bits of 5, add 1 = "
+m1:     .asciiz "Sun lop 5 = "
+m2:     .asciiz "Klap bit khong 5 laeo buak 1 = "
         .text
         .globl main
 main:

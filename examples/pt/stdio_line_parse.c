@@ -6,8 +6,8 @@ int main(void) {
   int line[64];
   int value[1] = {0};
 
-  puts("=== parse de linha stdio ===");
-  puts("Escreve uma linha que comece com um inteiro (exemplo: 42 macas).");
+  puts("=== An\xE1lise de uma linha com stdio ===");
+  puts("Escreve uma linha que comece com um inteiro (exemplo: 42 ma\xE7\xE3s).");
   printf("> ");
 
   // fgets devolve o comprimento lido; zero ou negativo indica fim/erro de entrada.
@@ -19,21 +19,21 @@ int main(void) {
 
   // sscanf devolve o número de conversões efetuadas com sucesso.
   if (sscanf(line, "%d", value) == 1) {
-    printf("Inteiro extraido: ");
+    printf("Inteiro extra\355do: ");
     print_int(value[0]);
     print_char(10);
   } else {
-    puts("Nao foi encontrado um inteiro no inicio da linha.");
+    puts("N\xE3o foi encontrado um inteiro no in\355cio da linha.");
   }
 
   // Demonstra ungetc ao ler um caractere duas vezes.
   // ungetc recua logicamente um caráter no stream, sem pedir nova entrada ao utilizador.
-  puts("Agora escreve um caractere:");
+  puts("Agora escreve um car\341cter:");
   int ch = fgetc(stdin_fd);
   if (ch != EOF) {
     ungetc(ch, stdin_fd);
     int again = fgetc(stdin_fd);
-    printf("Lido duas vezes (mesmo codigo esperado): ");
+    printf("Lido duas vezes (mesmo c\363digo esperado): ");
     print_int(ch);
     printf(" / ");
     print_int(again);

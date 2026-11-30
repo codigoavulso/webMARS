@@ -10,9 +10,9 @@
 # เพื่อทำงานกับกลุ่มสี่บิตถัดไป
 
         .data
-ma:     .asciiz "AND keeps the low nibble: "
-mo:     .asciiz "OR sets the low nibble:   "
-mx:     .asciiz "XOR flips the low nibble: "
+ma:     .asciiz "AND kep 4 bit lang: "
+mo:     .asciiz "OR tang 4 bit lang:   "
+mx:     .asciiz "XOR klap 4 bit lang: "
         .text
         .globl main
 main:

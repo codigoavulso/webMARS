@@ -2,7 +2,7 @@
 #In N số đầu tiên.
 
 .data
-ask: .asciiz "How many Fibonacci terms? "
+ask: .asciiz "Bao nhiêu so Fibonacci? "
 sep: .asciiz " "
 
 .text

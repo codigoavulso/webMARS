@@ -3,7 +3,7 @@
 #कारण, EPC और BadVAddr, दोषपूर्ण निर्देश को छोड़ देता है और ERET के साथ लौटता है।
 
 .data
-recovered:     .asciiz "Recovered from the exception.\n"
+recovered:     .asciiz "apavada ke bada nispadana jari hai.\n"
 cause_label:   .asciiz "Cause: "
 epc_label:     .asciiz "EPC: "
 badvaddr_label:.asciiz "BadVAddr: "

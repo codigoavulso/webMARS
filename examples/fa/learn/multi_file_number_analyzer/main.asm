@@ -12,15 +12,15 @@
 
 .data
 #این ماژول دارای رشته های رو به کاربر است. ماژول های کمکی مالک داده/کد خصوصی خود هستند.
-title:         .asciiz "\n=== Multi-file number analyzer ===\n"
-hint:          .asciiz "This example uses 3 separate files assembled together.\n"
-prompt:        .asciiz "Enter a number [1..100] (0 to exit): "
-invalid_msg:   .asciiz "Please enter a value between 1 and 100.\n"
-result_prefix: .asciiz "Number "
-parity_prefix: .asciiz " is "
-prime_yes_msg: .asciiz " and it is prime.\n"
-prime_no_msg:  .asciiz " and it is not prime.\n"
-goodbye_msg:   .asciiz "Bye!\n"
+title:         .asciiz "\n=== Tahlile adad ba chand parvande ===\n"
+hint:          .asciiz "In mesal se parvandeye joda ra ba ham assemble mikonad.\n"
+prompt:        .asciiz "Adadi vared konid [1..100] (0 baraye khoruj): "
+invalid_msg:   .asciiz "Meghdari beyne 1 va 100 vared konid.\n"
+result_prefix: .asciiz "Adad "
+parity_prefix: .asciiz " ast "
+prime_yes_msg: .asciiz " va adade aval ast.\n"
+prime_no_msg:  .asciiz " va adade aval nist.\n"
+goodbye_msg:   .asciiz "Khodahafez!\n"
 
 .text
 .globl main

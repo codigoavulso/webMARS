@@ -8,8 +8,8 @@
 # نظر آتے ہیں۔
 
         .data
-m1:     .asciiz "zero minus 5 = "
-m2:     .asciiz "invert bits of 5, add 1 = "
+m1:     .asciiz "sifr manfi 5 = "
+m2:     .asciiz "5 ke bit ulten, phir 1 jama karen = "
         .text
         .globl main
 main:

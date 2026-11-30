@@ -7,8 +7,8 @@
 # どちらのパスでも -5 が出力されます。レジスタ内の `0xFFFFFFFB` を調べて、同じビットが 16 進数でどのように見えるかを確認します。
 
         .data
-m1:     .asciiz "zero minus 5 = "
-m2:     .asciiz "invert bits of 5, add 1 = "
+m1:     .asciiz "Zero kara 5 o hiku = "
+m2:     .asciiz "5 no bitto o hanten shite 1 o kuwaeru = "
         .text
         .globl main
 main:

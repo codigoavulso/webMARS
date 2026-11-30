@@ -2,9 +2,9 @@
 #打开工具 > BHT 模拟器并连接。
 
 .data
-msg0: .asciiz "\n=== Branch predictor demo ===\n"
-msg1: .asciiz "Running mixed taken/not-taken branches...\n"
-msg2: .asciiz "Done. Check precision in BHT Simulator.\n"
+msg0: .asciiz "\n=== fen zhi yu ce yan shi ===\n"
+msg1: .asciiz "zheng zai zhi xing tiao zhuan yu bu tiao zhuan de fen zhi...\n"
+msg2: .asciiz "wan cheng. qing zai BHT mo ni qi zhong cha kan yu ce zhun que lu.\n"
 
 .text
 main:

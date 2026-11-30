@@ -5,13 +5,13 @@
 #t = beralih jalur, x = berhenti, q = berhenti
 
 .data
-intro0: .asciiz "\n=== Mars Bot demo ===\n"
-intro1: .asciiz "Commands: w/a/s/d move, t toggle trail, x stop, q quit\n"
-prompt: .asciiz "Command> "
+intro0: .asciiz "\n=== Demo Mars Bot ===\n"
+intro1: .asciiz "w/a/s/d gerak, t alihkan jejak, x berhenti, q keluar\n"
+prompt: .asciiz "Perintah> "
 posX:   .asciiz "  X="
 posY:   .asciiz " Y="
-trailOn:.asciiz "Trail ON\n"
-trailOff:.asciiz "Trail OFF\n"
+trailOn:.asciiz "Jejak aktif\n"
+trailOff:.asciiz "Jejak nonaktif\n"
 nl:     .asciiz "\n"
 
 .text

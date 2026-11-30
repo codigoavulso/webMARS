@@ -10,9 +10,9 @@
 # siguiente grupo de cuatro bits.
 
         .data
-ma:     .asciiz "AND keeps the low nibble: "
-mo:     .asciiz "OR sets the low nibble:   "
-mx:     .asciiz "XOR flips the low nibble: "
+ma:     .asciiz "AND conserva los 4 bits inferiores: "
+mo:     .asciiz "OR activa los 4 bits inferiores:   "
+mx:     .asciiz "XOR invierte los 4 bits inferiores: "
         .text
         .globl main
 main:

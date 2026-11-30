@@ -10,7 +10,7 @@
 # মানের সাথে মেলে।
 
         .data
-m1:     .asciiz "restored: "
+m1:     .asciiz "punarud'dhara kara mana: "
 sp2:    .asciiz " "
         .text
         .globl main

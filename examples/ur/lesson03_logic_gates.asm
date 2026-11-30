@@ -10,9 +10,9 @@
 # `0xF0` آزمائیں۔
 
         .data
-ma:     .asciiz "AND keeps the low nibble: "
-mo:     .asciiz "OR sets the low nibble:   "
-mx:     .asciiz "XOR flips the low nibble: "
+ma:     .asciiz "AND nichle char bit rakhta hai: "
+mo:     .asciiz "OR nichle char bit set karta hai:   "
+mx:     .asciiz "XOR nichle char bit ulat deta hai: "
         .text
         .globl main
 main:

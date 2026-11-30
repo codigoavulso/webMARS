@@ -3,7 +3,7 @@
 #원인, EPC 및 BadVAddr은 오류가 있는 명령을 건너뛰고 ERET로 반환됩니다.
 
 .data
-recovered:     .asciiz "Recovered from the exception.\n"
+recovered:     .asciiz "ye-oe cheoli hu silhaeng-eul jaegaehaessseubnida.\n"
 cause_label:   .asciiz "Cause: "
 epc_label:     .asciiz "EPC: "
 badvaddr_label:.asciiz "BadVAddr: "

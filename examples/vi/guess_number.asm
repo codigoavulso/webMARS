@@ -3,11 +3,11 @@
 #$s0 giữ bí mật trên toàn bộ hệ thống; $s1 đếm số lần thử qua các lần lặp vòng lặp.
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== Doán so ===\n"
+prompt:     .asciiz "Nhap so du doán (1..100): "
+lowMsg:     .asciiz "Quá nho!\n"
+highMsg:    .asciiz "Quá lon!\n"
+winMsg:     .asciiz "Dúng! So lan doán: "
 newline:    .asciiz "\n"
 
 .text

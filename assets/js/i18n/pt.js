@@ -5,6 +5,10 @@
 
   i18n.registerLanguage("pt", {
     ...baseCatalog,
+    "ParkMgr parking garage on the DOS TTY": "ParkMgr, parque de estacionamento na TTY em modo DOS",
+    "A member designator requires a struct initializer.": "Um designador de membro requer um inicializador de estrutura.",
+    "Designated array initialization exceeds the compiler limit of 65536 scalar slots.": "A inicialização designada do array excede o limite de 65536 posições escalares do compilador.",
+    "A scalar initializer cannot contain a designator.": "Um inicializador escalar não pode conter um designador.",
     "Sessions with reports": "Sessões com relatórios",
     "Activity reported in the selected period, including sessions started earlier.": "Atividade comunicada no período selecionado, incluindo sessões iniciadas antes.",
     "Partial activity data: {count} older reports have no interval detail.": "Dados de atividade incompletos: {count} relatórios antigos não têm detalhe por intervalo.",

@@ -3,8 +3,8 @@
 #Dane wyjściowe: $v0 = adres komunikatu „parzysty” lub „nieparzysty”
 
 .data
-even_msg: .asciiz "even"
-odd_msg:  .asciiz "odd"
+even_msg: .asciiz "parzysta"
+odd_msg:  .asciiz "nieparzysta"
 
 .text
 .globl get_parity_message

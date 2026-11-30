@@ -3,8 +3,8 @@
 #Đầu ra: $v0 = địa chỉ của thông báo "chẵn" hoặc "lẻ"
 
 .data
-even_msg: .asciiz "even"
-odd_msg:  .asciiz "odd"
+even_msg: .asciiz "so chan"
+odd_msg:  .asciiz "so le"
 
 .text
 .globl get_parity_message

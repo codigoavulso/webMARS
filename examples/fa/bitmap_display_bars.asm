@@ -4,9 +4,9 @@
 #یک نوار افقی متحرک با تغییر رنگ ترسیم می کند.
 
 .data
-msg0: .asciiz "\n=== Bitmap Display demo ===\n"
-msg1: .asciiz "Open Tools > Bitmap Display and connect to MIPS.\n"
-msg2: .asciiz "Drawing animated color bars at 0x10010000...\n"
+msg0: .asciiz "\n=== Namayeshe tasvire bitmap ===\n"
+msg1: .asciiz "Az Tools, Bitmap Display ra baz konid va be MIPS vasl konid.\n"
+msg2: .asciiz "Navarhaye rangi dar 0x10010000 harkat mikonand...\n"
 
 .text
 main:

@@ -2,7 +2,7 @@
 #最初の N 個の数値を出力します。
 
 .data
-ask: .asciiz "How many Fibonacci terms? "
+ask: .asciiz "Fibonatchi suretsu o nanko hyoji shimasu ka? "
 sep: .asciiz " "
 
 .text

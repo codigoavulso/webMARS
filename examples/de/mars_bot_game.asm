@@ -5,13 +5,13 @@
 #t = Spur umschalten, x = Stopp, q = Beenden
 
 .data
-intro0: .asciiz "\n=== Mars Bot demo ===\n"
-intro1: .asciiz "Commands: w/a/s/d move, t toggle trail, x stop, q quit\n"
-prompt: .asciiz "Command> "
+intro0: .asciiz "\n=== Mars-Bot-Demo ===\n"
+intro1: .asciiz "w/a/s/d bewegen, t Spur umschalten, x stoppen, q beenden\n"
+prompt: .asciiz "Befehl> "
 posX:   .asciiz "  X="
 posY:   .asciiz " Y="
-trailOn:.asciiz "Trail ON\n"
-trailOff:.asciiz "Trail OFF\n"
+trailOn:.asciiz "Spur ein\n"
+trailOff:.asciiz "Spur aus\n"
 nl:     .asciiz "\n"
 
 .text

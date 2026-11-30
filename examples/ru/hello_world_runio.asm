@@ -4,7 +4,7 @@
 
 .data
 #.asciiz хранит символы, за которыми следует нулевой знак завершения, требуемый системным вызовом 4.
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "Privet, webMARS! Konsol' vvoda-vyvoda rabotaet.\n"
 
 .text
 main:

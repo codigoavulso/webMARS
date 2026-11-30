@@ -3,10 +3,10 @@
 #آنها توابع برگ هستند، بنابراین نیازی به ذخیره $ra در پشته ندارند.
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "Zaban-e asembli MIPS baraye webMARS"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "Tool(src) = "
+msg1: .asciiz "\nMatne kopi shode: "
 
 .text
 main:

@@ -3,6 +3,10 @@
   if (!i18n || typeof i18n.registerLanguage !== "function") return;
 
   i18n.registerLanguage("id",{
+    "ParkMgr parking garage on the DOS TTY": "ParkMgr, pengelola parkir di TTY bergaya DOS",
+    "A member designator requires a struct initializer.": "Penunjuk anggota memerlukan penginisialisasi struktur.",
+    "Designated array initialization exceeds the compiler limit of 65536 scalar slots.": "Inisialisasi larik dengan penunjuk indeks melampaui batas kompiler sebesar 65536 slot skalar.",
+    "A scalar initializer cannot contain a designator.": "Penginisialisasi skalar tidak boleh memuat penunjuk anggota atau indeks.",
     "Sessions with reports": "Sesi dengan laporan",
     "Activity reported in the selected period, including sessions started earlier.": "Aktivitas yang dilaporkan dalam periode terpilih, termasuk sesi yang dimulai sebelumnya.",
     "Partial activity data: {count} older reports have no interval detail.": "Data aktivitas sebagian: {count} laporan lama tidak memiliki rincian interval.",

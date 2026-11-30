@@ -4,7 +4,7 @@
 
 int main(void) {
   int values[6] = {3, 5, 8, 2, 11, 13};   //tablica znajduje się w ramce głównej
-  print_string("sum=");
+  print_string("suma=");
   print_int(array_sum(values, 6));   //tablica jest przekazywana jako adres, a nie kopiowana
   print_char(10);
   print_string("max=");

@@ -9,9 +9,9 @@
 # El programa decodifica el scan code y muestra el valor de la tecla pulsada (0..f).
 
 .data
-msg0:   .asciiz "\n=== Digital Lab Sim demo ===\n"
-msg1:   .asciiz "Open Tools > Digital Lab Sim and click keypad buttons.\n"
-msg2:   .asciiz "Displaying pressed key value (0..f) on 7-segment.\n"
+msg0:   .asciiz "\n=== Demostración del laboratorio digital ===\n"
+msg1:   .asciiz "Abre Digital Lab Sim en Herramientas y pulsa las teclas.\n"
+msg2:   .asciiz "El visor de 7 segmentos muestra la tecla pulsada (0..f).\n"
 segmap: .byte 0x3f,0x06,0x5b,0x4f,0x66,0x6d,0x7d,0x07,0x7f,0x6f,0x77,0x7c,0x39,0x5e,0x79,0x71
 
 .text

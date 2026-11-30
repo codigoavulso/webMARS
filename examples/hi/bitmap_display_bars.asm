@@ -4,9 +4,9 @@
 #बदलते रंगों के साथ एक गतिशील क्षैतिज पट्टी बनाता है।
 
 .data
-msg0: .asciiz "\n=== Bitmap Display demo ===\n"
-msg1: .asciiz "Open Tools > Bitmap Display and connect to MIPS.\n"
-msg2: .asciiz "Drawing animated color bars at 0x10010000...\n"
+msg0: .asciiz "\n=== bitamaipa pradarsana ka udaharana ===\n"
+msg1: .asciiz "upakarana menu mem bitamaipa disple kholakara MIPS se jorem.\n"
+msg2: .asciiz "0x10010000 para calati rangina pattiyam bana'i ja rahi haim...\n"
 
 .text
 main:

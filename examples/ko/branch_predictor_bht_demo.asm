@@ -2,9 +2,9 @@
 #도구 > BHT 시뮬레이터를 열고 연결합니다.
 
 .data
-msg0: .asciiz "\n=== Branch predictor demo ===\n"
-msg1: .asciiz "Running mixed taken/not-taken branches...\n"
-msg2: .asciiz "Done. Check precision in BHT Simulator.\n"
+msg0: .asciiz "\n=== bungi yecheug yeje ===\n"
+msg1: .asciiz "bungiga il-eonaneun gyeong-uwa il-eonaji anhneun gyeong-uleul silhaeng jung...\n"
+msg2: .asciiz "wanlyo. BHT simyulleiteoeseo jeonghwagdoleul hwag-inhaseyo.\n"
 
 .text
 main:

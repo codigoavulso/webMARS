@@ -8,12 +8,12 @@ int main(void) {
   // O zero final permite também tratar payload como texto terminado por NUL.
   int read_back[32];
 
-  puts("=== roundtrip de ficheiro stdio ===");
+  puts("=== Escrita e leitura de um ficheiro com stdio ===");
 
   // Um descritor negativo indica que o runtime não conseguiu abrir o ficheiro.
   int writer = fopen_write("stdio_demo.txt");
   if (writer < 0) {
-    puts("Nao foi possivel abrir o ficheiro para escrita.");
+    puts("N\xE3o foi poss\xEDvel abrir o ficheiro para escrita.");
     return 0;
   }
 
@@ -26,7 +26,7 @@ int main(void) {
 
   int reader = fopen_read("stdio_demo.txt");
   if (reader < 0) {
-    puts("Nao foi possivel abrir o ficheiro para leitura.");
+    puts("N\xE3o foi poss\xEDvel abrir o ficheiro para leitura.");
     return 0;
   }
 
@@ -34,10 +34,10 @@ int main(void) {
   printf("Resultado de fseek para o byte 6: ");
   print_int(fseek(reader, 6, SEEK_SET));
   print_char(10);
-  printf("ftell depois do seek: ");
+  printf("ftell ap\xF3s o reposicionamento: ");
   print_int(ftell(reader));
   print_char(10);
-  printf("Primeiro caractere depois do seek: ");
+  printf("Primeiro car\341cter ap\xF3s o reposicionamento: ");
   putchar(fgetc(reader));
   print_char(10);
   fclose(reader);
@@ -54,20 +54,20 @@ int main(void) {
   print_char(10);
 
   // feof/ferror são estados do stream; clearerr limpa ambos sem fechar o descritor.
-  printf("Flag feof: ");
+  printf("Indicador feof: ");
   print_int(feof(reader));
   print_char(10);
 
-  printf("Flag ferror: ");
+  printf("Indicador ferror: ");
   print_int(ferror(reader));
   print_char(10);
 
   clearerr(reader);
-  printf("feof apos clearerr: ");
+  printf("feof ap\xF3s clearerr: ");
   print_int(feof(reader));
   print_char(10);
 
-  puts("Conteudo do ficheiro:");
+  puts("Conte\372do do ficheiro:");
   int i = 0;
   // Usar read_count evita imprimir bytes do buffer que nunca foram preenchidos.
   while (i < read_count) {

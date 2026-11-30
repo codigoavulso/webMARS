@@ -10,9 +10,9 @@
 # بعدی کار کنید.
 
         .data
-ma:     .asciiz "AND keeps the low nibble: "
-mo:     .asciiz "OR sets the low nibble:   "
-mx:     .asciiz "XOR flips the low nibble: "
+ma:     .asciiz "AND chahar bite paeen ra negah midarad: "
+mo:     .asciiz "OR chahar bite paeen ra yek mikonad:   "
+mx:     .asciiz "XOR chahar bite paeen ra varune mikonad: "
         .text
         .globl main
 main:

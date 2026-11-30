@@ -3,6 +3,10 @@
   if (!i18n || typeof i18n.registerLanguage !== "function") return;
 
   i18n.registerLanguage("de",{
+    "ParkMgr parking garage on the DOS TTY": "ParkMgr-Parkhaus auf dem TTY im DOS-Stil",
+    "A member designator requires a struct initializer.": "Ein Member-Designator erfordert einen Strukturinitialisierer.",
+    "Designated array initialization exceeds the compiler limit of 65536 scalar slots.": "Die designierte Array-Initialisierung überschreitet die Compilergrenze von 65536 skalaren Speicherplätzen.",
+    "A scalar initializer cannot contain a designator.": "Ein skalarer Initialisierer darf keinen Designator enthalten.",
     "Sessions with reports": "Sitzungen mit Berichten",
     "Activity reported in the selected period, including sessions started earlier.": "Im ausgewählten Zeitraum gemeldete Aktivität, einschließlich zuvor begonnener Sitzungen.",
     "Partial activity data: {count} older reports have no interval detail.": "Unvollständige Aktivitätsdaten: {count} ältere Berichte enthalten keine Intervalldetails.",

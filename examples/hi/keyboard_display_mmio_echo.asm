@@ -3,9 +3,9 @@
 #निचले कीबोर्ड क्षेत्र में टाइप करें; अक्षर ऊपरी प्रदर्शन क्षेत्र में प्रतिध्वनित होते हैं।
 
 .data
-msg0: .asciiz "\n=== Keyboard/Display MMIO demo ===\n"
-msg1: .asciiz "Open Tools > Keyboard and Display MMIO Simulator and connect to MIPS.\n"
-msg2: .asciiz "Typed characters will be echoed by MMIO transmitter.\n"
+msg0: .asciiz "\n=== MMIO kiborda aura disple ===\n"
+msg1: .asciiz "upakaranom mem MMIO kiborda aura disple simyuletara kholakara MIPS se jorem.\n"
+msg2: .asciiz "MMIO presaka likhe ga'e aksara dikha'ega.\n"
 
 .text
 main:

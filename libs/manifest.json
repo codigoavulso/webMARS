@@ -46,6 +46,10 @@
       "path": "stddef.h"
     },
     {
+      "name": "stdarg",
+      "path": "stdarg.h"
+    },
+    {
       "name": "stdbool",
       "path": "stdbool.h"
     },

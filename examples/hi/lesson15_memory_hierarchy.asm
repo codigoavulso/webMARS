@@ -12,8 +12,8 @@
 
         .data
 buf:    .word 0:256
-m1:     .asciiz "stride 1 sum = "
-m2:     .asciiz "stride 16 sum = "
+m1:     .asciiz "carana 1 para yoga = "
+m2:     .asciiz "carana 16 para yoga = "
         .text
         .globl main
 main:

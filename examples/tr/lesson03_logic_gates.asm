@@ -10,9 +10,9 @@
 # için `0xF0` maskesini deneyin.
 
         .data
-ma:     .asciiz "AND keeps the low nibble: "
-mo:     .asciiz "OR sets the low nibble:   "
-mx:     .asciiz "XOR flips the low nibble: "
+ma:     .asciiz "AND düsük 4 biti korur: "
+mo:     .asciiz "OR düsük 4 biti 1 yapar:   "
+mx:     .asciiz "XOR düsük 4 biti ters çevirir: "
         .text
         .globl main
 main:

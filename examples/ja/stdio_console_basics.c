@@ -6,25 +6,25 @@ int main(void) {
   int number_box[1] = {0};
   int char_box[1] = {0};
 
-  puts("=== stdio console basics ===");
-  printf("Type one integer and press Enter: ");
+  puts("=== stdio konsoru no kihon ===");
+  printf("Seisu o nyuryoku shite Enter o oshite kudasai: ");
   //コンソールの scanf は有効な整数を待機するため、1 つの項目を返します。
   scanf("%d", number_box);
-  printf("You typed: ");
+  printf("Nyuryoku shita atai: ");
   print_int(number_box[0]);
   print_char(10);
 
-  printf("Type one visible character and press Enter: ");
+  printf("Hyoji kano na moji o hitotsu nyuryoku shite Enter o oshite kudasai: ");
   //scanf_charはchar_box[0]に文字コードを格納します。
   scanf_char(char_box);
-  printf("Character code: ");
+  printf("Moji kodo: ");
   print_int(char_box[0]);
   print_char(10);
-  printf("Echo with putchar: ");
+  printf("putchar ni yoru hyoji: ");
   //putchar は、整数を ASCII 文字として解釈します。
   putchar(char_box[0]);
   print_char(10);
 
-  puts("End of example.");
+  puts("Rei o shuryo shimasu.");
   return 0;
 }

@@ -10,7 +10,7 @@
 # của nó phải khớp với giá trị ban đầu của nó.
 
         .data
-m1:     .asciiz "restored: "
+m1:     .asciiz "dã khôi phuc: "
 sp2:    .asciiz " "
         .text
         .globl main

@@ -351,6 +351,15 @@ rom_table:
   .word rom_basic_name,  rom_basic_text
   .word 0, 0
 
+daw_title: .asciiz " MARS-OS Mini-DAW  |  MIPS Piano step sequencer "
+daw_tempo_text: .asciiz "Tempo "
+daw_bpm_text: .asciiz " BPM | MIDI patch "
+daw_playing_text: .asciiz "PLAYING"
+daw_ready_text: .asciiz "READY"
+daw_help: .asciiz "Arrows/mouse | Space note | P play | D demo | C clear | I patch | T BPM | Q"
+daw_legend: .asciiz "piano roll: X = note  . = rest   each column is one eighth-note step"
+sheet_err_text: .asciiz "   #ERR"
+
 .include "mips_os_lib.asm"
 .include "mips_os_fs.asm"
 .include "mips_os_apps.asm"

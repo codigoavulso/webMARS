@@ -13,8 +13,8 @@
 
         .data
 buf:    .word 0:256
-m1:     .asciiz "stride 1 sum = "
-m2:     .asciiz "stride 16 sum = "
+m1:     .asciiz "fasla 1 ka majmua = "
+m2:     .asciiz "fasla 16 ka majmua = "
         .text
         .globl main
 main:

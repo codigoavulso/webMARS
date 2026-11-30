@@ -3,8 +3,8 @@
 #输出：$v0 =“偶数”或“奇数”消息的地址
 
 .data
-even_msg: .asciiz "even"
-odd_msg:  .asciiz "odd"
+even_msg: .asciiz "ou shu"
+odd_msg:  .asciiz "qi shu"
 
 .text
 .globl get_parity_message

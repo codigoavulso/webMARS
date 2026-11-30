@@ -2,7 +2,7 @@
 #প্রথম N সংখ্যা প্রিন্ট করে।
 
 .data
-ask: .asciiz "How many Fibonacci terms? "
+ask: .asciiz "phibonacci dharara katati pada? "
 sep: .asciiz " "
 
 .text

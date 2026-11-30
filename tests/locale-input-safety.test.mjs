@@ -9,14 +9,15 @@ import {
 } from "../scripts/locale-input-safety.mjs";
 import { loadCatalog } from "../scripts/locale-catalogs.mjs";
 
-test("locale input paths reject traversal and collect only valid shared assembly files", () => {
+test("locale input paths reject traversal and collect shared C and Assembly sources", () => {
   assert.equal(normalizeExampleRelativePath("./examples/learn/intro.asm"), "learn/intro.asm");
   assert.equal(normalizeExampleRelativePath("examples/../private.asm"), "");
   assert.equal(normalizeExampleRelativePath("C:\\private.asm"), "");
   assert.deepEqual(collectSharedExamplePaths({ examples: [
     { files: [{ path: "examples/shared.asm", shared: true }, { path: "notes.txt", shared: true }] },
-    { files: [{ path: "shared.asm", shared: true }] }
-  ] }), ["shared.asm"]);
+    { files: [{ path: "shared.asm", shared: true }, { path: "park/src/main.c", shared: true },
+      { path: "park/src/park.h", shared: true }, { path: "old.c0", shared: true }, { path: "local.c" }] }
+  ] }), ["shared.asm", "park/src/main.c", "park/src/park.h", "old.c0"]);
   assert.throws(() => collectSharedExamplePaths({ examples: [
     { files: [{ path: "../../private.asm", shared: true }] }
   ] }), /Unsafe shared example path/);

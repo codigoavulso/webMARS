@@ -7,7 +7,7 @@
 # `$sp` 예약 전, 두 매장 중, 출시 후 시청하세요. 최종 값은 초기 값과 일치해야 합니다.
 
         .data
-m1:     .asciiz "restored: "
+m1:     .asciiz "bog-wondoen gabs: "
 sp2:    .asciiz " "
         .text
         .globl main

@@ -138,9 +138,18 @@ export function assertPortableReleasePathSet(paths) {
   }
 }
 
+// ParkMgr has a native build and test suite alongside its browser sources.
+// Only the src directory belongs in the static release.
+function isParkProjectOnlyPath(path) {
+  const normalized = path.toLowerCase();
+  return normalized.startsWith("examples/parkmgr/")
+    && normalized !== "examples/parkmgr/src" && !normalized.startsWith("examples/parkmgr/src/");
+}
+
 function isPublicReleasePath(path) {
   const normalized = normalizePortableReleasePath(path);
-  if (!normalized || FORBIDDEN_RELEASE_PATH.test(normalized) || TEMPORARY_NAME.test(normalized)) return false;
+  if (!normalized || isParkProjectOnlyPath(normalized) || FORBIDDEN_RELEASE_PATH.test(normalized)
+    || TEMPORARY_NAME.test(normalized)) return false;
   return normalized === BUILD_MANIFEST || PUBLIC_ROOT_FILES.includes(normalized) || PUBLIC_TREES.some((tree) =>
     normalized.startsWith(`${tree.root}/`) && tree.extensions.includes(extname(normalized).toLowerCase()));
 }
@@ -311,6 +320,7 @@ async function collectTreeFiles(tree, sourceRoot = projectRoot, budget = { files
 
     for (const entry of entries) {
       const relativePath = toPosix(posix.join(relativeDirectory, entry.name));
+      if (isParkProjectOnlyPath(relativePath)) continue;
       assert(
         normalizePortableReleasePath(relativePath) === relativePath,
         `Release input path cannot be represented portably: ${relativePath}`
@@ -662,6 +672,19 @@ async function validateManifestReferences(targetRoot, generatedFiles) {
     requireFile(`examples/${manifestPath(examplesManifest.sharedCommentIndex, "comment index")}`, "comment index");
     for (const language of examplesManifest.languages.filter(id => id !== defaultLanguage)) {
       requireFile(`examples/${manifestPath(language, "comment catalog")}/shared-comments.json`, "comment catalog");
+    }
+  }
+  const runtimeExamples = examples.filter(example => example.localizedStrings);
+  if (runtimeExamples.length) {
+    for (const language of examplesManifest.languages) {
+      const path = `examples/${manifestPath(language, "runtime strings")}/runtime-strings.json`;
+      requireFile(path, "runtime strings");
+      const strings = await readReleaseJson(targetRoot, path);
+      for (const example of runtimeExamples) {
+        const section = strings[example.id];
+        assert(Object.hasOwn(strings, example.id) && section && typeof section === "object" && !Array.isArray(section),
+          `Missing runtime strings for ${example.id} in ${path}`);
+      }
     }
   }
   for (const example of examples) {

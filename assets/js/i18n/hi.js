@@ -3,6 +3,10 @@
   if (!i18n || typeof i18n.registerLanguage !== "function") return;
 
   i18n.registerLanguage("hi",{
+    "ParkMgr parking garage on the DOS TTY": "DOS TTY पर ParkMgr पार्किंग प्रबंधन",
+    "A member designator requires a struct initializer.": "सदस्य को नाम से निर्दिष्ट करने के लिए संरचना का इनिशियलाइज़र चाहिए।",
+    "Designated array initialization exceeds the compiler limit of 65536 scalar slots.": "इंडेक्स निर्दिष्ट करके ऐरे को आरंभ करने पर कंपाइलर की 65536 अदिश स्थानों की सीमा पार हो गई है।",
+    "A scalar initializer cannot contain a designator.": "अदिश इनिशियलाइज़र में सदस्य या इंडेक्स निर्दिष्ट नहीं किया जा सकता।",
     "Sessions with reports": "रिपोर्ट वाले सत्र",
     "Activity reported in the selected period, including sessions started earlier.": "चुनी गई अवधि में रिपोर्ट की गई गतिविधि, जिसमें पहले शुरू हुए सत्र भी शामिल हैं।",
     "Partial activity data: {count} older reports have no interval detail.": "गतिविधि डेटा अधूरा है: {count} पुरानी रिपोर्ट में समय अंतराल का विवरण नहीं है।",

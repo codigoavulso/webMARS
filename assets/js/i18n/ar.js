@@ -3,6 +3,10 @@
   if (!i18n || typeof i18n.registerLanguage !== "function") return;
 
   i18n.registerLanguage("ar",{
+    "ParkMgr parking garage on the DOS TTY": "إدارة موقف السيارات ParkMgr على طرفية TTY بنمط DOS",
+    "A member designator requires a struct initializer.": "يتطلب تعيين عضو بالاسم مُهيِّئًا لبنية.",
+    "Designated array initialization exceeds the compiler limit of 65536 scalar slots.": "تتجاوز تهيئة المصفوفة بالتعيين حدّ المترجم البالغ 65536 خانة قياسية.",
+    "A scalar initializer cannot contain a designator.": "لا يجوز أن يتضمن مُهيِّئ قيمة قياسية تعيينًا لعضو أو فهرس.",
     "Sessions with reports": "جلسات لها تقارير",
     "Activity reported in the selected period, including sessions started earlier.": "النشاط المُبلّغ عنه خلال الفترة المحددة، بما في ذلك الجلسات التي بدأت قبلها.",
     "Partial activity data: {count} older reports have no interval detail.": "بيانات النشاط جزئية: لا تتضمن {count} من التقارير القديمة تفاصيل الفترات.",

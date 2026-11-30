@@ -3,11 +3,11 @@
 #$s0 utrzymuje tajemnicę podczas wywołań systemowych; $s1 zlicza próby w iteracjach pętli.
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== Zgadnij liczbe ===\n"
+prompt:     .asciiz "Podaj liczbe (1..100): "
+lowMsg:     .asciiz "Za malo!\n"
+highMsg:    .asciiz "Za duzo!\n"
+winMsg:     .asciiz "Trafione! Liczba prób: "
 newline:    .asciiz "\n"
 
 .text

@@ -379,6 +379,54 @@
             "id": "tty-calculator"
         },
         {
+            "label": "ParkMgr parking garage on the DOS TTY",
+            "localizedStrings": true,
+            "path": "parkmgr/src/main.c",
+            "category": "Devices and system",
+            "minSubset": "C1-NATIVE",
+            "languages": "*",
+            "files": [
+                {
+                    "path": "parkmgr/src/main.c",
+                    "main": true,
+                    "shared": true
+                },
+                {
+                    "path": "parkmgr/src/park.h",
+                    "shared": true
+                },
+                {
+                    "path": "parkmgr/src/platform.c",
+                    "shared": true
+                },
+                {
+                    "path": "parkmgr/src/parque.c",
+                    "shared": true
+                },
+                {
+                    "path": "parkmgr/src/tarifario.c",
+                    "shared": true
+                },
+                {
+                    "path": "parkmgr/src/grafo.c",
+                    "shared": true
+                },
+                {
+                    "path": "parkmgr/src/io.c",
+                    "shared": true
+                },
+                {
+                    "path": "parkmgr/src/log.c",
+                    "shared": true
+                },
+                {
+                    "path": "parkmgr/src/screen.c",
+                    "shared": true
+                }
+            ],
+            "id": "parkmgr"
+        },
+        {
             "label": "Bars on the bitmap display",
             "path": "bitmap_display_bars.asm",
             "category": "Devices and system",
@@ -466,6 +514,7 @@
         },
         {
             "label": "MIPS Piano",
+            "localizedStrings": true,
             "path": "mips_piano.asm",
             "category": "Devices and system",
             "languages": "*",

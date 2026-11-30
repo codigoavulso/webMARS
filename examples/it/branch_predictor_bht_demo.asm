@@ -2,9 +2,9 @@
 #Apri Strumenti > BHT Simulatore e connettiti.
 
 .data
-msg0: .asciiz "\n=== Branch predictor demo ===\n"
-msg1: .asciiz "Running mixed taken/not-taken branches...\n"
-msg2: .asciiz "Done. Check precision in BHT Simulator.\n"
+msg0: .asciiz "\n=== Predizione dei salti ===\n"
+msg1: .asciiz "Esecuzione di salti presi e non presi...\n"
+msg2: .asciiz "Fine. Controlla la precisione nel simulatore BHT.\n"
 
 .text
 main:

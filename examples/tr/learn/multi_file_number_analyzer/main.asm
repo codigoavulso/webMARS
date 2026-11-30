@@ -12,15 +12,15 @@
 
 .data
 #Bu modül kullanıcıya yönelik dizelere sahiptir; yardımcı modüller kendi özel verilerine/kodlarına sahiptir.
-title:         .asciiz "\n=== Multi-file number analyzer ===\n"
-hint:          .asciiz "This example uses 3 separate files assembled together.\n"
-prompt:        .asciiz "Enter a number [1..100] (0 to exit): "
-invalid_msg:   .asciiz "Please enter a value between 1 and 100.\n"
-result_prefix: .asciiz "Number "
-parity_prefix: .asciiz " is "
-prime_yes_msg: .asciiz " and it is prime.\n"
-prime_no_msg:  .asciiz " and it is not prime.\n"
-goodbye_msg:   .asciiz "Bye!\n"
+title:         .asciiz "\n=== Çok dosyali sayi çözümleyici ===\n"
+hint:          .asciiz "Bu örnekte üç kaynak dosya birlikte islenir.\n"
+prompt:        .asciiz "1 ile 100 arasinda sayi girin (çikmak için 0): "
+invalid_msg:   .asciiz "1 ile 100 arasinda bir deger girin.\n"
+result_prefix: .asciiz "Sayi "
+parity_prefix: .asciiz " : "
+prime_yes_msg: .asciiz " ve asaldir.\n"
+prime_no_msg:  .asciiz " ve asal degildir.\n"
+goodbye_msg:   .asciiz "Hosça kalin!\n"
 
 .text
 .globl main

@@ -6,7 +6,7 @@ B: .word 9,8,7, 6,5,4, 3,2,1
 C: .space 36
 sep: .asciiz " "
 row: .asciiz "\n"
-msg: .asciiz "C matrix:\n"
+msg: .asciiz "Matrix C:\n"
 
 .text
 main:

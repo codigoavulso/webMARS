@@ -3,8 +3,8 @@
 #출력: $v0 = "짝수" 또는 "홀수" 메시지의 주소
 
 .data
-even_msg: .asciiz "even"
-odd_msg:  .asciiz "odd"
+even_msg: .asciiz "jjagsu"
+odd_msg:  .asciiz "holsu"
 
 .text
 .globl get_parity_message

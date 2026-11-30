@@ -7,8 +7,8 @@
 # 두 경로 모두 -5를 인쇄합니다. 동일한 비트가 16진수로 어떻게 표시되는지 확인하려면 레지스터의 `0xFFFFFFFB`를 검사하세요.
 
         .data
-m1:     .asciiz "zero minus 5 = "
-m2:     .asciiz "invert bits of 5, add 1 = "
+m1:     .asciiz "0eseo 5leul ppaemyeon = "
+m2:     .asciiz "5ui biteuleul dwijibgo 1eul deohamyeon = "
         .text
         .globl main
 main:

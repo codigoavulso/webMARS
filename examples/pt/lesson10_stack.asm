@@ -9,7 +9,7 @@
 # valor final deve coincidir com o inicial.
 
         .data
-m1:     .asciiz "restored: "
+m1:     .asciiz "restaurado: "
 sp2:    .asciiz " "
         .text
         .globl main

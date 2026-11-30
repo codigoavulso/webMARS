@@ -2,7 +2,7 @@
 #Печатает первые N чисел.
 
 .data
-ask: .asciiz "How many Fibonacci terms? "
+ask: .asciiz "Skol'ko clenov rada Fibonacci? "
 sep: .asciiz " "
 
 .text

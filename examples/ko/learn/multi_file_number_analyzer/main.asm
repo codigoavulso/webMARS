@@ -12,15 +12,15 @@
 
 .data
 #이 모듈은 사용자에게 표시되는 문자열을 소유합니다. 도우미 모듈은 개인 데이터/코드를 소유합니다.
-title:         .asciiz "\n=== Multi-file number analyzer ===\n"
-hint:          .asciiz "This example uses 3 separate files assembled together.\n"
-prompt:        .asciiz "Enter a number [1..100] (0 to exit): "
-invalid_msg:   .asciiz "Please enter a value between 1 and 100.\n"
-result_prefix: .asciiz "Number "
-parity_prefix: .asciiz " is "
-prime_yes_msg: .asciiz " and it is prime.\n"
-prime_no_msg:  .asciiz " and it is not prime.\n"
-goodbye_msg:   .asciiz "Bye!\n"
+title:         .asciiz "\n=== yeoleo pail-eul iyonghan su bunseog ===\n"
+hint:          .asciiz "i yejeneun se pail-eul hamkke eosembeulhabnida.\n"
+prompt:        .asciiz "1buteo 100 saiui su iblyeog (0eun jonglyo): "
+invalid_msg:   .asciiz "1buteo 100 saiui gabs-eul iblyeoghaseyo.\n"
+result_prefix: .asciiz "susja "
+parity_prefix: .asciiz " eun(neun) "
+prime_yes_msg: .asciiz " imyeo sosu-ibnida.\n"
+prime_no_msg:  .asciiz " imyeo sosuga anibnida.\n"
+goodbye_msg:   .asciiz "annyeonghi gaseyo!\n"
 
 .text
 .globl main

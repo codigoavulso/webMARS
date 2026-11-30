@@ -4,7 +4,7 @@
 
 int main(void) {
   int values[6] = {3, 5, 8, 2, 11, 13};   //le tableau vit dans le cadre principal
-  print_string("sum=");
+  print_string("somme=");
   print_int(array_sum(values, 6));   //le tableau est passé comme adresse, pas copié
   print_char(10);
   print_string("max=");

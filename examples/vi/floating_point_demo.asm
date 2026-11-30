@@ -2,8 +2,8 @@
 #Ghi các mẫu bit IEEE-754 vào $f12 và in chúng dưới dạng giá trị float.
 
 .data
-title:  .asciiz "\n=== Floating-point demo ===\n"
-label:  .asciiz "Value in $f12 = "
+title:  .asciiz "\n=== Minh hoa dau phay dong ===\n"
+label:  .asciiz "Giá tri trong $f12 = "
 nl:     .asciiz "\n"
 values: .word 0x00000000, 0x3f800000, 0x40490fdb, 0xbf800000, 0x41200000, 0xc1200000   #raw IEEE mẫu 754 bit, không phải số thập phân
 

@@ -3,9 +3,9 @@
 #아래쪽 키보드 영역에 입력합니다. 문자는 상단 디스플레이 영역에 에코됩니다.
 
 .data
-msg0: .asciiz "\n=== Keyboard/Display MMIO demo ===\n"
-msg1: .asciiz "Open Tools > Keyboard and Display MMIO Simulator and connect to MIPS.\n"
-msg2: .asciiz "Typed characters will be echoed by MMIO transmitter.\n"
+msg0: .asciiz "\n=== MMIO kibodeu mich hwamyeon ===\n"
+msg1: .asciiz "dogueseo MMIO kibodeu mich hwamyeon simyulleiteoleul yeolgo MIPSe yeongyeolhaseyo.\n"
+msg2: .asciiz "MMIO songsingiga iblyeoghan munjaleul hwamyeon-e pyosihabnida.\n"
 
 .text
 main:

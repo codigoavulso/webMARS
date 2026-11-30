@@ -2,7 +2,7 @@
 #اسٹیک پر عام پرولوگ/ایپیلوگ اور مقامی متغیرات کی نقل کرتا ہے۔
 
 .data
-msg0: .asciiz "Result sumSquares(3,7) = "
+msg0: .asciiz "sumSquares(3,7) ka natija = "
 
 .text
 main:

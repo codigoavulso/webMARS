@@ -6,25 +6,25 @@ int main(void) {
   int number_box[1] = {0};
   int char_box[1] = {0};
 
-  puts("=== stdio console basics ===");
-  printf("Type one integer and press Enter: ");
+  puts("=== Mabaniye konsol ba stdio ===");
+  printf("Yek adade sahih benevisid va Enter bezanid: ");
   //scanf کنسول منتظر یک عدد صحیح معتبر است و بنابراین یک مورد را برمی گرداند.
   scanf("%d", number_box);
-  printf("You typed: ");
+  printf("Neveshteye shoma: ");
   print_int(number_box[0]);
   print_char(10);
 
-  printf("Type one visible character and press Enter: ");
+  printf("Yek nevise ye didani benevisid va Enter bezanid: ");
   //scanf_char کد کاراکتر را در char_box[0] ذخیره می کند.
   scanf_char(char_box);
-  printf("Character code: ");
+  printf("Kode nevise: ");
   print_int(char_box[0]);
   print_char(10);
-  printf("Echo with putchar: ");
+  printf("Baztab ba putchar: ");
   //putchar عدد صحیح را به عنوان یک کاراکتر ASCII تفسیر می‌کند.
   putchar(char_box[0]);
   print_char(10);
 
-  puts("End of example.");
+  puts("Payane mesal.");
   return 0;
 }

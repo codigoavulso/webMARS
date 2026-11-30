@@ -8,36 +8,36 @@ int main(void) {
   };
   int read_back[32];
 
-  puts("=== stdio file roundtrip ===");
+  puts("=== Neveshtan va khandane parvande ba stdio ===");
 
   //توابع فایل در صورت موفقیت یک توصیفگر >= 0 و در صورت شکست یک مقدار منفی را برمی گرداند.
   int writer = fopen_write("stdio_demo.txt");
   if (writer < 0) {
-    puts("Could not open file for writing.");
+    puts("Parvande baraye neveshtan baz nashod.");
     return 0;
   }
 
   //17 عنصر یک بایتی بنویسید. پایان دهنده عمداً نوشته نشده است.
   int written = fwrite(payload, 1, 17, writer);
   fclose(writer);
-  printf("Bytes written: ");
+  printf("Baythaye neveshte: ");
   print_int(written);
   print_char(10);
 
   int reader = fopen_read("stdio_demo.txt");
   if (reader < 0) {
-    puts("Could not open file for reading.");
+    puts("Parvande baraye khandan baz nashod.");
     return 0;
   }
 
   //SEEK_SET نسبت به ابتدای فایل 6 افست می کند.
-  printf("fseek to byte 6 result: ");
+  printf("Natijeye fseek be bayte 6: ");
   print_int(fseek(reader, 6, SEEK_SET));
   print_char(10);
-  printf("ftell after seek: ");
+  printf("ftell pas az taghyire makan: ");
   print_int(ftell(reader));
   print_char(10);
-  printf("First character after seek: ");
+  printf("Avalin nevise pas az taghyire makan: ");
   putchar(fgetc(reader));
   print_char(10);
   fclose(reader);
@@ -45,29 +45,29 @@ int main(void) {
   //قبل از خواندن بار کامل، مکان نما را دوباره باز کنید.
   reader = fopen_read("stdio_demo.txt");
   int read_count = fread(read_back, 1, 31, reader);
-  printf("Bytes read: ");
+  printf("Baythaye khande: ");
   print_int(read_count);
   print_char(10);
 
-  printf("ftell after read: ");
+  printf("ftell pas az khandan: ");
   print_int(ftell(reader));
   print_char(10);
 
   //EOF/پرچم‌های خطا متعلق به جریان است و پاک‌کننده هر دو نشانگر را بازنشانی می‌کند.
-  printf("feof flag: ");
+  printf("Parchame feof: ");
   print_int(feof(reader));
   print_char(10);
 
-  printf("ferror flag: ");
+  printf("Parchame ferror: ");
   print_int(ferror(reader));
   print_char(10);
 
   clearerr(reader);
-  printf("feof after clearerr: ");
+  printf("feof pas az clearerr: ");
   print_int(feof(reader));
   print_char(10);
 
-  puts("File contents:");
+  puts("Mohtavaye parvande:");
   int i = 0;
   while (i < read_count) {
     //fread تعداد بایت های معتبر را گزارش می دهد، بنابراین در اینجا نیازی به پایان دهنده رشته نیست.

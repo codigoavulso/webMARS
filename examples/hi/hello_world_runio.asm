@@ -4,7 +4,7 @@
 
 .data
 #.asciiz syscall 4 के लिए आवश्यक शून्य टर्मिनेटर के बाद वर्णों को संग्रहीत करता है।
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "namaste webMARS! inaputa aura a'utaputa calu haim.\n"
 
 .text
 main:

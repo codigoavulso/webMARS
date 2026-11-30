@@ -12,15 +12,15 @@
 
 .data
 #このモジュールはユーザー向けの文字列を所有します。ヘルパー モジュールはプライベート データ/コードを所有します。
-title:         .asciiz "\n=== Multi-file number analyzer ===\n"
-hint:          .asciiz "This example uses 3 separate files assembled together.\n"
-prompt:        .asciiz "Enter a number [1..100] (0 to exit): "
-invalid_msg:   .asciiz "Please enter a value between 1 and 100.\n"
-result_prefix: .asciiz "Number "
-parity_prefix: .asciiz " is "
-prime_yes_msg: .asciiz " and it is prime.\n"
-prime_no_msg:  .asciiz " and it is not prime.\n"
-goodbye_msg:   .asciiz "Bye!\n"
+title:         .asciiz "\n=== Fukusu fairu de kazu o bunseki ===\n"
+hint:          .asciiz "Kono rei de wa mittsu no fairu o matomete asenburu shimasu.\n"
+prompt:        .asciiz "1 kara 100 no kazu o nyuryoku (0 de shuryo): "
+invalid_msg:   .asciiz "1 kara 100 made no atai o nyuryoku shite kudasai.\n"
+result_prefix: .asciiz "Kazu "
+parity_prefix: .asciiz " wa "
+prime_yes_msg: .asciiz " de, sosu desu.\n"
+prime_no_msg:  .asciiz " de, sosu de wa arimasen.\n"
+goodbye_msg:   .asciiz "Sayonara!\n"
 
 .text
 .globl main

@@ -10,7 +10,7 @@
 
         .data
 cell:   .word 0
-m1:     .asciiz "bytes from low address: "
+m1:     .asciiz "Al-baytat ibtida'an min al-unwan al-adna: "
 sp:     .asciiz " "
         .text
         .globl main

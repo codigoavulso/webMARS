@@ -11,15 +11,15 @@ int main(void) {
   rand_t b = init_rand(17);
   string rendered = string_join("hex=", int2hex(*parsed));   //int2hex 按照调试器显示的方式格式化数字
 
-  print("Parsed and formatted: ");
+  print("jie xi bing ge shi hua de zhi:  ");
   print(rendered);
   printchar('\n');
 
-  print("Token count: ");
+  print("ci yuan shu:  ");
   printint(num_tokens("alpha beta gamma"));   //解析库无需手动指针工作即可分割文本
   printchar('\n');
 
-  print("Deterministic rand: ");
+  print("que ding xing sui ji shu:  ");
   printbool(rand(a) == rand(b));
   printchar('\n');
   return 0;

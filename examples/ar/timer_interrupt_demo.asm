@@ -6,7 +6,7 @@
 .eqv CLOCK_PERIOD  0xffff0058
 .data
 ticks: .word 0
-message: .asciiz "Timer interrupts handled: "
+message: .asciiz "Adad muqata'at al-mu'aqqit al-mu'alaja: "
 .text
 .globl main
 main:

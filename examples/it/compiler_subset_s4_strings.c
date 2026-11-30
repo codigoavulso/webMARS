@@ -7,12 +7,12 @@ int main(void) {
   string joined = string_join("web", string_fromchar(suffix));   //le stringhe sono costruite nell'heap, non nei registri
   bool matches = string_equal(joined, "webM");   //confrontare il testo significa confrontare byte per byte
 
-  print("Joined string: ");
+  print("Stringa concatenata: ");
   print(joined);
   printchar('!');
   printchar('\n');
 
-  print("Matches expected: ");
+  print("Corrisponde al risultato atteso: ");
   printbool(matches);   //un bool è ancora una parola: 0 o 1
   printchar('\n');
   return 0;

@@ -3,11 +3,11 @@
 #$s0 syscalls में रहस्य रखता है; $s1 लूप पुनरावृत्तियों में प्रयासों की गणना करता है।
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== sankhya ka anumana laga'em ===\n"
+prompt:     .asciiz "apana anumana likhem (1..100): "
+lowMsg:     .asciiz "bahuta chota!\n"
+highMsg:    .asciiz "bahuta bara!\n"
+winMsg:     .asciiz "sahi! prayasom ki sankhya: "
 newline:    .asciiz "\n"
 
 .text

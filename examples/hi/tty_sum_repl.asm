@@ -4,9 +4,9 @@
 #उदाहरण: 3 + 4
 
 .data
-msg_banner: .asciiz "TTY calculator ready. Type: a + b"
+msg_banner: .asciiz "TTY kailakuletara taiyara hai. likhem: a + b"
 msg_prompt: .asciiz "calc> "
-msg_err:    .asciiz "Invalid format. Use: 3 + 4"
+msg_err:    .asciiz "galata prarupa. udaharana: 3 + 4"
 txt_plus:   .asciiz " + "
 txt_eq:     .asciiz " = "
 

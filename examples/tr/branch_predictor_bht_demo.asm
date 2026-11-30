@@ -2,9 +2,9 @@
 #Araçlar > BHT Simülatörünü açın ve bağlanın.
 
 .data
-msg0: .asciiz "\n=== Branch predictor demo ===\n"
-msg1: .asciiz "Running mixed taken/not-taken branches...\n"
-msg2: .asciiz "Done. Check precision in BHT Simulator.\n"
+msg0: .asciiz "\n=== Dallanma tahmini ===\n"
+msg1: .asciiz "Alinan ve alinmayan dallar yürütülüyor...\n"
+msg2: .asciiz "Bitti. BHT simülatöründeki dogruluk oranina bakin.\n"
 
 .text
 main:

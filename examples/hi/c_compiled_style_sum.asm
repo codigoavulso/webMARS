@@ -2,7 +2,7 @@
 #स्टैक पर सामान्य प्रस्तावना/उपसंहार और स्थानीय चर का अनुकरण करता है।
 
 .data
-msg0: .asciiz "Result sumSquares(3,7) = "
+msg0: .asciiz "sumSquares(3,7) ka parinama = "
 
 .text
 main:

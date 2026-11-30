@@ -11,15 +11,15 @@ int main(void) {
   rand_t b = init_rand(17);
   string rendered = string_join("hex=", int2hex(*parsed));   //int2hex संख्या को उसी प्रकार स्वरूपित करता है जिस प्रकार डिबगर उसे दिखाता है
 
-  print("Parsed and formatted: ");
+  print("parha aura svarupita mana: ");
   print(rendered);
   printchar('\n');
 
-  print("Token count: ");
+  print("tokana ki sankhya: ");
   printint(num_tokens("alpha beta gamma"));   //पार्स लाइब्रेरी मैन्युअल पॉइंटर कार्य के बिना पाठ को विभाजित करती है
   printchar('\n');
 
-  print("Deterministic rand: ");
+  print("niyata yadrcchika mana: ");
   printbool(rand(a) == rand(b));
   printchar('\n');
   return 0;

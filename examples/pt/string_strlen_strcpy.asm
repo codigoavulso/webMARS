@@ -2,10 +2,10 @@
 
 .data
 # Ambas as rotinas dependem do byte zero usado para terminar strings C.
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "Assembly MIPS para webMARS"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "Comprimento(src) = "
+msg1: .asciiz "\nTexto copiado: "
 
 .text
 main:

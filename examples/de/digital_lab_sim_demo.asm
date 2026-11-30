@@ -9,9 +9,9 @@
 #Das Programm dekodiert den Scancode und zeigt den gedrückten Tastenwert (0..f) an.
 
 .data
-msg0:   .asciiz "\n=== Digital Lab Sim demo ===\n"
-msg1:   .asciiz "Open Tools > Digital Lab Sim and click keypad buttons.\n"
-msg2:   .asciiz "Displaying pressed key value (0..f) on 7-segment.\n"
+msg0:   .asciiz "\n=== Digitallabor ===\n"
+msg1:   .asciiz "Digitallabor unter Werkzeuge öffnen und Tasten anklicken.\n"
+msg2:   .asciiz "Die Siebensegmentanzeige zeigt die gedrückte Taste (0..f).\n"
 segmap: .byte 0x3f,0x06,0x5b,0x4f,0x66,0x6d,0x7d,0x07,0x7f,0x6f,0x77,0x7c,0x39,0x5e,0x79,0x71
 
 .text

@@ -3,8 +3,8 @@
 #आउटपुट: $v0 = "सम" या "विषम" संदेश का पता
 
 .data
-even_msg: .asciiz "even"
-odd_msg:  .asciiz "odd"
+even_msg: .asciiz "sama"
+odd_msg:  .asciiz "visama"
 
 .text
 .globl get_parity_message

@@ -10,9 +10,9 @@
 # theo.
 
         .data
-ma:     .asciiz "AND keeps the low nibble: "
-mo:     .asciiz "OR sets the low nibble:   "
-mx:     .asciiz "XOR flips the low nibble: "
+ma:     .asciiz "AND giu 4 bit thap: "
+mo:     .asciiz "OR dat 4 bit thap thành 1:   "
+mx:     .asciiz "XOR dao 4 bit thap: "
         .text
         .globl main
 main:

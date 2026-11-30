@@ -3,9 +3,9 @@
 #اكتب في منطقة لوحة المفاتيح السفلية؛ يتم تكرار الأحرف إلى منطقة العرض العلوية.
 
 .data
-msg0: .asciiz "\n=== Keyboard/Display MMIO demo ===\n"
-msg1: .asciiz "Open Tools > Keyboard and Display MMIO Simulator and connect to MIPS.\n"
-msg2: .asciiz "Typed characters will be echoed by MMIO transmitter.\n"
+msg0: .asciiz "\n=== Tajribat lawhat al-mafatih wal-shasha bi-MMIO ===\n"
+msg1: .asciiz "Iftah Keyboard and Display MMIO Simulator min al-adawat wa-silhu bi-MIPS.\n"
+msg2: .asciiz "Yu'id mursil MMIO ard al-maharif al-mudkhala.\n"
 
 .text
 main:

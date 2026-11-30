@@ -3,10 +3,10 @@
 #它们是叶函数，因此不需要在堆栈上保存 $ra。
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "webMARS de MIPS huibian"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "zhang du (src) = "
+msg1: .asciiz "\n fu zhi de wen ben:  "
 
 .text
 main:

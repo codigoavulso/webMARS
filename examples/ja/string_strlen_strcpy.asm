@@ -3,10 +3,10 @@
 #これらはリーフ関数であるため、スタックに $ra を保存する必要はありません。
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "webMARS no MIPS asenburi"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "Nagasa(src) = "
+msg1: .asciiz "\nKopi shita mojiretsu: "
 
 .text
 main:

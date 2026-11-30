@@ -8,8 +8,8 @@
 # পরিদর্শন করুন।
 
         .data
-m1:     .asciiz "zero minus 5 = "
-m2:     .asciiz "invert bits of 5, add 1 = "
+m1:     .asciiz "sun'ya biyoga 5 = "
+m2:     .asciiz "5-era bita ulte 1 yoga karuna = "
         .text
         .globl main
 main:

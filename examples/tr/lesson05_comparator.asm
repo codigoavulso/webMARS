@@ -9,8 +9,8 @@
 # değiştirin ve yeni hedefi karşılaştırın.
 
         .data
-lo:     .asciiz "a is smaller"
-hi:     .asciiz "a is not smaller"
+lo:     .asciiz "a daha küçük"
+hi:     .asciiz "a daha küçük degil"
         .text
         .globl main
 main:

@@ -7,7 +7,7 @@
 # 予約前、2店舗開催中、発売後に`$sp`をご覧ください。最終値は初期値と一致する必要があります。
 
         .data
-m1:     .asciiz "restored: "
+m1:     .asciiz "Fukugen shita atai: "
 sp2:    .asciiz " "
         .text
         .globl main

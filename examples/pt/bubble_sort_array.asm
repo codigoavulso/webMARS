@@ -5,7 +5,7 @@
 arr: .word 42, 7, 19, -3, 88, 0, 15, 15, 2, 100
 n:   .word 10
 sep: .asciiz " "
-msg: .asciiz "Sorted: "
+msg: .asciiz "Por ordem: "
 
 .text
 main:

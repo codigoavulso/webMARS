@@ -2,7 +2,7 @@
 #شبیه سازی پیش درآمد / پایانی رایج و متغیرهای محلی در پشته.
 
 .data
-msg0: .asciiz "Result sumSquares(3,7) = "
+msg0: .asciiz "Natijeye sumSquares(3,7) = "
 
 .text
 main:

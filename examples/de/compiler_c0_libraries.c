@@ -11,15 +11,15 @@ int main(void) {
   rand_t b = init_rand(17);
   string rendered = string_join("hex=", int2hex(*parsed));   //int2hex formatiert die Zahl so, wie sie der Debugger anzeigt
 
-  print("Parsed and formatted: ");
+  print("Eingelesen und formatiert: ");
   print(rendered);
   printchar('\n');
 
-  print("Token count: ");
+  print("Anzahl der Tokens: ");
   printint(num_tokens("alpha beta gamma"));   //Die Parse-Bibliothek teilt Text ohne manuelle Zeigerarbeit
   printchar('\n');
 
-  print("Deterministic rand: ");
+  print("Deterministische Zufallszahl: ");
   printbool(rand(a) == rand(b));
   printchar('\n');
   return 0;

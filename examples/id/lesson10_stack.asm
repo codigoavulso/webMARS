@@ -10,7 +10,7 @@
 # sesuai dengan nilai awalnya.
 
         .data
-m1:     .asciiz "restored: "
+m1:     .asciiz "dipulihkan: "
 sp2:    .asciiz " "
         .text
         .globl main

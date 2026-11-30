@@ -40,7 +40,7 @@ export function collectSharedExamplePaths(manifest) {
       if (!file || typeof file !== "object" || file.shared !== true) continue;
       const path = normalizeExampleRelativePath(file.path);
       if (!path) throw new Error("Unsafe shared example path in examples manifest.");
-      if (/\.(?:asm|s)$/i.test(path)) paths.add(path);
+      if (/\.(?:asm|s|c|c0|h)$/i.test(path)) paths.add(path);
     }
   }
   return [...paths];

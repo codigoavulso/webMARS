@@ -10,9 +10,9 @@
 # со следующей группой из четырех битов.
 
         .data
-ma:     .asciiz "AND keeps the low nibble: "
-mo:     .asciiz "OR sets the low nibble:   "
-mx:     .asciiz "XOR flips the low nibble: "
+ma:     .asciiz "AND sohranaet 4 mladsih bita: "
+mo:     .asciiz "OR ustanavlivaet 4 mladsih bita:   "
+mx:     .asciiz "XOR invertiruet 4 mladsih bita: "
         .text
         .globl main
 main:

@@ -7,12 +7,12 @@ int main(void) {
   string joined = string_join("web", string_fromchar(suffix));   //تاریں ڈھیر میں بنتی ہیں، رجسٹروں میں نہیں۔
   bool matches = string_equal(joined, "webM");   //متن کا موازنہ کرنے کا مطلب ہے بائٹ بائٹ کا موازنہ کرنا
 
-  print("Joined string: ");
+  print("Jora hua matn: ");
   print(joined);
   printchar('!');
   printchar('\n');
 
-  print("Matches expected: ");
+  print("Mutawaqqa natije se milta hai: ");
   printbool(matches);   //ایک بول اب بھی ایک لفظ ہے: 0 یا 1
   printchar('\n');
   return 0;

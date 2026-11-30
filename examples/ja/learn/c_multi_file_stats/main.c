@@ -4,7 +4,7 @@
 
 int main(void) {
   int values[6] = {3, 5, 8, 2, 11, 13};   //配列はメインフレーム内に存在します
-  print_string("sum=");
+  print_string("gokei=");
   print_int(array_sum(values, 6));   //配列はコピーされずにアドレスとして渡されます
   print_char(10);
   print_string("max=");

@@ -12,15 +12,15 @@
 
 .data
 #এই মডিউলটি ব্যবহারকারী-মুখী স্ট্রিংগুলির মালিক; সহায়ক মডিউল তাদের ব্যক্তিগত ডেটা/কোডের মালিক।
-title:         .asciiz "\n=== Multi-file number analyzer ===\n"
-hint:          .asciiz "This example uses 3 separate files assembled together.\n"
-prompt:        .asciiz "Enter a number [1..100] (0 to exit): "
-invalid_msg:   .asciiz "Please enter a value between 1 and 100.\n"
-result_prefix: .asciiz "Number "
-parity_prefix: .asciiz " is "
-prime_yes_msg: .asciiz " and it is prime.\n"
-prime_no_msg:  .asciiz " and it is not prime.\n"
-goodbye_msg:   .asciiz "Bye!\n"
+title:         .asciiz "\n=== ekadhika pha'ile sankhya bislesana ===\n"
+hint:          .asciiz "Ei udahorone tinti file eksathe assemble hoy.\n"
+prompt:        .asciiz "1 theke 100 paryanta sankhya likhuna (prasthana karate 0): "
+invalid_msg:   .asciiz "1 theke 100-era madhye mana likhuna.\n"
+result_prefix: .asciiz "sankhya "
+parity_prefix: .asciiz " hala "
+prime_yes_msg: .asciiz " o maulika.\n"
+prime_no_msg:  .asciiz " ebam maulika naya.\n"
+goodbye_msg:   .asciiz "bidaya!\n"
 
 .text
 .globl main

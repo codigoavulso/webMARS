@@ -2,7 +2,7 @@
 #Simula il prologo/epilogo comune e le variabili locali sullo stack.
 
 .data
-msg0: .asciiz "Result sumSquares(3,7) = "
+msg0: .asciiz "Risultato di sumSquares(3,7) = "
 
 .text
 main:

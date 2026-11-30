@@ -3,9 +3,9 @@
 #Digita nell'area inferiore della tastiera; i caratteri vengono visualizzati nell'area superiore del display.
 
 .data
-msg0: .asciiz "\n=== Keyboard/Display MMIO demo ===\n"
-msg1: .asciiz "Open Tools > Keyboard and Display MMIO Simulator and connect to MIPS.\n"
-msg2: .asciiz "Typed characters will be echoed by MMIO transmitter.\n"
+msg0: .asciiz "\n=== Tastiera e schermo MMIO ===\n"
+msg1: .asciiz "Da Strumenti apri il simulatore MMIO di tastiera e schermo e collegalo al MIPS.\n"
+msg2: .asciiz "Il trasmettitore MMIO visualizza i caratteri digitati.\n"
 
 .text
 main:

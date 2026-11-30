@@ -12,15 +12,15 @@
 
 .data
 #इस मॉड्यूल के पास उपयोगकर्ता-सामना वाली स्ट्रिंग्स हैं; सहायक मॉड्यूल अपने निजी डेटा/कोड के स्वामी होते हैं।
-title:         .asciiz "\n=== Multi-file number analyzer ===\n"
-hint:          .asciiz "This example uses 3 separate files assembled together.\n"
-prompt:        .asciiz "Enter a number [1..100] (0 to exit): "
-invalid_msg:   .asciiz "Please enter a value between 1 and 100.\n"
-result_prefix: .asciiz "Number "
-parity_prefix: .asciiz " is "
-prime_yes_msg: .asciiz " and it is prime.\n"
-prime_no_msg:  .asciiz " and it is not prime.\n"
-goodbye_msg:   .asciiz "Bye!\n"
+title:         .asciiz "\n=== bahu-fa'ila sankhya vislesana ===\n"
+hint:          .asciiz "isa udaharana mem tina srota fa'ilem satha asembala hoti haim.\n"
+prompt:        .asciiz "1 se 100 taka sankhya likhem (bahara jane ke li'e 0): "
+invalid_msg:   .asciiz "1 se 100 ke bica mana likhem.\n"
+result_prefix: .asciiz "sankhya "
+parity_prefix: .asciiz " ka prakara hai "
+prime_yes_msg: .asciiz " aura yaha abhajya hai.\n"
+prime_no_msg:  .asciiz " aura yaha abhajya nahim hai.\n"
+goodbye_msg:   .asciiz "phira milenge!\n"
 
 .text
 .globl main

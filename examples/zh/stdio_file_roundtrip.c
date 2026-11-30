@@ -8,36 +8,36 @@ int main(void) {
   };
   int read_back[32];
 
-  puts("=== stdio file roundtrip ===");
+  puts("=== yong stdio xie ru bing du hui wen jian ===");
 
   //文件函数在成功时返回描述符 >= 0，在失败时返回负值。
   int writer = fopen_write("stdio_demo.txt");
   if (writer < 0) {
-    puts("Could not open file for writing.");
+    puts("wu fa da kai yao xie ru de wen jian.");
     return 0;
   }
 
   //写入17个一字节元素；终止符是故意不写的。
   int written = fwrite(payload, 1, 17, writer);
   fclose(writer);
-  printf("Bytes written: ");
+  printf("yi xie ru zi jie shu:  ");
   print_int(written);
   print_char(10);
 
   int reader = fopen_read("stdio_demo.txt");
   if (reader < 0) {
-    puts("Could not open file for reading.");
+    puts("wu fa da kai yao du qu de wen jian.");
     return 0;
   }
 
   //SEEK_SET 相对于文件开头偏移 6。
-  printf("fseek to byte 6 result: ");
+  printf("fseek dao zi jie 6 de jie guo:  ");
   print_int(fseek(reader, 6, SEEK_SET));
   print_char(10);
-  printf("ftell after seek: ");
+  printf("ding wei hou de ftell:  ");
   print_int(ftell(reader));
   print_char(10);
-  printf("First character after seek: ");
+  printf("ding wei hou de shou ge zi fu:  ");
   putchar(fgetc(reader));
   print_char(10);
   fclose(reader);
@@ -45,29 +45,29 @@ int main(void) {
   //在读取完整的有效负载之前重新打开以重置光标。
   reader = fopen_read("stdio_demo.txt");
   int read_count = fread(read_back, 1, 31, reader);
-  printf("Bytes read: ");
+  printf("yi du qu zi jie shu:  ");
   print_int(read_count);
   print_char(10);
 
-  printf("ftell after read: ");
+  printf("du qu hou de ftell:  ");
   print_int(ftell(reader));
   print_char(10);
 
   //EOF/错误标志属于流，clearerr 重置两个指示器。
-  printf("feof flag: ");
+  printf("feof biao zhi:  ");
   print_int(feof(reader));
   print_char(10);
 
-  printf("ferror flag: ");
+  printf("ferror biao zhi:  ");
   print_int(ferror(reader));
   print_char(10);
 
   clearerr(reader);
-  printf("feof after clearerr: ");
+  printf("clearerr hou de feof:  ");
   print_int(feof(reader));
   print_char(10);
 
-  puts("File contents:");
+  puts("wen jian nei rong: ");
   int i = 0;
   while (i < read_count) {
     //fread 报告有效字节数，因此此处不需要字符串终止符。

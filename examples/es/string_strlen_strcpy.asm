@@ -3,10 +3,10 @@
 # Son funciones leaf y no necesitan guardar $ra en la pila.
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "Ensamblador MIPS para webMARS"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "Longitud(src) = "
+msg1: .asciiz "\nTexto copiado: "
 
 .text
 main:

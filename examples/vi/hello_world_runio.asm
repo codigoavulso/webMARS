@@ -4,7 +4,7 @@
 
 .data
 #.asciiz lưu trữ các ký tự theo sau là dấu kết thúc bằng 0 theo yêu cầu của syscall 4.
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "Chào webMARS! Bang dieu khien dang hoat dong.\n"
 
 .text
 main:

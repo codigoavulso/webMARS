@@ -4,7 +4,7 @@
 
 int main(void) {
   int values[6] = {3, 5, 8, 2, 11, 13};   //массив находится в основном кадре
-  print_string("sum=");
+  print_string("summa=");
   print_int(array_sum(values, 6));   //массив передается как адрес, а не копируется
   print_char(10);
   print_string("max=");

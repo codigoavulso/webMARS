@@ -2,7 +2,7 @@
 #Yığındaki ortak önsöz/sonsöz ve yerel değişkenleri simüle eder.
 
 .data
-msg0: .asciiz "Result sumSquares(3,7) = "
+msg0: .asciiz "sumSquares(3,7) sonucu = "
 
 .text
 main:

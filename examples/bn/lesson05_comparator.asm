@@ -9,8 +9,8 @@
 # করুন এবং নতুন গন্তব্যের তুলনা করুন।
 
         .data
-lo:     .asciiz "a is smaller"
-hi:     .asciiz "a is not smaller"
+lo:     .asciiz "a chota"
+hi:     .asciiz "a chota naya"
         .text
         .globl main
 main:

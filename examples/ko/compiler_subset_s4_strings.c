@@ -7,12 +7,12 @@ int main(void) {
   string joined = string_join("web", string_fromchar(suffix));   //문자열은 레지스터가 아닌 힙에 구축됩니다.
   bool matches = string_equal(joined, "webM");   //텍스트를 비교한다는 것은 바이트 단위로 비교하는 것을 의미합니다.
 
-  print("Joined string: ");
+  print("yeongyeolhan munjayeol: ");
   print(joined);
   printchar('!');
   printchar('\n');
 
-  print("Matches expected: ");
+  print("yesang-gabsgwa ilchi: ");
   printbool(matches);   //bool은 여전히 단어입니다: 0 또는 1
   printchar('\n');
   return 0;

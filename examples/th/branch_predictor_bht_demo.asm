@@ -2,9 +2,9 @@
 #เปิดเครื่องมือ > BHT Simulator และเชื่อมต่อ
 
 .data
-msg0: .asciiz "\n=== Branch predictor demo ===\n"
-msg1: .asciiz "Running mixed taken/not-taken branches...\n"
-msg2: .asciiz "Done. Check precision in BHT Simulator.\n"
+msg0: .asciiz "\n=== Satit kan khatkan kan taek khaen ===\n"
+msg1: .asciiz "Kamlang thotsop thang thi kradot lae mai kradot...\n"
+msg2: .asciiz "Set laeo. Truat khwam maen yam nai BHT Simulator.\n"
 
 .text
 main:

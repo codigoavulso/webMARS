@@ -3,10 +3,10 @@
 #Są to funkcje liścia, więc nie muszą zapisywać $ra na stosie.
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "Asembler MIPS dla webMARS"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "Dlugosc(src) = "
+msg1: .asciiz "\nSkopiowany tekst: "
 
 .text
 main:

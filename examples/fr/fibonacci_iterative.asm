@@ -2,7 +2,7 @@
 #Imprime les N premiers nombres.
 
 .data
-ask: .asciiz "How many Fibonacci terms? "
+ask: .asciiz "Combien de termes de Fibonacci ? "
 sep: .asciiz " "
 
 .text

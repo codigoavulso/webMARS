@@ -3,6 +3,10 @@
   if (!i18n || typeof i18n.registerLanguage !== "function") return;
 
   i18n.registerLanguage("zh",{
+    "ParkMgr parking garage on the DOS TTY": "ParkMgr 停车场管理（DOS 模式 TTY）",
+    "A member designator requires a struct initializer.": "成员指示符需要结构体初始化器。",
+    "Designated array initialization exceeds the compiler limit of 65536 scalar slots.": "数组的指定初始化超出了编译器允许的 65536 个标量存储位置。",
+    "A scalar initializer cannot contain a designator.": "标量初始化器不能包含指示符。",
     "Sessions with reports": "有报告的会话",
     "Activity reported in the selected period, including sessions started earlier.": "所选时段内上报的活动，包括此前开始的会话。",
     "Partial activity data: {count} older reports have no interval detail.": "活动数据不完整：{count} 份旧报告没有分时段明细。",

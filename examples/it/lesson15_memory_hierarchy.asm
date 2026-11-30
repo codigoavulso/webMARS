@@ -13,8 +13,8 @@
 
         .data
 buf:    .word 0:256
-m1:     .asciiz "stride 1 sum = "
-m2:     .asciiz "stride 16 sum = "
+m1:     .asciiz "somma con passo 1 = "
+m2:     .asciiz "somma con passo 16 = "
         .text
         .globl main
 main:

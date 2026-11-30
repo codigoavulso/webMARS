@@ -10,7 +10,7 @@
 # Veröffentlichung an. Sein Endwert sollte mit seinem Anfangswert übereinstimmen.
 
         .data
-m1:     .asciiz "restored: "
+m1:     .asciiz "wiederhergestellt: "
 sp2:    .asciiz " "
         .text
         .globl main

@@ -3,8 +3,8 @@
 #خروجی: $v0 = آدرس پیغام "زوج" یا "فرد"
 
 .data
-even_msg: .asciiz "even"
-odd_msg:  .asciiz "odd"
+even_msg: .asciiz "zoj"
+odd_msg:  .asciiz "fard"
 
 .text
 .globl get_parity_message

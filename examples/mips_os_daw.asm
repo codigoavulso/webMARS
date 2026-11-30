@@ -37,13 +37,6 @@ daw_patches: .word 0, 24, 40, 80
 cmd_daw:          .asciiz "daw"
 daw_menu_label:   .asciiz "MIPS Piano / Mini-DAW"
 daw_icon:         .asciiz "[~~]"
-daw_title:        .asciiz " MARS-OS Mini-DAW  |  MIPS Piano step sequencer "
-daw_tempo_text:   .asciiz "Tempo "
-daw_bpm_text:     .asciiz " BPM | MIDI patch "
-daw_playing_text: .asciiz "PLAYING"
-daw_ready_text:   .asciiz "READY"
-daw_help:         .asciiz "Arrows/mouse | Space note | P play | D demo | C clear | I patch | T BPM | Q"
-daw_legend:       .asciiz "piano roll: X = note  . = rest   each column is one eighth-note step"
 
 .text
 

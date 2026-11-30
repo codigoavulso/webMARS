@@ -4,7 +4,7 @@
 
 int main(void) {
   int values[6] = {3, 5, 8, 2, 11, 13};   //该数组位于主框架中
-  print_string("sum=");
+  print_string("zong he=");
   print_int(array_sum(values, 6));   //数组作为地址传递，而不是复制
   print_char(10);
   print_string("max=");

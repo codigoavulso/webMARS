@@ -28,7 +28,7 @@ int main(int argc, char** argv) {
     operation_name = "multiply";
   }
 
-  char buffer[24] = "byte";
+  char buffer[32] = "byte";
   strcat(buffer, "-addressed");
   int stored = 42;
   void* generic = (void*)&stored;

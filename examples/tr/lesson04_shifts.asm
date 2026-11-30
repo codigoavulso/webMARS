@@ -10,8 +10,8 @@
 
         .data
 m1:     .asciiz "5 << 3 = "
-m2:     .asciiz "-16 >> 2 arithmetic = "
-m3:     .asciiz "-16 >> 2 logical    = "
+m2:     .asciiz "-16 >> 2 aritmetik = "
+m3:     .asciiz "-16 >> 2 mantiksal = "
         .text
         .globl main
 main:

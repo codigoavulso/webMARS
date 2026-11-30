@@ -9,7 +9,7 @@
 # powinna odpowiadać wartości początkowej.
 
         .data
-m1:     .asciiz "restored: "
+m1:     .asciiz "przywrócono: "
 sp2:    .asciiz " "
         .text
         .globl main

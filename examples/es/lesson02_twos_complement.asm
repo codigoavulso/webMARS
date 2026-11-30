@@ -10,8 +10,8 @@
 # hexadecimal.
 
         .data
-m1:     .asciiz "zero minus 5 = "
-m2:     .asciiz "invert bits of 5, add 1 = "
+m1:     .asciiz "cero menos 5 = "
+m2:     .asciiz "invertir los bits de 5 y sumar 1 = "
         .text
         .globl main
 main:

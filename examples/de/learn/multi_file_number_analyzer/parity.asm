@@ -3,8 +3,8 @@
 #Ausgabe: $v0 = Adresse der „geraden“ oder „ungeraden“ Nachricht
 
 .data
-even_msg: .asciiz "even"
-odd_msg:  .asciiz "odd"
+even_msg: .asciiz "gerade"
+odd_msg:  .asciiz "ungerade"
 
 .text
 .globl get_parity_message

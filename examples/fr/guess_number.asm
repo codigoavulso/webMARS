@@ -3,11 +3,11 @@
 #$s0 garde le secret lors des appels système ; $s1 compte les tentatives à travers les itérations de boucle.
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== Devinez le nombre ===\n"
+prompt:     .asciiz "Entrez un nombre (1..100) : "
+lowMsg:     .asciiz "Trop petit !\n"
+highMsg:    .asciiz "Trop grand !\n"
+winMsg:     .asciiz "Bravo ! Nombre d'essais : "
 newline:    .asciiz "\n"
 
 .text

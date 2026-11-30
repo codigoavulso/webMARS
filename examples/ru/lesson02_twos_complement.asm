@@ -9,8 +9,8 @@
 # выглядят в шестнадцатеричном виде.
 
         .data
-m1:     .asciiz "zero minus 5 = "
-m2:     .asciiz "invert bits of 5, add 1 = "
+m1:     .asciiz "nol' minus 5 = "
+m2:     .asciiz "invertirovat' bity cisla 5 i pribavit' 1 = "
         .text
         .globl main
 main:

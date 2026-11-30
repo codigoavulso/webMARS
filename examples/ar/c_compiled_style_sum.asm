@@ -2,7 +2,7 @@
 #يحاكي المقدمة/الخاتمة الشائعة والمتغيرات المحلية على المكدس.
 
 .data
-msg0: .asciiz "Result sumSquares(3,7) = "
+msg0: .asciiz "Natijat sumSquares(3,7) = "
 
 .text
 main:

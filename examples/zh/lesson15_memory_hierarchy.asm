@@ -9,8 +9,8 @@
 
         .data
 buf:    .word 0:256
-m1:     .asciiz "stride 1 sum = "
-m2:     .asciiz "stride 16 sum = "
+m1:     .asciiz "bu zhang wei 1 de zong he = "
+m2:     .asciiz "bu zhang wei 16 de zong he = "
         .text
         .globl main
 main:

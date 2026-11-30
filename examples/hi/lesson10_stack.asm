@@ -10,7 +10,7 @@
 # प्रारंभिक मूल्य से मेल खाना चाहिए।
 
         .data
-m1:     .asciiz "restored: "
+m1:     .asciiz "bahala mana: "
 sp2:    .asciiz " "
         .text
         .globl main

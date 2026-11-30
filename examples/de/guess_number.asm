@@ -3,11 +3,11 @@
 #$s0 behält das Geheimnis über Systemaufrufe hinweg; $s1 zählt Versuche über Schleifeniterationen hinweg.
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== Zahl erraten ===\n"
+prompt:     .asciiz "Zahl eingeben (1..100): "
+lowMsg:     .asciiz "Zu niedrig!\n"
+highMsg:    .asciiz "Zu hoch!\n"
+winMsg:     .asciiz "Richtig! Anzahl Versuche: "
 newline:    .asciiz "\n"
 
 .text

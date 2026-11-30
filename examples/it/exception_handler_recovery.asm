@@ -3,7 +3,7 @@
 #Causa, EPC e BadVAddr, salta l'istruzione che ha causato l'errore e restituisce ERET.
 
 .data
-recovered:     .asciiz "Recovered from the exception.\n"
+recovered:     .asciiz "Esecuzione ripresa dopo l'eccezione.\n"
 cause_label:   .asciiz "Cause: "
 epc_label:     .asciiz "EPC: "
 badvaddr_label:.asciiz "BadVAddr: "

@@ -3,7 +3,7 @@
 
 .data
 ask: .asciiz "n (0..12)? "
-out: .asciiz "factorial = "
+out: .asciiz "giai thua = "
 
 .text
 main:

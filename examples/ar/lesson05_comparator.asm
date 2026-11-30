@@ -9,8 +9,8 @@
 # الجديدة.
 
         .data
-lo:     .asciiz "a is smaller"
-hi:     .asciiz "a is not smaller"
+lo:     .asciiz "a asghar"
+hi:     .asciiz "a laysa asghar"
         .text
         .globl main
 main:

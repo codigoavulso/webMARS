@@ -10,7 +10,7 @@
 # مقدار اولیه آن مطابقت داشته باشد.
 
         .data
-m1:     .asciiz "restored: "
+m1:     .asciiz "bazyabi shode: "
 sp2:    .asciiz " "
         .text
         .globl main

@@ -7,7 +7,7 @@ int main(void) {
   print_string("suma=");
   print_int(array_sum(values, 6));   // el vector se pasa como dirección, no se copia
   print_char(10);
-  print_string("maximo=");
+  print_string("m\xE1ximo=");
   print_int(array_max(values, 6));   // el mismo vector, otra función del mismo módulo
   print_char(10);
   return 0;

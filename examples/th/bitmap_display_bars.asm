@@ -4,9 +4,9 @@
 #วาดแถบแนวนอนที่เคลื่อนไหวพร้อมการเปลี่ยนสี
 
 .data
-msg0: .asciiz "\n=== Bitmap Display demo ===\n"
-msg1: .asciiz "Open Tools > Bitmap Display and connect to MIPS.\n"
-msg2: .asciiz "Drawing animated color bars at 0x10010000...\n"
+msg0: .asciiz "\n=== Satit kan sadaeng phon baep bitmap ===\n"
+msg1: .asciiz "Poet Tools > Bitmap Display laeo chueam to kap MIPS.\n"
+msg2: .asciiz "Kamlang wat thaep si khlueanthi thi 0x10010000...\n"
 
 .text
 main:

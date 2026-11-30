@@ -15,7 +15,7 @@ int main(void) {
   args_t remaining = args_parse();
 
   if (remaining == NULL) {
-    print_string("Lista de argumentos invalida.\n");
+    print_string("Lista de argumentos inv\xE1lida.\n");
     return 0;
   }
 
@@ -23,10 +23,10 @@ int main(void) {
   print_string("nome=");
   print_string(name);
   print_char(10);
-  print_string("repeticoes=");
+  print_string("repeti\xE7\365es=");
   print_int(repeat);
   print_char(10);
-  print_string("verbose=");
+  print_string("detalhes=");
   if (verbose) print_string("true\n");
   else print_string("false\n");
 

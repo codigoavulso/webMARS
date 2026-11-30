@@ -12,15 +12,15 @@
 
 .data
 #Этот модуль владеет строками, доступными пользователю; Вспомогательные модули владеют своими личными данными/кодом.
-title:         .asciiz "\n=== Multi-file number analyzer ===\n"
-hint:          .asciiz "This example uses 3 separate files assembled together.\n"
-prompt:        .asciiz "Enter a number [1..100] (0 to exit): "
-invalid_msg:   .asciiz "Please enter a value between 1 and 100.\n"
-result_prefix: .asciiz "Number "
-parity_prefix: .asciiz " is "
-prime_yes_msg: .asciiz " and it is prime.\n"
-prime_no_msg:  .asciiz " and it is not prime.\n"
-goodbye_msg:   .asciiz "Bye!\n"
+title:         .asciiz "\n=== Analiz cisel v neskol'kih fajlah ===\n"
+hint:          .asciiz "V etom primere tri fajla assembliruutsa vmeste.\n"
+prompt:        .asciiz "Vvedite cislo ot 1 do 100 (0 dla vyhoda): "
+invalid_msg:   .asciiz "Vvedite znacenie ot 1 do 100.\n"
+result_prefix: .asciiz "Cislo "
+parity_prefix: .asciiz " - "
+prime_yes_msg: .asciiz " i prostoe.\n"
+prime_no_msg:  .asciiz " i ne avlaetsa prostym.\n"
+goodbye_msg:   .asciiz "Do svidania!\n"
 
 .text
 .globl main

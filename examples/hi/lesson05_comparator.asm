@@ -10,8 +10,8 @@
 # स्वैप करें और नए गंतव्य की तुलना करें।
 
         .data
-lo:     .asciiz "a is smaller"
-hi:     .asciiz "a is not smaller"
+lo:     .asciiz "a chota hai"
+hi:     .asciiz "a chota nahim hai"
         .text
         .globl main
 main:

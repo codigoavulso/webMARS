@@ -62,6 +62,7 @@ export const startupStages = {
   compiler: {
     bundle: modules + "17-mini-c-compiler.js",
     sources: [
+      modules + "17-mini-c-preprocessor.js",
       modules + "17-mini-c-syntax.js",
       modules + "17-mini-c-codegen.js",
       modules + "17-mini-c-compiler.js"

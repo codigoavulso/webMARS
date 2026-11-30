@@ -8,36 +8,36 @@ int main(void) {
   };
   int read_back[32];
 
-  puts("=== stdio file roundtrip ===");
+  puts("=== \311criture et lecture avec stdio ===");
 
   //Les fonctions de fichier renvoient un descripteur >= 0 en cas de succès et une valeur négative en cas d'échec.
   int writer = fopen_write("stdio_demo.txt");
   if (writer < 0) {
-    puts("Could not open file for writing.");
+    puts("Impossible d'ouvrir le fichier en \351criture.");
     return 0;
   }
 
   //Écrivez 17 éléments d'un octet ; le terminateur n'est intentionnellement pas écrit.
   int written = fwrite(payload, 1, 17, writer);
   fclose(writer);
-  printf("Bytes written: ");
+  printf("Octets \351crits : ");
   print_int(written);
   print_char(10);
 
   int reader = fopen_read("stdio_demo.txt");
   if (reader < 0) {
-    puts("Could not open file for reading.");
+    puts("Impossible d'ouvrir le fichier en lecture.");
     return 0;
   }
 
   //SEEK_SET effectue un décalage de 6 par rapport au début du fichier.
-  printf("fseek to byte 6 result: ");
+  printf("R\xE9sultat de fseek vers l'octet 6 : ");
   print_int(fseek(reader, 6, SEEK_SET));
   print_char(10);
-  printf("ftell after seek: ");
+  printf("ftell apr\xE8s d\xE9placement : ");
   print_int(ftell(reader));
   print_char(10);
-  printf("First character after seek: ");
+  printf("Premier caract\xE8re apr\xE8s d\xE9placement : ");
   putchar(fgetc(reader));
   print_char(10);
   fclose(reader);
@@ -45,29 +45,29 @@ int main(void) {
   //Rouvrez pour réinitialiser le curseur avant de lire la charge utile complète.
   reader = fopen_read("stdio_demo.txt");
   int read_count = fread(read_back, 1, 31, reader);
-  printf("Bytes read: ");
+  printf("Octets lus : ");
   print_int(read_count);
   print_char(10);
 
-  printf("ftell after read: ");
+  printf("ftell apr\xE8s lecture : ");
   print_int(ftell(reader));
   print_char(10);
 
   //Les indicateurs EOF/error appartiennent au flux et clearerr réinitialise les deux indicateurs.
-  printf("feof flag: ");
+  printf("Indicateur feof : ");
   print_int(feof(reader));
   print_char(10);
 
-  printf("ferror flag: ");
+  printf("Indicateur ferror : ");
   print_int(ferror(reader));
   print_char(10);
 
   clearerr(reader);
-  printf("feof after clearerr: ");
+  printf("feof apr\xE8s clearerr : ");
   print_int(feof(reader));
   print_char(10);
 
-  puts("File contents:");
+  puts("Contenu du fichier :");
   int i = 0;
   while (i < read_count) {
     //fread rapporte le nombre d'octets valides, donc aucun terminateur de chaîne n'est requis ici.

@@ -4,7 +4,7 @@
 
 .data
 #.asciiz speichert die Zeichen, gefolgt vom Nullabschlusszeichen, das für Systemaufruf 4 erforderlich ist.
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "Hallo, webMARS! Die Ein-/Ausgabe funktioniert.\n"
 
 .text
 main:

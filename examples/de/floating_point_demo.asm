@@ -2,8 +2,8 @@
 #Schreibt IEEE-754-Bitmuster in $f12 und gibt sie als Float-Werte aus.
 
 .data
-title:  .asciiz "\n=== Floating-point demo ===\n"
-label:  .asciiz "Value in $f12 = "
+title:  .asciiz "\n=== Gleitkommarechnung ===\n"
+label:  .asciiz "Wert in $f12 = "
 nl:     .asciiz "\n"
 values: .word 0x00000000, 0x3f800000, 0x40490fdb, 0xbf800000, 0x41200000, 0xc1200000   #rohe IEEE 754-Bit-Muster, keine Dezimalzahlen
 

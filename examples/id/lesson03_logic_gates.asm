@@ -10,9 +10,9 @@
 # empat bit berikutnya.
 
         .data
-ma:     .asciiz "AND keeps the low nibble: "
-mo:     .asciiz "OR sets the low nibble:   "
-mx:     .asciiz "XOR flips the low nibble: "
+ma:     .asciiz "AND mempertahankan 4 bit terbawah: "
+mo:     .asciiz "OR mengaktifkan 4 bit terbawah:   "
+mx:     .asciiz "XOR membalik 4 bit terbawah: "
         .text
         .globl main
 main:

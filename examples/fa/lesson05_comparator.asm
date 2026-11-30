@@ -10,8 +10,8 @@
 # کنید و مقصد جدید را مقایسه کنید.
 
         .data
-lo:     .asciiz "a is smaller"
-hi:     .asciiz "a is not smaller"
+lo:     .asciiz "a kuchaktar ast"
+hi:     .asciiz "a kuchaktar nist"
         .text
         .globl main
 main:

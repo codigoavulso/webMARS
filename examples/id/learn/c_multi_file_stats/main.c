@@ -4,7 +4,7 @@
 
 int main(void) {
   int values[6] = {3, 5, 8, 2, 11, 13};   //array berada di frame utama
-  print_string("sum=");
+  print_string("jumlah=");
   print_int(array_sum(values, 6));   //array diteruskan sebagai alamat, bukan disalin
   print_char(10);
   print_string("max=");

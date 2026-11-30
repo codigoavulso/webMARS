@@ -8,8 +8,8 @@
 # هگزادسیمال چگونه به نظر می‌رسند.
 
         .data
-m1:     .asciiz "zero minus 5 = "
-m2:     .asciiz "invert bits of 5, add 1 = "
+m1:     .asciiz "sefr menhaye 5 = "
+m2:     .asciiz "bithaye 5 ra varune va 1 ra ezafe konid = "
         .text
         .globl main
 main:

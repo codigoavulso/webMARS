@@ -3,9 +3,9 @@
 #Alt klavye alanına yazın; karakterler üst ekran alanına yansıtılır.
 
 .data
-msg0: .asciiz "\n=== Keyboard/Display MMIO demo ===\n"
-msg1: .asciiz "Open Tools > Keyboard and Display MMIO Simulator and connect to MIPS.\n"
-msg2: .asciiz "Typed characters will be echoed by MMIO transmitter.\n"
+msg0: .asciiz "\n=== MMIO klavye ve ekran ===\n"
+msg1: .asciiz "Araçlar menüsünde MMIO klavye ve ekran simülatörünü açip MIPS'e baglayin.\n"
+msg2: .asciiz "Yazilan karakterleri MMIO vericisi ekrana yansitir.\n"
 
 .text
 main:

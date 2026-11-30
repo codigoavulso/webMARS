@@ -3,9 +3,9 @@
 #নিম্ন কীবোর্ড এলাকায় টাইপ করুন; অক্ষর উপরের প্রদর্শন এলাকায় প্রতিধ্বনিত হয়.
 
 .data
-msg0: .asciiz "\n=== Keyboard/Display MMIO demo ===\n"
-msg1: .asciiz "Open Tools > Keyboard and Display MMIO Simulator and connect to MIPS.\n"
-msg2: .asciiz "Typed characters will be echoed by MMIO transmitter.\n"
+msg0: .asciiz "\n=== MMIO kiborda o pradarsaka ===\n"
+msg1: .asciiz "saranjama theke MMIO kiborda o pradarsaka simuletara khule MIPS-era sange yukta karuna.\n"
+msg2: .asciiz "MMIO preraka ta'ipa kara aksara dekhabe.\n"
 
 .text
 main:

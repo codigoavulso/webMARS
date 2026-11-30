@@ -12,15 +12,15 @@
 
 .data
 #Dieses Modul besitzt benutzerseitige Zeichenfolgen; Hilfsmodule besitzen ihre privaten Daten/Code.
-title:         .asciiz "\n=== Multi-file number analyzer ===\n"
-hint:          .asciiz "This example uses 3 separate files assembled together.\n"
-prompt:        .asciiz "Enter a number [1..100] (0 to exit): "
-invalid_msg:   .asciiz "Please enter a value between 1 and 100.\n"
-result_prefix: .asciiz "Number "
-parity_prefix: .asciiz " is "
-prime_yes_msg: .asciiz " and it is prime.\n"
-prime_no_msg:  .asciiz " and it is not prime.\n"
-goodbye_msg:   .asciiz "Bye!\n"
+title:         .asciiz "\n=== Zahlenanalyse mit mehreren Dateien ===\n"
+hint:          .asciiz "Dieses Beispiel assembliert drei Quelldateien zusammen.\n"
+prompt:        .asciiz "Zahl von 1 bis 100 eingeben (0 beendet): "
+invalid_msg:   .asciiz "Einen Wert zwischen 1 und 100 eingeben.\n"
+result_prefix: .asciiz "Die Zahl "
+parity_prefix: .asciiz " ist "
+prime_yes_msg: .asciiz " und eine Primzahl.\n"
+prime_no_msg:  .asciiz " und keine Primzahl.\n"
+goodbye_msg:   .asciiz "Auf Wiedersehen!\n"
 
 .text
 .globl main

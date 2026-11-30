@@ -3,9 +3,9 @@
 #下部のキーボード領域に入力します。文字が上部の表示領域にエコーされます。
 
 .data
-msg0: .asciiz "\n=== Keyboard/Display MMIO demo ===\n"
-msg1: .asciiz "Open Tools > Keyboard and Display MMIO Simulator and connect to MIPS.\n"
-msg2: .asciiz "Typed characters will be echoed by MMIO transmitter.\n"
+msg0: .asciiz "\n=== MMIO kibodo to gamen ===\n"
+msg1: .asciiz "Tsuru de MMIO kibodo to gamen o hiraki, MIPS ni setsuzoku shite kudasai.\n"
+msg2: .asciiz "MMIO soshinki ga nyuryoku shita moji o hyoji shimasu.\n"
 
 .text
 main:

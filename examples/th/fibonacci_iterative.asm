@@ -2,7 +2,7 @@
 #พิมพ์หมายเลข N ตัวแรก
 
 .data
-ask: .asciiz "How many Fibonacci terms? "
+ask: .asciiz "Tongkan lamdap Fibonacci ki phot? "
 sep: .asciiz " "
 
 .text

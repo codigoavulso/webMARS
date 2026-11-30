@@ -8,7 +8,7 @@
 
         .data
 cell:   .word 0
-m1:     .asciiz "bytes from low address: "
+m1:     .asciiz "Teii adoresu kara no baitoretsu: "
 sp:     .asciiz " "
         .text
         .globl main

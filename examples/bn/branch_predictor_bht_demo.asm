@@ -2,9 +2,9 @@
 #টুল খুলুন > BHT সিমুলেটর এবং সংযোগ করুন।
 
 .data
-msg0: .asciiz "\n=== Branch predictor demo ===\n"
-msg1: .asciiz "Running mixed taken/not-taken branches...\n"
-msg2: .asciiz "Done. Check precision in BHT Simulator.\n"
+msg0: .asciiz "\n=== sakha purbabhasera udaharana ===\n"
+msg1: .asciiz "grhita o agrhita sakhaguli calache...\n"
+msg2: .asciiz "sesa. BHT simuletare nirbhulata dekhuna.\n"
 
 .text
 main:

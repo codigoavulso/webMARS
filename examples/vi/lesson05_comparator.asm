@@ -9,8 +9,8 @@
 # so sánh đích mới.
 
         .data
-lo:     .asciiz "a is smaller"
-hi:     .asciiz "a is not smaller"
+lo:     .asciiz "a nho hon"
+hi:     .asciiz "a không nho hon"
         .text
         .globl main
 main:

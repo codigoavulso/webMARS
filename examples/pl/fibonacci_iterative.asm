@@ -2,7 +2,7 @@
 #Drukuje pierwsze N liczb.
 
 .data
-ask: .asciiz "How many Fibonacci terms? "
+ask: .asciiz "Ile wyrazów ciagu Fibonacciego? "
 sep: .asciiz " "
 
 .text

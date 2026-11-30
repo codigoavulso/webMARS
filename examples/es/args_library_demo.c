@@ -15,7 +15,7 @@ int main(void) {
   args_t remaining = args_parse();
 
   if (remaining == NULL) {
-    print_string("Lista de argumentos no valida.\n");
+    print_string("Lista de argumentos no v\xE1lida.\n");
     return 0;
   }
 
@@ -25,7 +25,7 @@ int main(void) {
   print_string("repeticiones=");
   print_int(repeat);
   print_char(10);
-  print_string("verbose=");
+  print_string("detalles=");
   if (verbose) print_string("true\n");
   else print_string("false\n");
 

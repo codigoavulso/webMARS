@@ -3,8 +3,8 @@
 #آؤٹ پٹ: $v0 = "بھی" یا "طاق" پیغام کا پتہ
 
 .data
-even_msg: .asciiz "even"
-odd_msg:  .asciiz "odd"
+even_msg: .asciiz "juft"
+odd_msg:  .asciiz "taaq"
 
 .text
 .globl get_parity_message

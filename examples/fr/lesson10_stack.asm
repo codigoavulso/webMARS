@@ -10,7 +10,7 @@
 # finale doit correspondre à sa valeur initiale.
 
         .data
-m1:     .asciiz "restored: "
+m1:     .asciiz "restauré : "
 sp2:    .asciiz " "
         .text
         .globl main

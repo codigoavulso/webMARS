@@ -2,9 +2,9 @@
 #Buka Alat > BHT Simulator dan sambungkan.
 
 .data
-msg0: .asciiz "\n=== Branch predictor demo ===\n"
-msg1: .asciiz "Running mixed taken/not-taken branches...\n"
-msg2: .asciiz "Done. Check precision in BHT Simulator.\n"
+msg0: .asciiz "\n=== Demo prediksi cabang ===\n"
+msg1: .asciiz "Menjalankan cabang yang diambil dan tidak diambil...\n"
+msg2: .asciiz "Selesai. Periksa akurasi di simulator BHT.\n"
 
 .text
 main:

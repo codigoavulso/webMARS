@@ -3,11 +3,11 @@
 #$s0 跨系统调用保守秘密； $s1 计算循环迭代的尝试次数。
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== cai shu zi ===\n"
+prompt:     .asciiz "qing shu ru cai ce zhi (1..100):  "
+lowMsg:     .asciiz "tai xiao le!\n"
+highMsg:    .asciiz "tai da le!\n"
+winMsg:     .asciiz "cai dui le! chang shi ci shu:  "
 newline:    .asciiz "\n"
 
 .text

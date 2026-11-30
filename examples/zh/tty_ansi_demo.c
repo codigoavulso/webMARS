@@ -43,23 +43,23 @@ int main(void) {
   tty_frame(2, 2, 44, 10);
 
   tty_move(4, 5);
-  tty_puts("webMARS TTY + ANSI demo");
+  tty_puts("webMARS TTY he ANSI yan shi");
   tty_style_reset();
 
   tty_move(6, 5);
-  tty_puts("Press any key inside the terminal tool...");
+  tty_puts("Zai zhongduan an renyi jian...");
 
   {
     char key = tty_getchar();
     tty_move(8, 5);
     tty_set_fg(2);
-    tty_puts("Key code: ");
+    tty_puts("jian ma:  ");
     tty_putint((int)key);
     tty_style_reset();
   }
 
   tty_move(12, 2);
-  tty_puts("Supports ANSI cursor movement, clear screen, colors, and box drawing.");
+  tty_puts("ANSI zhi chi yi dong guang biao, qing ping, yan se he bian kuang hui zhi.");
   tty_move(25, 1);
   return 0;
 }

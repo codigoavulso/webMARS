@@ -3,10 +3,10 @@
 #Это конечные функции, поэтому им не нужно сохранять $ra в стеке.
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "Assembler MIPS dlya webMARS"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "Dlina(src) = "
+msg1: .asciiz "\nSkopirovannyj tekst: "
 
 .text
 main:

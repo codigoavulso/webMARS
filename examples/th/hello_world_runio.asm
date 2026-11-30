@@ -4,7 +4,7 @@
 
 .data
 #.asciiz เก็บอักขระที่ตามด้วยจุดสิ้นสุดที่เป็นศูนย์ซึ่งจำเป็นสำหรับ syscall 4
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "Sawatdi webMARS! Run I/O tham ngan laeo.\n"
 
 .text
 main:

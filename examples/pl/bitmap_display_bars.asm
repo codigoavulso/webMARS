@@ -4,9 +4,9 @@
 #Rysuje ruchomy poziomy pasek ze zmieniającymi się kolorami.
 
 .data
-msg0: .asciiz "\n=== Bitmap Display demo ===\n"
-msg1: .asciiz "Open Tools > Bitmap Display and connect to MIPS.\n"
-msg2: .asciiz "Drawing animated color bars at 0x10010000...\n"
+msg0: .asciiz "\n=== Pokaz ekranu bitmapowego ===\n"
+msg1: .asciiz "W menu Narzedzia otwórz ekran bitmapowy i polacz z MIPS.\n"
+msg2: .asciiz "Rysowanie ruchomych pasów kolorów pod adresem 0x10010000...\n"
 
 .text
 main:

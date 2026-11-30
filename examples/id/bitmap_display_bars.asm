@@ -4,9 +4,9 @@
 #Menggambar garis horizontal bergerak dengan warna yang berubah-ubah.
 
 .data
-msg0: .asciiz "\n=== Bitmap Display demo ===\n"
-msg1: .asciiz "Open Tools > Bitmap Display and connect to MIPS.\n"
-msg2: .asciiz "Drawing animated color bars at 0x10010000...\n"
+msg0: .asciiz "\n=== Demo layar bitmap ===\n"
+msg1: .asciiz "Buka layar bitmap di Alat dan hubungkan ke MIPS.\n"
+msg2: .asciiz "Menggambar bilah warna bergerak di 0x10010000...\n"
 
 .text
 main:

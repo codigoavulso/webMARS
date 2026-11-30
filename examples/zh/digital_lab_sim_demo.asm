@@ -9,9 +9,9 @@
 #程序解码扫描码并显示按下的键值（0..f）。
 
 .data
-msg0:   .asciiz "\n=== Digital Lab Sim demo ===\n"
-msg1:   .asciiz "Open Tools > Digital Lab Sim and click keypad buttons.\n"
-msg2:   .asciiz "Displaying pressed key value (0..f) on 7-segment.\n"
+msg0:   .asciiz "\n=== shu zi shi yan shi yan shi ===\n"
+msg1:   .asciiz "zai gong ju cai dan da kai shu zi shi yan shi, ran hou dian ji jian pan an jian.\n"
+msg2:   .asciiz "qi duan xian shi qi xian shi suo an jian zhi (0..f).\n"
 segmap: .byte 0x3f,0x06,0x5b,0x4f,0x66,0x6d,0x7d,0x07,0x7f,0x6f,0x77,0x7c,0x39,0x5e,0x79,0x71
 
 .text

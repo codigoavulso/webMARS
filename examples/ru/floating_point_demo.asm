@@ -2,8 +2,8 @@
 #Записывает IEEE-754 битовых шаблона в $f12 и печатает их как значения с плавающей запятой.
 
 .data
-title:  .asciiz "\n=== Floating-point demo ===\n"
-label:  .asciiz "Value in $f12 = "
+title:  .asciiz "\n=== Cisla s plavausej tockoj ===\n"
+label:  .asciiz "Znacenie v $f12 = "
 nl:     .asciiz "\n"
 values: .word 0x00000000, 0x3f800000, 0x40490fdb, 0xbf800000, 0x41200000, 0xc1200000   #необработанный IEEE 754-битный шаблон, а не десятичные числа
 

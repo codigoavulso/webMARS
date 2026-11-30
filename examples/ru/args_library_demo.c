@@ -15,21 +15,21 @@ int main(void) {
   args_t remaining = args_parse();
 
   if (remaining == NULL) {
-    print_string("Invalid argument list.\n");
+    print_string("Nevernyj spisok argumentov.\n");
     return 0;
   }
 
-  print_string("name=");
+  print_string("ima=");
   print_string(name);
   print_char(10);
-  print_string("repeat=");
+  print_string("povtory=");
   print_int(repeat);
   print_char(10);
-  print_string("verbose=");
+  print_string("podrobno=");
   if (verbose) print_string("true\n");
   else print_string("false\n");
 
-  print_string("positional arguments=");
+  print_string("pozicionnye argumenty=");
   print_int(remaining->argc);
   print_char(10);
   for (int i = 0; i < remaining->argc; i++) {

@@ -10,7 +10,7 @@
 
         .data
 m1:     .asciiz "zero minus 5 = "
-m2:     .asciiz "invert bits of 5, add 1 = "
+m2:     .asciiz "odwróc bity liczby 5 i dodaj 1 = "
         .text
         .globl main
 main:

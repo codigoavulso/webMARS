@@ -7,12 +7,12 @@ int main(void) {
   string joined = string_join("web", string_fromchar(suffix));   //字符串构建在堆中，而不是寄存器中
   bool matches = string_equal(joined, "webM");   //比较文本意味着逐字节比较
 
-  print("Joined string: ");
+  print("pin jie de zi fu chuan:  ");
   print(joined);
   printchar('!');
   printchar('\n');
 
-  print("Matches expected: ");
+  print("fu he yu qi:  ");
   printbool(matches);   //bool 仍然是一个单词：0 或 1
   printchar('\n');
   return 0;

@@ -9,8 +9,8 @@
 # kayıtlardaki `0xFFFFFFFB`'yi inceleyin.
 
         .data
-m1:     .asciiz "zero minus 5 = "
-m2:     .asciiz "invert bits of 5, add 1 = "
+m1:     .asciiz "sifir eksi 5 = "
+m2:     .asciiz "5'in bitlerini ters çevir ve 1 ekle = "
         .text
         .globl main
 main:

@@ -4,7 +4,7 @@
 
 .data
 #.asciiz menyimpan karakter yang diikuti dengan terminator nol yang diperlukan oleh syscall 4.
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "Halo, webMARS! Konsol eksekusi berfungsi.\n"
 
 .text
 main:

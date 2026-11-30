@@ -91,14 +91,14 @@ clock_timer_prefix: .asciiz "contador / periodo: "
 clock_separator: .asciiz " / "
 clock_uptime_prefix: .asciiz "tempo simulado do relogio: "
 clock_device_offline: .asciiz "temporizador: inativo (abra e ligue a tool System Clock para temporizacao MMIO)\r\n"
-bench_result_prefix: .asciiz "benchmark: "
+bench_result_prefix: .asciiz "desempenho: "
 bench_ips_suffix: .asciiz " instrucoes/s"
 bench_sample_prefix: .asciiz "amostra: "
 bench_ms_middle: .asciiz " ms, "
 bench_instructions_suffix: .asciiz " instrucoes"
 ms_suffix: .asciiz " ms"
 mem_heap: .asciiz "limite do heap: "
-mem_stack: .asciiz "stack pointer: "
+mem_stack: .asciiz "ponteiro da pilha: "
 mem_history: .asciiz "anel de historico: "
 mem_disk: .asciiz "disco ram: "
 bytes_suffix: .asciiz " bytes"
@@ -181,7 +181,7 @@ msg_color_usage: .asciiz "uso: color green|cyan|yellow|white|red\r\n"
 msg_color_set: .asciiz "cor do prompt atualizada\r\n"
 
 # ---- processos e encerramento ----
-ps_text: .asciiz " PID  ESTADO  TAREFA\r\n   1  run     init/shell\r\n   2  wait    tty-rx\r\n   3  ready   tty-tx\r\n   4  idle    discoram\r\n"
+ps_text: .asciiz " PID  ESTADO     TAREFA\r\n   1  a correr   init/shell\r\n   2  em espera  tty-rx\r\n   3  pronta     tty-tx\r\n   4  inativa    discoram\r\n"
 pwd_text: .asciiz "/\r\n"
 msg_shutdown: .asciiz "Sistema terminado. Pode agora reiniciar o simulador.\r\n"
 
@@ -216,20 +216,20 @@ basic_err_full: .asciiz "PROGRAMA DEMASIADO LONGO"
 msg_basic_usage: .asciiz "uso: basic [FICHEIRO]   abre o interpretador, carregando FICHEIRO se indicado\r\n"
 
 # ---- editor de texto ----
-edit_title: .asciiz " MARS-OS edit   "
+edit_title: .asciiz " MARS-OS Editor   "
 edit_modified: .asciiz "   [modificado]"
 edit_line_label: .asciiz "linha "
 edit_col_label: .asciiz "   coluna "
 edit_bytes_label: .asciiz "   bytes "
 edit_slash: .asciiz "/"
-edit_keys: .asciiz "ESC menu | ^S gravar  ^X gravar+sair  ^Q sair  ^K corta linha  ^A inicio  ^E fim"
+edit_keys: .asciiz "Setas | Esc menu | ^S gravar ^X gravar+sair ^Q sair ^K linha ^A inicio ^E fim"
 edit_menu: .asciiz " ESC   s gravar   q sair   x gravar e sair   d apagar linha   t topo   b fim "
 edit_closed: .asciiz "edit: fechado "
 edit_closed_tail: .asciiz ", "
 msg_edit_usage: .asciiz "uso: edit FICHEIRO   o ficheiro e criado se nao existir\r\n"
 
 # ---- folha de calculo ----
-sheet_title: .asciiz " MARS-OS sheet   "
+sheet_title: .asciiz " MARS-OS Folha de calculo   "
 sheet_cell_label: .asciiz "celula "
 sheet_content_label: .asciiz "   conteudo: "
 sheet_input_label: .asciiz "valor> "
@@ -352,6 +352,15 @@ rom_table:
   .word rom_sheet_name,  rom_sheet_text
   .word rom_basic_name,  rom_basic_text
   .word 0, 0
+
+daw_title: .asciiz " MARS-OS Mini-DAW  |  Sequenciador por passos do MIPS Piano "
+daw_tempo_text: .asciiz "Andamento "
+daw_bpm_text: .asciiz " BPM | timbre MIDI "
+daw_playing_text: .asciiz "A TOCAR"
+daw_ready_text: .asciiz "PRONTO"
+daw_help: .asciiz "Setas/rato | Espaco nota | P tocar | D demo | C limpar | I timbre | T BPM | Q"
+daw_legend: .asciiz "Pauta: X = nota  . = pausa   Cada coluna vale uma colcheia."
+sheet_err_text: .asciiz "  #ERRO"
 
 .include "mips_os_lib.asm"
 .include "mips_os_fs.asm"

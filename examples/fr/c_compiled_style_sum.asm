@@ -2,7 +2,7 @@
 #Simule le prologue/épilogue commun et les variables locales sur la pile.
 
 .data
-msg0: .asciiz "Result sumSquares(3,7) = "
+msg0: .asciiz "Résultat de sumSquares(3,7) = "
 
 .text
 main:

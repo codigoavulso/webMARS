@@ -3,8 +3,8 @@
 #Output: $v0 = alamat pesan "genap" atau "ganjil"
 
 .data
-even_msg: .asciiz "even"
-odd_msg:  .asciiz "odd"
+even_msg: .asciiz "genap"
+odd_msg:  .asciiz "ganjil"
 
 .text
 .globl get_parity_message

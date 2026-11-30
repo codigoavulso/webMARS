@@ -228,6 +228,11 @@
       "status": "active"
     },
     {
+      "id": "parkmgr",
+      "path": "parkmgr/src/main.c",
+      "status": "active"
+    },
+    {
       "id": "bitmap-display-bars",
       "path": "bitmap_display_bars.asm",
       "status": "active"

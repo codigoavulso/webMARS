@@ -3,11 +3,11 @@
 #$s0 syscalls میں راز رکھتا ہے؛ $s1 لوپ کی تکرار میں کوششوں کو شمار کرتا ہے۔
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== Adad boojhen ===\n"
+prompt:     .asciiz "Apna andaza den (1..100): "
+lowMsg:     .asciiz "Bohat kam!\n"
+highMsg:    .asciiz "Bohat zyada!\n"
+winMsg:     .asciiz "Durust! Koshishon ki tadaad: "
 newline:    .asciiz "\n"
 
 .text

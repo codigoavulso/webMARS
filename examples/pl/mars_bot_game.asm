@@ -5,13 +5,13 @@
 #t = przełącz szlak, x = zatrzymaj, q = wyjdź
 
 .data
-intro0: .asciiz "\n=== Mars Bot demo ===\n"
-intro1: .asciiz "Commands: w/a/s/d move, t toggle trail, x stop, q quit\n"
-prompt: .asciiz "Command> "
+intro0: .asciiz "\n=== Pokaz Mars Bot ===\n"
+intro1: .asciiz "w/a/s/d ruch, t slad, x stop, q wyjscie\n"
+prompt: .asciiz "Polecenie> "
 posX:   .asciiz "  X="
 posY:   .asciiz " Y="
-trailOn:.asciiz "Trail ON\n"
-trailOff:.asciiz "Trail OFF\n"
+trailOn:.asciiz "Slad wlaczony\n"
+trailOff:.asciiz "Slad wylaczony\n"
 nl:     .asciiz "\n"
 
 .text

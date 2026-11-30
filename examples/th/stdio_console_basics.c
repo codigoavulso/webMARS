@@ -6,25 +6,25 @@ int main(void) {
   int number_box[1] = {0};
   int char_box[1] = {0};
 
-  puts("=== stdio console basics ===");
-  printf("Type one integer and press Enter: ");
+  puts("=== Phuenthan khonsol stdio ===");
+  printf("Phim chamnuan tem nueng tua laeo kot Enter: ");
   //Console scanf รอจำนวนเต็มที่ถูกต้องจึงส่งคืนหนึ่งรายการ
   scanf("%d", number_box);
-  printf("You typed: ");
+  printf("Khun phim: ");
   print_int(number_box[0]);
   print_char(10);
 
-  printf("Type one visible character and press Enter: ");
+  printf("Phim akson thi hen dai nueng tua laeo kot Enter: ");
   //scanf_char เก็บโค้ดอักขระไว้ใน char_box[0]
   scanf_char(char_box);
-  printf("Character code: ");
+  printf("Rahat tua akson: ");
   print_int(char_box[0]);
   print_char(10);
-  printf("Echo with putchar: ");
+  printf("Sadaeng klap duai putchar: ");
   //putchar ตีความจำนวนเต็มเป็นอักขระ ASCII
   putchar(char_box[0]);
   print_char(10);
 
-  puts("End of example.");
+  puts("Chop tuayang.");
   return 0;
 }

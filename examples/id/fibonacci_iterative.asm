@@ -2,7 +2,7 @@
 #Mencetak N angka pertama.
 
 .data
-ask: .asciiz "How many Fibonacci terms? "
+ask: .asciiz "Berapa banyak suku Fibonacci? "
 sep: .asciiz " "
 
 .text

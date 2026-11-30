@@ -8,36 +8,36 @@ int main(void) {
   };
   int read_back[32];
 
-  puts("=== stdio file roundtrip ===");
+  puts("=== stdio diye pha'ila lekha o para ===");
 
   //ফাইল ফাংশন সাফল্যের উপর একটি বর্ণনাকারী >= 0 এবং ব্যর্থতার উপর একটি নেতিবাচক মান প্রদান করে।
   int writer = fopen_write("stdio_demo.txt");
   if (writer < 0) {
-    puts("Could not open file for writing.");
+    puts("lekhara jan'ya pha'ila khola yayani.");
     return 0;
   }
 
   //17 এক-বাইট উপাদান লিখুন; টার্মিনেটর ইচ্ছাকৃতভাবে লেখা হয় না।
   int written = fwrite(payload, 1, 17, writer);
   fclose(writer);
-  printf("Bytes written: ");
+  printf("lekha ba'ita: ");
   print_int(written);
   print_char(10);
 
   int reader = fopen_read("stdio_demo.txt");
   if (reader < 0) {
-    puts("Could not open file for reading.");
+    puts("parara jan'ya pha'ila khola yayani.");
     return 0;
   }
 
   //SEEK_SET ফাইলের শুরুতে অফসেট 6 তৈরি করে।
-  printf("fseek to byte 6 result: ");
+  printf("ba'ita 6-e fseek-era phala: ");
   print_int(fseek(reader, 6, SEEK_SET));
   print_char(10);
-  printf("ftell after seek: ");
+  printf("sthana badalera para ftell: ");
   print_int(ftell(reader));
   print_char(10);
-  printf("First character after seek: ");
+  printf("sthana badalera para prathama aksara: ");
   putchar(fgetc(reader));
   print_char(10);
   fclose(reader);
@@ -45,29 +45,29 @@ int main(void) {
   //সম্পূর্ণ পেলোড পড়ার আগে কার্সার রিসেট করতে পুনরায় খুলুন।
   reader = fopen_read("stdio_demo.txt");
   int read_count = fread(read_back, 1, 31, reader);
-  printf("Bytes read: ");
+  printf("para ba'ita: ");
   print_int(read_count);
   print_char(10);
 
-  printf("ftell after read: ");
+  printf("parara para ftell: ");
   print_int(ftell(reader));
   print_char(10);
 
   //EOF/ত্রুটির ফ্ল্যাগ স্ট্রীমের অন্তর্গত এবং ক্লিয়ারার উভয় সূচক রিসেট করে।
-  printf("feof flag: ");
+  printf("feof sucaka: ");
   print_int(feof(reader));
   print_char(10);
 
-  printf("ferror flag: ");
+  printf("ferror sucaka: ");
   print_int(ferror(reader));
   print_char(10);
 
   clearerr(reader);
-  printf("feof after clearerr: ");
+  printf("clearerr-era para feof: ");
   print_int(feof(reader));
   print_char(10);
 
-  puts("File contents:");
+  puts("pha'ilera bisayabastu:");
   int i = 0;
   while (i < read_count) {
     //fread বৈধ বাইট গণনা রিপোর্ট করে, তাই এখানে কোন স্ট্রিং টার্মিনেটরের প্রয়োজন নেই।

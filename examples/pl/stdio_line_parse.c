@@ -6,34 +6,34 @@ int main(void) {
   int line[64];
   int value[1] = {0};
 
-  puts("=== stdio line parse ===");
-  puts("Type a line that starts with an integer (example: 42 apples).");
+  puts("=== Analiza wiersza w stdio ===");
+  puts("Wpisz wiersz zaczynajacy sie od liczby calkowitej (np. 42 jablka).");
   printf("> ");
 
   //fgets zwraca liczbę odczytanych bajtów lub wartość różną od dodatniej na końcu wejścia.
   int len = fgets(line, 64, stdin_fd);
   if (len <= 0) {
-    puts("Input ended before a line was read.");
+    puts("Koniec danych przed odczytem wiersza.");
     return 0;
   }
 
   //sscanf zwraca liczbę pomyślnie przekonwertowanych pól.
   if (sscanf(line, "%d", value) == 1) {
-    printf("Parsed integer: ");
+    printf("Odczytana liczba: ");
     print_int(value[0]);
     print_char(10);
   } else {
-    puts("No integer found at line start.");
+    puts("Brak liczby na poczatku wiersza.");
   }
 
   //Zademonstruj ungetc, czytając jeden znak dwukrotnie.
-  puts("Now type one character:");
+  puts("Teraz wpisz jeden znak:");
   int ch = fgetc(stdin_fd);
   if (ch != EOF) {
     //ungetc przesuwa jeden bajt do tyłu, więc następny fgetc obserwuje ten sam bajt.
     ungetc(ch, stdin_fd);
     int again = fgetc(stdin_fd);
-    printf("Read twice (same code expected): ");
+    printf("Dwa odczyty (oczekiwany ten sam kod): ");
     print_int(ch);
     printf(" / ");
     print_int(again);

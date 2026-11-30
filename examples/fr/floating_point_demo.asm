@@ -2,8 +2,8 @@
 #Écrit des modèles IEEE-754 bits dans $f12 et les imprime sous forme de valeurs flottantes.
 
 .data
-title:  .asciiz "\n=== Floating-point demo ===\n"
-label:  .asciiz "Value in $f12 = "
+title:  .asciiz "\n=== Démonstration en virgule flottante ===\n"
+label:  .asciiz "Valeur dans $f12 = "
 nl:     .asciiz "\n"
 values: .word 0x00000000, 0x3f800000, 0x40490fdb, 0xbf800000, 0x41200000, 0xc1200000   #brut IEEE modèles de 754 bits, pas de nombres décimaux
 

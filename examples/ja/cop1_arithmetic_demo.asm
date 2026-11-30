@@ -9,9 +9,9 @@ right:         .double 2.25
 stored_sum:    .space 8
 round_source:  .float 1.6
 sum_label:     .asciiz "1.5 + 2.25 = "
-compare_true:  .asciiz "1.5 is less than 2.25\n"
-compare_false: .asciiz "Unexpected comparison result\n"
-round_label:   .asciiz "1.6 rounded with the default FCSR mode = "
+compare_true:  .asciiz "1.5 wa 2.25 yori chiisai\n"
+compare_false: .asciiz "Yoki shinai hikaku kekka\n"
+round_label:   .asciiz "FCSR no kitei modo de 1.6 o marumeru to = "
 newline:       .asciiz "\n"
 
 .text

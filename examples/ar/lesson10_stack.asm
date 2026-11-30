@@ -8,7 +8,7 @@
 # الأولية.
 
         .data
-m1:     .asciiz "restored: "
+m1:     .asciiz "Al-qima al-musta'ada: "
 sp2:    .asciiz " "
         .text
         .globl main

@@ -3,8 +3,8 @@
 #Output: $v0 = indirizzo del messaggio "pari" o "dispari"
 
 .data
-even_msg: .asciiz "even"
-odd_msg:  .asciiz "odd"
+even_msg: .asciiz "pari"
+odd_msg:  .asciiz "dispari"
 
 .text
 .globl get_parity_message

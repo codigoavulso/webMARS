@@ -11,15 +11,15 @@ int main(void) {
   rand_t b = init_rand(17);
   string rendered = string_join("hex=", int2hex(*parsed));   //int2hex সংখ্যাটিকে ফরম্যাট করে যেভাবে ডিবাগার এটিকে দেখায়
 
-  print("Parsed and formatted: ");
+  print("para o bin'yasta mana: ");
   print(rendered);
   printchar('\n');
 
-  print("Token count: ");
+  print("tokenera sankhya: ");
   printint(num_tokens("alpha beta gamma"));   //পার্স লাইব্রেরি ম্যানুয়াল পয়েন্টার কাজ ছাড়াই পাঠ্যকে বিভক্ত করে
   printchar('\n');
 
-  print("Deterministic rand: ");
+  print("nirdharita daiba mana: ");
   printbool(rand(a) == rand(b));
   printchar('\n');
   return 0;

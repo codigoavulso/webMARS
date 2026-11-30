@@ -4,9 +4,9 @@
 # Dibuja una barra horizontal en movimiento con colores cambiantes.
 
 .data
-msg0: .asciiz "\n=== Bitmap Display demo ===\n"
-msg1: .asciiz "Open Tools > Bitmap Display and connect to MIPS.\n"
-msg2: .asciiz "Drawing animated color bars at 0x10010000...\n"
+msg0: .asciiz "\n=== Demostración de Bitmap Display ===\n"
+msg1: .asciiz "Abre Bitmap Display en Herramientas y conéctalo a MIPS.\n"
+msg2: .asciiz "Dibujando barras de color animadas en 0x10010000...\n"
 
 .text
 main:

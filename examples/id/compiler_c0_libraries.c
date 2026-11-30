@@ -11,15 +11,15 @@ int main(void) {
   rand_t b = init_rand(17);
   string rendered = string_join("hex=", int2hex(*parsed));   //int2hex memformat nomor seperti yang ditunjukkan oleh debugger
 
-  print("Parsed and formatted: ");
+  print("Diurai dan diformat: ");
   print(rendered);
   printchar('\n');
 
-  print("Token count: ");
+  print("Jumlah token: ");
   printint(num_tokens("alpha beta gamma"));   //perpustakaan parse membagi teks tanpa pekerjaan penunjuk manual
   printchar('\n');
 
-  print("Deterministic rand: ");
+  print("Nilai acak deterministik: ");
   printbool(rand(a) == rand(b));
   printchar('\n');
   return 0;

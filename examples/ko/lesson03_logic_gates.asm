@@ -7,9 +7,9 @@
 # 세 가지 결과를 16진수로 비교한 다음 마스크 `0xF0`를 시도하여 다음 4비트 그룹에 대해 작업합니다.
 
         .data
-ma:     .asciiz "AND keeps the low nibble: "
-mo:     .asciiz "OR sets the low nibble:   "
-mx:     .asciiz "XOR flips the low nibble: "
+ma:     .asciiz "ANDlo hawi 4biteu yuji: "
+mo:     .asciiz "ORlo hawi 4biteuleul 1lo seoljeong:   "
+mx:     .asciiz "XORlo hawi 4biteu banjeon: "
         .text
         .globl main
 main:

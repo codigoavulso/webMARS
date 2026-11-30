@@ -4,9 +4,9 @@
 #পরিবর্তনশীল রং সহ একটি চলমান অনুভূমিক বার আঁকে।
 
 .data
-msg0: .asciiz "\n=== Bitmap Display demo ===\n"
-msg1: .asciiz "Open Tools > Bitmap Display and connect to MIPS.\n"
-msg2: .asciiz "Drawing animated color bars at 0x10010000...\n"
+msg0: .asciiz "\n=== bitamyapa pradarsanera udaharana ===\n"
+msg1: .asciiz "saranjama theke bitamyapa pradarsaka khule MIPS-era sange yukta karuna.\n"
+msg2: .asciiz "0x10010000 thikanaya calamana ranina rekha amka hacche...\n"
 
 .text
 main:

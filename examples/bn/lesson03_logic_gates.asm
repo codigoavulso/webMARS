@@ -10,9 +10,9 @@
 # `0xF0` চেষ্টা করুন।
 
         .data
-ma:     .asciiz "AND keeps the low nibble: "
-mo:     .asciiz "OR sets the low nibble:   "
-mx:     .asciiz "XOR flips the low nibble: "
+ma:     .asciiz "AND nicera 4 bita rakhe: "
+mo:     .asciiz "OR nicera 4 bita 1 kare:   "
+mx:     .asciiz "XOR nicera 4 bita ultaya: "
         .text
         .globl main
 main:

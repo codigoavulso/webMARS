@@ -3,10 +3,10 @@
 #এগুলি পাতার ফাংশন, তাই তাদের স্ট্যাকে $ra সংরক্ষণ করার দরকার নেই।
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "webMARS-er jonno MIPS assembly"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "dairghya(src) = "
+msg1: .asciiz "\nkapi kara pathya: "
 
 .text
 main:

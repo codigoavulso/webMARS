@@ -3,7 +3,7 @@
 #Çünkü, EPC ve BadVAddr, hata veren talimatı atlar ve ERET ile geri döner.
 
 .data
-recovered:     .asciiz "Recovered from the exception.\n"
+recovered:     .asciiz "Istisnadan sonra yürütme sürdürüldü.\n"
 cause_label:   .asciiz "Cause: "
 epc_label:     .asciiz "EPC: "
 badvaddr_label:.asciiz "BadVAddr: "

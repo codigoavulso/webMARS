@@ -37,10 +37,10 @@ int main(void) {
   int total = accumulate(box, values, 4);
   assert(box->count == 4);
 
-  print("Total: ");
+  print("Tong: ");
   printint(total);
   printchar('\n');
-  print("Count: ");
+  print("So luong: ");
   printint(box->count);
   printchar('\n');
   return 0;

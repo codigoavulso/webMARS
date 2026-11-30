@@ -6,25 +6,25 @@ int main(void) {
   int number_box[1] = {0};
   int char_box[1] = {0};
 
-  puts("=== stdio console basics ===");
-  printf("Type one integer and press Enter: ");
+  puts("=== Grundlagen der stdio-Konsole ===");
+  printf("Ganze Zahl eingeben und Eingabetaste dr\374cken: ");
   //Console scanf wartet auf eine gültige Ganzzahl und gibt daher ein Element zurück.
   scanf("%d", number_box);
-  printf("You typed: ");
+  printf("Eingabe: ");
   print_int(number_box[0]);
   print_char(10);
 
-  printf("Type one visible character and press Enter: ");
+  printf("Sichtbares Zeichen eingeben und Eingabetaste dr\374cken: ");
   //scanf_char speichert den Zeichencode in char_box[0].
   scanf_char(char_box);
-  printf("Character code: ");
+  printf("Zeichencode: ");
   print_int(char_box[0]);
   print_char(10);
-  printf("Echo with putchar: ");
+  printf("Ausgabe mit putchar: ");
   //putchar interpretiert die Ganzzahl als ASCII-Zeichen.
   putchar(char_box[0]);
   print_char(10);
 
-  puts("End of example.");
+  puts("Ende des Beispiels.");
   return 0;
 }

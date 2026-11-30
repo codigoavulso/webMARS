@@ -391,6 +391,63 @@
     return /\*+$/.test(normalizeTypeName(typeName));
   }
 
+  // Object sizes in the supported Mini-C/o32 representation. A return value
+  // of zero means the size needs the semantic type tables (or is unsupported).
+  function builtinSizeofBytes(typeName) {
+    const base = typeName.replace(/\*+$/, "");
+    if (base !== typeName && (nativeIntegerBytes(base) || base === "bool" || base === "void" || isStructTypeName(base))) return 4;
+    return typeName === "bool" ? 1 : nativeIntegerBytes(typeName);
+  }
+
+  // Object and frame offsets in the compiler use signed o32 byte counts.
+  const MAX_O32_BYTES = 0x7fffffff;
+
+  function objectLayout(typeName, records, native) {
+    if (isLargeStructTypeName(typeName)) {
+      const record = records.get(aggregateTagName(typeName));
+      if (record && !record.forward) return record;
+    }
+    const sizeBytes = (native && builtinSizeofBytes(typeName)) || 4;
+    return { sizeBytes, alignBytes: sizeBytes };
+  }
+
+  // System V MIPS ABI, ch. 3: align each member, then round the extent to
+  // the strongest member alignment so successive array elements stay aligned.
+  function layoutRecord(fields, isUnion, resolveType, records, native) {
+    const members = [];
+    let extentBits = 0;
+    let alignment = fields.length ? 1 : 4;
+    for (const field of fields) {
+      const typeName = resolveType(field.valueType);
+      const element = objectLayout(typeName, records, native);
+      const arrayShape = field.arrayShape || [];
+      if (native && field.bitWidth != null) {
+        const width = field.bitWidth;
+        const unitBits = element.sizeBytes * 8;
+        let start = isUnion ? 0 : extentBits;
+        // Little-endian o32 packs from the low end, within the aligned
+        // allocation unit of the declared type. A zero width ends that unit.
+        if (width === 0 || start % unitBits + width > unitBits) {
+          start = Math.ceil(start / unitBits) * unitBits;
+        }
+        if (field.name) alignment = Math.max(alignment, element.alignBytes);
+        extentBits = Math.max(extentBits, start + width);
+        members.push({ typeName, arrayShape, offsetBytes: Math.floor(start / unitBits) * element.sizeBytes,
+          sizeBytes: element.sizeBytes, elementBytes: element.sizeBytes, alignBytes: element.alignBytes,
+          bitField: { width, shift: start % unitBits, signed: typeName === "int" } });
+        continue;
+      }
+      const sizeBytes = arrayShape.reduce((size, length) => size * length, element.sizeBytes);
+      const offsetBytes = isUnion ? 0 : Math.ceil(extentBits / (8 * element.alignBytes)) * element.alignBytes;
+      extentBits = Math.max(extentBits, (offsetBytes + sizeBytes) * 8);
+      alignment = Math.max(alignment, element.alignBytes);
+      members.push({ typeName, arrayShape, offsetBytes, sizeBytes, elementBytes: element.sizeBytes, alignBytes: element.alignBytes });
+    }
+    const sizeBytes = Math.ceil((extentBits || 1) / (alignment * 8)) * alignment;
+    if (!Number.isSafeInteger(sizeBytes) || sizeBytes > MAX_O32_BYTES) return null;
+    return { members, sizeBytes, alignBytes: alignment };
+  }
+
   function dereferenceTypeName(typeName) {
     const normalized = normalizeTypeName(typeName);
     if (!isPointerTypeName(normalized)) return "int";
@@ -402,33 +459,52 @@
     return `${normalizeTypeName(baseType)}${"*".repeat(count)}`;
   }
 
-  function functionPointerTypeName(returnType, paramTypes = []) {
+  function arrayPointerTypeName(elementType, shape) {
+    return pointerTypeName(elementType + shape.map(length => `[${length}]`).join(""));
+  }
+
+  function fixedArrayType(typeName) {
+    const match = /^(.+?)((?:\[\d+\])+)$/.exec(typeName);
+    return match && { elementType: match[1], shape: match[2].match(/\d+/g).map(Number) };
+  }
+
+  function functionPointerTypeName(returnType, paramTypes = [], variadic = false) {
     const normalizedReturnType = normalizeTypeName(returnType || "int");
     const normalizedParams = Array.isArray(paramTypes)
       ? paramTypes.map((entry) => normalizeTypeName(entry || "int"))
       : [];
+    if (variadic) normalizedParams.push("...");
     return `fnptr:${normalizedReturnType}(${normalizedParams.join(",")})`;
   }
 
   function isFunctionPointerTypeName(typeName) {
-    return normalizeTypeName(typeName).startsWith("fnptr:");
+    const normalized = normalizeTypeName(typeName);
+    return normalized.startsWith("fnptr:") && normalized.endsWith(")");
   }
 
   function parseFunctionPointerTypeName(typeName) {
     const normalized = normalizeTypeName(typeName);
-    if (!normalized.startsWith("fnptr:")) return null;
-    const separatorIndex = normalized.indexOf("(");
-    const closingIndex = normalized.lastIndexOf(")");
-    if (separatorIndex < 0 || closingIndex < separatorIndex) return null;
-    const returnType = normalizeTypeName(normalized.slice(6, separatorIndex));
-    const rawParams = normalized.slice(separatorIndex + 1, closingIndex).trim();
-    const paramTypes = !rawParams
-      ? []
-      : rawParams.split(",").map((entry) => normalizeTypeName(entry));
-    return {
-      returnType,
-      paramTypes
-    };
+    if (!isFunctionPointerTypeName(normalized)) return null;
+    // Start at the outer parameter list. Its return type and its parameters
+    // can themselves contain a callback signature with parentheses and commas.
+    const paramTypes = [];
+    let end = normalized.length - 1;
+    let depth = 0;
+    for (let pos = end - 1; pos >= 6; pos -= 1) {
+      const ch = normalized[pos];
+      if (ch === ")") depth += 1;
+      else if (depth && ch === "(") depth -= 1;
+      else if (!depth && (ch === "," || ch === "(")) {
+        if (end > pos + 1) paramTypes.push(normalized.slice(pos + 1, end));
+        if (ch === "(") {
+          const variadic = paramTypes[0] === "...";
+          if (variadic) paramTypes.shift();
+          return { returnType: normalized.slice(6, pos), paramTypes: paramTypes.reverse(), variadic };
+        }
+        end = pos;
+      }
+    }
+    return null;
   }
 
   function isVoidPointerTypeName(typeName) {
@@ -441,7 +517,52 @@
   }
 
   function isStructTypeName(typeName) {
-    return normalizeTypeName(typeName).startsWith("struct ");
+    return /^(?:struct|union) /.test(normalizeTypeName(typeName));
+  }
+
+  function aggregateTagName(typeName) {
+    return typeName.slice(typeName.indexOf(" ") + 1);
+  }
+
+  const MAX_MATERIALIZED_STRING_DEFAULTS = 65536;
+  const stringDefaultLimitDiagnostic = (node, phase) => createDiagnostic(
+    "Aggregate initialization exceeds the compiler limit of 65536 implicit string defaults.", node, phase
+  );
+
+  function stringDefaultCount(typeName, structTable) {
+    if (typeName === "string") return 1;
+    if (!isLargeStructTypeName(typeName)) return 0;
+    return structTable?.get(aggregateTagName(typeName))?.stringDefaultCount || 0;
+  }
+
+  // A string is a word-sized pointer in both profiles. Its offset inside any
+  // complete object is always word-aligned, including arrays of records.
+  function collectStringDefaultWordOffsets(typeName, structTable, resolveTypeName, count = 1, owner = null, seen = new Set()) {
+    const resolved = resolveTypeName(typeName);
+    const perElement = stringDefaultCount(resolved, structTable);
+    if (!perElement) return [];
+    if (resolved === "string") return [0];
+    if (perElement * count > MAX_MATERIALIZED_STRING_DEFAULTS) {
+      throw stringDefaultLimitDiagnostic(owner, "codegen");
+    }
+    const tag = aggregateTagName(resolved);
+    const record = structTable?.get(tag);
+    if (seen.has(tag)) return [];
+    seen.add(tag);
+    const offsets = [];
+    for (const field of record.fields.values()) {
+      const nested = collectStringDefaultWordOffsets(field.typeName, structTable, resolveTypeName, 1, owner, seen);
+      if (nested.length) {
+        const fieldCount = arrayShapeProduct(field.arrayShape);
+        for (let i = 0; i < fieldCount; i++) {
+          const base = (field.offsetBytes + i * field.elementBytes) / 4;
+          for (const word of nested) offsets.push(base + word);
+        }
+      }
+      if (record.isUnion) break;
+    }
+    seen.delete(tag);
+    return offsets;
   }
 
   function isLargeStructTypeName(typeName) {
@@ -455,17 +576,57 @@
 
   function isDeclarationTypeName(value) {
     const raw = normalizeTypeName(value);
-    if (DECLARATION_TYPES.has(raw)) return true;
-    if (raw === "struct" || raw === "enum") return true;
+    if (DECLARATION_TYPES.has(raw) || nativeIntegerBytes(raw)) return true;
+    if (raw === "struct" || raw === "union" || raw === "enum") return true;
     if (isPointerTypeName(raw)) return true;
     if (isFunctionPointerTypeName(raw)) return true;
     if (isStructTypeName(raw)) return true;
     return false;
   }
 
+  // o32 has 32-bit int and long with different ranks. Plain char stays
+  // unsigned, as in the existing webMARS target.
+  function nativeIntegerBytes(type) {
+    switch (type) {
+      case "char": case "signed char": case "unsigned char": return 1;
+      case "short": case "unsigned short": return 2;
+      case "int": case "unsigned int": case "long": case "unsigned long": return 4;
+      case "long long": case "unsigned long long": return 8;
+      default: return 0;
+    }
+  }
+
   function isNumericType(typeName) {
-    const t = normalizeTypeName(typeName);
-    return t === "int" || t === "char";
+    return nativeIntegerBytes(normalizeTypeName(typeName)) !== 0;
+  }
+
+  function promotedIntegerType(type) {
+    return nativeIntegerBytes(type) >= 4 ? type : "int";
+  }
+
+  function usualIntegerType(left, right) {
+    const a = promotedIntegerType(left), b = promotedIntegerType(right);
+    if (nativeIntegerBytes(a) === 8 || nativeIntegerBytes(b) === 8) {
+      return a === "unsigned long long" || b === "unsigned long long" ? "unsigned long long" : "long long";
+    }
+    const unsigned = a.startsWith("unsigned") || b.startsWith("unsigned");
+    const base = a.endsWith("long") || b.endsWith("long") ? "long" : "int";
+    return unsigned ? "unsigned " + base : base;
+  }
+
+  function integerOperationType(operator, left, right) {
+    return operator === "<<" || operator === ">>" ? promotedIntegerType(left) : usualIntegerType(left, right);
+  }
+
+  function normalizeNativeInteger(value, type) {
+    switch (type) {
+      case "bool": return Number((value | 0) !== 0);
+      case "signed char": return (value << 24) >> 24;
+      case "char": case "unsigned char": return value & 0xff;
+      case "short": return (value << 16) >> 16;
+      case "unsigned short": return value & 0xffff;
+      default: return value | 0;
+    }
   }
 
   function isBooleanType(typeName) {
@@ -553,9 +714,15 @@
       const dim = shape[i];
       if (!Number.isFinite(dim) || dim <= 0) return 0;
       product *= dim;
-      if (!Number.isFinite(product) || product <= 0) return 0;
     }
-    return product | 0;
+    return product;
+  }
+
+  function frameSizeBytes(bind) {
+    const localWords = bind.localSlotCount || 0;
+    const tempWords = Math.max(1, bind.maxTempWords || 0);
+    // Save fp and ra and keep sp eight-byte aligned across calls.
+    return Math.ceil((localWords + tempWords + 2) / 2) * 8;
   }
 
   function flattenArrayInitializerElements(initializerNode, output = []) {
@@ -571,21 +738,50 @@
     return output;
   }
 
-  function layoutArrayInitializer(initializer, shape) {
-    if (shape.length < 2) {
-      const elements = flattenArrayInitializerElements(initializer);
-      return { elements, used: elements.length, overflow: false };
+  function layoutArrayInitializer(initializer, shape, aggregateElements = false) {
+    if (shape.length < 2 && !aggregateElements) {
+      const scalars = flattenArrayInitializerElements(initializer);
+      if (!scalars.some((element) => element?.type === "designated_initializer")) {
+        return { elements: scalars, used: scalars.length, overflow: false };
+      }
     }
-
     const elements = [];
     const strides = shape.map((_, dimension) => arrayShapeProduct(shape, dimension + 1) || 1);
+    const overridden = [];
+    function replaceSlot(index, expression) {
+      if (elements[index]) overridden.push(elements[index]);
+      if (expression) elements[index] = expression;
+      else delete elements[index];
+    }
     let overflow = false;
+    let designatorError = null;
     function place(group, dimension, offset) {
       let used = 0;
-      for (const element of group.elements) {
+      let extent = 0;
+      for (const entry of group.elements) {
+        let element = entry;
+        if (entry?.type === "designated_initializer") {
+          if (!Number.isSafeInteger(entry.index)) {
+            designatorError = { node: entry, message: translateText("A member designator requires a struct initializer.") };
+            continue;
+          }
+          if (shape[dimension] > 0 && entry.index >= shape[dimension]) {
+            overflow = true;
+            continue;
+          }
+          const target = entry.index * strides[dimension];
+          // Emission materializes initialized slots. Bound sparse designators before allocating an array.
+          if (offset + target + strides[dimension] > 65536) {
+            designatorError = { node: entry, message: translateText("Designated array initialization exceeds the compiler limit of 65536 scalar slots.") };
+            continue;
+          }
+          used = target;
+          element = entry.expression;
+        }
         if (element?.type !== "array_initializer") {
-          elements[offset + used] = element;
+          replaceSlot(offset + used, element);
           used += 1;
+          extent = Math.max(extent, used);
           continue;
         }
 
@@ -594,19 +790,29 @@
         let child = dimension + 1;
         while (child < shape.length && used % strides[child - 1] !== 0) child += 1;
         if (child < shape.length) {
+          // A new brace group replaces any earlier initializer for this subarray.
+          if (used < extent) {
+            for (let i = 0; i < strides[child - 1]; i++) replaceSlot(offset + used + i, null);
+          }
           place(element, child, offset + used);
+        } else if (aggregateElements) {
+          replaceSlot(offset + used, element);
         } else {
           const scalars = flattenArrayInitializerElements(element);
-          if (scalars.length) elements[offset + used] = scalars[0];
+          if (scalars.some((scalar) => scalar?.type === "designated_initializer")) {
+            designatorError = { node: element, message: translateText("A scalar initializer cannot contain a designator.") };
+          }
+          if (scalars.length) replaceSlot(offset + used, scalars[0]);
           if (scalars.length > 1) overflow = true;
         }
         used += strides[child - 1];
+        extent = Math.max(extent, used);
       }
-      if (shape[dimension] > 0 && used > shape[dimension] * strides[dimension]) overflow = true;
-      return used;
+      if (shape[dimension] > 0 && extent > shape[dimension] * strides[dimension]) overflow = true;
+      return extent;
     }
     const used = place(initializer, 0, 0);
-    return { elements, used, overflow };
+    return { elements, used, overflow, designatorError, overridden };
   }
 
   function formatArrayShape(shapeValue) {
@@ -682,7 +888,7 @@
   }
 
   const INCLUDE_DIRECTIVE = /^#(?:use|include)\s*(?:<([^>]+)>|"([^"]+)")$/;
-  const INCLUDE_PREFIX = /^\s*#(?:use|include)\s*$/;
+  const INCLUDE_PREFIX = /^\s*#\s*(?:use|include)\s*$/;
 
   function scanMiniCIncludeLine(line, commentDepth) {
     if (!commentDepth && !line.includes("/*") && !line.includes("//")) return { code: line, commentDepth };
@@ -746,14 +952,25 @@
     const activeStack = new Set([normalizePathLike(sourceName) || sourceName]);
     const outputLines = [];
     const origins = [];
+    const preprocessor = subset === "C1-NATIVE" ? registry.createMiniCPreprocessor(expression => {
+      const lexed = tokenize(expression, { native: true, allowAnnotations: false });
+      if (lexed.diagnostics.length) return NaN;
+      return createParser(lexed.tokens, { native: true }).parsePreprocessingConstant();
+    }) : null;
+
+    function systemHeader(name) {
+      if (subset !== "C1-NATIVE" && (name === "stdarg.h" || name === "stdarg")) {
+        return { error: "<stdarg.h> requires the C1-NATIVE profile." };
+      }
+      return useLibrarySources.get(name) ?? useLibrarySources.get(stripUseLibrarySuffix(name));
+    }
 
     const resolveIncludeSource = ({ kind, target, fromSourceName, line }) => {
       // Quoted paths retain leading ../ until the resolver joins the containing directory.
       const normalizedTarget = normalizePathLike(target, kind === "file");
       if (!normalizedTarget) return null;
       if (kind === "lib") {
-        const name = normalizedTarget.toLowerCase();
-        const library = useLibrarySources.get(name) ?? useLibrarySources.get(stripUseLibrarySuffix(name));
+        const library = systemHeader(normalizedTarget.toLowerCase());
         if (library) return library;
       }
       const callbackTarget = kind === "file" ? normalizedTarget.replace(/^(?:\.\/|\/)/, "") : normalizedTarget;
@@ -783,6 +1000,19 @@
 
       let seenNonUseContent = false;
       let commentDepth = 0;
+      const conditions = [];
+      const pendingLines = [];
+      const active = () => conditions[conditions.length - 1]?.active !== false;
+      function flushLines() {
+        if (!pendingLines.length) return;
+        try {
+          const expanded = preprocessor.expandLines(pendingLines, unitName);
+          expanded.forEach((text, index) => appendLine(text, pendingLines[index].line));
+        } catch (error) {
+          diagnostics.push(directiveDiagnostic(error.message, pendingLines[error.macroLine || 0].line, 1));
+        }
+        pendingLines.length = 0;
+      }
 
       function processDirective(text, line, column) {
         const diagnostic = message => directiveDiagnostic(message, line, column);
@@ -796,7 +1026,7 @@
           diagnostics.push(diagnostic(translateText("#use/#include directives require subset C0-S1, current subset is {subset}.", { subset })));
           return;
         }
-        if (seenNonUseContent) {
+        if (seenNonUseContent && !(preprocessor && text.startsWith("#include"))) {
           diagnostics.push(diagnostic("#use/#include directives must appear before all other declarations and statements."));
           return;
         }
@@ -807,7 +1037,13 @@
           diagnostics.push(diagnostic(translateText("Invalid #use target '{target}'.", { target })));
           return;
         }
-        const resolved = resolveIncludeSource({ kind, target, fromSourceName: unitName, line });
+        let resolved = resolveIncludeSource({ kind, target, fromSourceName: unitName, line });
+        // The quoted C include form searches for a project file first. A plain header
+        // name can then resolve through the system library catalog (C99 6.10.2p3).
+        if (!resolved && kind === "file" && text.startsWith("#include") && /^[^/\\]+\.h$/i.test(target)
+          && (preprocessor || target.toLowerCase() === "stdarg.h")) {
+          resolved = systemHeader(target.toLowerCase());
+        }
         if (!resolved) {
           diagnostics.push(diagnostic(kind === "lib"
             ? "Unable to resolve library <" + target + ">."
@@ -816,6 +1052,10 @@
         }
         if (resolved.error) {
           diagnostics.push(diagnostic(resolved.error));
+          return;
+        }
+        if (!preprocessor && resolved.sourceName === "<libs/stdarg.h>") {
+          diagnostics.push(diagnostic("<stdarg.h> requires the C1-NATIVE profile."));
           return;
         }
 
@@ -835,26 +1075,63 @@
       }
 
       for (let index = 0; index < lines.length; index += 1) {
-        const lineText = lines[index];
+        const line = index + 1;
+        let lineText = lines[index];
+        let continuations;
+        if (preprocessor && lineText.endsWith("\\") && index + 1 < lines.length) {
+          const parts = [];
+          continuations = [];
+          let length = 0;
+          while (lineText.endsWith("\\") && index + 1 < lines.length) {
+            parts.push(lineText.slice(0, -1));
+            length += lineText.length - 1;
+            continuations.push(length);
+            lineText = lines[++index];
+          }
+          parts.push(lineText);
+          lineText = parts.join("");
+        }
         const scanned = scanMiniCIncludeLine(lineText, commentDepth);
         commentDepth = scanned.commentDepth;
         const trimmed = scanned.code.trim();
         if (!trimmed.startsWith("#")) {
+          if (!active()) continue;
           if (trimmed) seenNonUseContent = true;
-          appendLine(lineText, index + 1);
+          if (preprocessor && (pendingLines.length || preprocessor.hasMacros() || /\b__(?:LINE|FILE)__\b/.test(scanned.code))) {
+            pendingLines.push({ raw: lineText, code: scanned.code, line, continuations });
+          }
+          else appendLine(lineText, line);
           continue;
         }
 
+        flushLines();
         // Comments crossing line boundaries must remain balanced after removing the directive.
         const start = scanned.code.search(/\S/);
         const prefix = lineText.slice(0, start);
-        if (prefix.trim()) appendLine(prefix, index + 1);
-        processDirective(trimmed, index + 1, start + 1);
-        if (commentDepth) {
+        if (active() && prefix.trim()) appendLine(prefix, line);
+        if (preprocessor) {
+          const directive = /^#\s*(\w+)([\s\S]*)$/.exec(trimmed);
+          if (directive) {
+            const [, name, rest] = directive;
+            const operandOffset = start + trimmed.length - rest.trimStart().length;
+            const operandContinuations = continuations?.map(offset => offset - operandOffset);
+            try {
+              if (!preprocessor.handleDirective(name, rest.trim(), conditions, line, unitName, operandContinuations)) {
+                const operand = name === "include" ? preprocessor.includeOperand(rest.trim(), unitName, line, operandContinuations) : rest;
+                processDirective("#" + name + operand, line, start + 1);
+              }
+            } catch (error) {
+              diagnostics.push(directiveDiagnostic(error.message, line, start + 1));
+            }
+          } else if (active() && trimmed !== "#") processDirective(trimmed, line, start + 1);
+        } else processDirective(trimmed, line, start + 1);
+        if (active() && commentDepth) {
           const end = scanned.code.trimEnd().length;
-          appendLine(" ".repeat(end) + lineText.slice(end), index + 1);
+          appendLine(" ".repeat(end) + lineText.slice(end), line);
         }
       }
+      flushLines();
+      if (conditions.length) diagnostics.push(directiveDiagnostic("Unterminated conditional directive (expected #endif).", conditions[0].line, 1));
     };
 
     processUnit(sourceText, sourceName);
@@ -1097,10 +1374,21 @@
         return 1;
       case "alloc_array":
         return estimateExprTemps(node.length);
+      case "va_start":
+      case "va_end":
+        return Math.max(estimateExprTemps(node.list), node.list?.type === "identifier" ? 0 : 1);
+      case "va_arg":
+        return estimateExprTemps(node.list);
+      case "va_copy":
+        return Math.max(estimateExprTemps(node.list), 1 + estimateExprTemps(node.source));
       case "unary":
         return estimateExprTemps(node.argument);
       case "cast":
+      case "designated_initializer":
         return estimateExprTemps(node.expression);
+      case "struct_literal":
+      case "array_literal":
+        return estimateExprTemps(node.initializer);
       case "member":
         return estimateExprTemps(node.target);
       case "array_initializer": {
@@ -1108,6 +1396,9 @@
         return elements.reduce((peak, element, index) => Math.max(peak, index + estimateExprTemps(element)), 0);
       }
       case "assign":
+        if (node.structCopyBytes) {
+          return Math.max(estimateExprTemps(node.target), 1 + estimateExprTemps(node.value));
+        }
         if (COMPOUND_ASSIGN_TO_BINARY[node.operator] && containsRoutineCall(node.value)) {
           return Math.max(estimateExprTemps(node.target), 2 + estimateExprTemps(node.value));
         }
@@ -1125,11 +1416,21 @@
       }
       case "call": {
         let peak = 0;
+        let saved = 0;
         const args = Array.isArray(node.args) ? node.args : [];
-        for (let i = 0; i < args.length; i += 1) {
-          peak = Math.max(peak, i + estimateExprTemps(args[i]));
+        if (node.recordArguments) {
+          return args.reduce((count, arg) => Math.max(count, estimateExprTemps(arg)), estimateExprTemps(node.indirectCallee));
         }
-        return Math.max(peak, args.length);
+        for (let i = 0; i < args.length; i += 1) {
+          peak = Math.max(peak, saved + estimateExprTemps(args[i]));
+          const kind = node.signature?.paramKinds?.[i];
+          saved += !node.signature?.intrinsic && (kind === "array" || kind === "address") ? 2 : 1;
+        }
+        if (node.callIndirect) {
+          peak = Math.max(peak, saved + estimateExprTemps(node.indirectCallee));
+          saved += 1;
+        }
+        return Math.max(peak, saved);
       }
       case "binary": {
         if (node.operator === "&&" || node.operator === "||") {
@@ -1308,6 +1609,9 @@
 
   function pointerBound(node) {
     if (!node) return null;
+    // Index checks describe the containing array. Only a row that has
+    // decayed to a pointer carries a bound for the resulting value.
+    if (node.type === "index") return node.decayLength ? { length: node.decayLength } : null;
     if (node._pointerBinding) return node._pointerBinding.pointerBound;
     if (node.type === "alloc" || node.type === "alloc_array") {
       return Number.isFinite(node.allocationLength)
@@ -1330,7 +1634,8 @@
   function planPointerBounds(bindings) {
     function origins(node) {
       if (node === undefined) return POINTER_RAW;
-      if (!node || node.type === "null_literal") return POINTER_NULL;
+      if (!node || node.type === "null_literal" || node.isNullPointerConstant) return POINTER_NULL;
+      if (node.type === "index") return node.decayLength ? POINTER_FIXED : POINTER_RAW;
       if (node._pointerBinding) return node._pointerBinding.pointerOrigins;
       if (node.type === "alloc" || node.type === "alloc_array") return POINTER_HEAP;
       if (Number.isFinite(node.boundLength) || Number.isFinite(node.boundSlot)) return POINTER_FIXED;
@@ -1357,6 +1662,7 @@
     }
 
     function fixedBound(node, seen) {
+      if (node?.type === "index") return node.decayLength || null;
       const binding = node?._pointerBinding;
       if (binding && binding.pointerValues.length === 1 && !binding.pointerAddressTaken && !seen.has(binding)) {
         seen.add(binding);
@@ -1419,64 +1725,103 @@
         const base = resolveAliasType(pointerMatch[1], depth + 1);
         return `${base}${pointerMatch[2]}`;
       }
+      const array = fixedArrayType(normalized);
+      if (array) return resolveAliasType(array.elementType, depth + 1) + normalized.slice(array.elementType.length);
       if (typedefTable.has(normalized)) {
         return resolveAliasType(typedefTable.get(normalized), depth + 1);
       }
       return normalized;
     };
 
-    const typeWordSize = (typeName) => {
-      const resolved = resolveAliasType(typeName);
-      if (isStructTypeName(resolved)) {
-        const structName = resolved.replace(/^struct\s+/, "");
-        const structInfo = structTable.get(structName);
-        if (structInfo && Number.isFinite(structInfo.wordSize) && structInfo.wordSize > 0) {
-          return structInfo.wordSize | 0;
-        }
-      }
-      return 1;
-    };
+    const storageBytes = typeName => objectLayout(resolveAliasType(typeName), structTable, nativeSubsetEnabled).sizeBytes;
+    const typeWordSize = typeName => Math.ceil(storageBytes(typeName) / 4);
 
     const pointerElementAccessBytes = (pointerTypeNameValue) => {
       const resolvedPointerType = resolveAliasType(pointerTypeNameValue || "int*");
-      const elementType = resolveAliasType(dereferenceTypeName(resolvedPointerType));
-      if (nativeSubsetEnabled && elementType === "char") return 1;
-      return Math.max(1, typeWordSize(elementType)) * 4;
+      const element = dereferenceTypeName(resolvedPointerType);
+      const array = fixedArrayType(element);
+      return array ? arrayShapeProduct(array.shape) * storageBytes(array.elementType) : storageBytes(element);
     };
 
     const isNativeByteArray = (typeName, declarationKind, arrayShape) => (
       nativeSubsetEnabled
       && declarationKind === "array"
-      && resolveAliasType(typeName || "int") === "char"
+      && nativeIntegerBytes(resolveAliasType(typeName)) === 1
       && normalizeArrayShape(arrayShape, []).length === 1
     );
 
-    const typeCompatibleProfile = (targetType, sourceType) => {
+    // Compare callback signatures structurally so a typedef inside a nested
+    // prototype is interchangeable with its spelling at the definition.
+    const sameDeclaredType = (leftType, rightType) => {
+      if (leftType === rightType) return true;
+      const pending = [[leftType, rightType]];
+      const compared = new Set();
+      while (pending.length) {
+        const [leftName, rightName] = pending.pop();
+        const left = resolveAliasType(leftName);
+        const right = resolveAliasType(rightName);
+        if (left === right) continue;
+        if (!nativeSubsetEnabled) return false;
+        const a = parseFunctionPointerTypeName(left);
+        const b = parseFunctionPointerTypeName(right);
+        if (!a || !b || a.variadic !== b.variadic || a.paramTypes.length !== b.paramTypes.length) return false;
+        const pair = left + "|" + right;
+        if (compared.has(pair)) continue;
+        compared.add(pair);
+        pending.push([a.returnType, b.returnType]);
+        for (let i = 0; i < a.paramTypes.length; i++) pending.push([a.paramTypes[i], b.paramTypes[i]]);
+      }
+      return true;
+    };
+
+    // C99 6.3.2.3: only an integer constant expression with value zero
+    // converts implicitly. A variable that currently contains zero does not.
+    const acceptsNullPointer = (target, source, expression) => {
+      if (!isPointerTypeName(target) && !isFunctionPointerTypeName(target)) return false;
+      if (isNullTypeName(source)) return true;
+      if (!nativeSubsetEnabled || (!isNumericType(source) && !isBooleanType(source))) return false;
+      if (options.evaluateIntegerConstant(expression) !== 0) return false;
+      expression.isNullPointerConstant = true;
+      return true;
+    };
+
+    const typeCompatibleProfile = (targetType, sourceType, sourceExpr) => {
       if (typeCompatible(targetType, sourceType)) return true;
       if (!nativeSubsetEnabled) return false;
 
       const target = resolveAliasType(targetType);
       const source = resolveAliasType(sourceType);
+      if (acceptsNullPointer(target, source, sourceExpr)) return true;
+      if (isFunctionPointerTypeName(target) && isFunctionPointerTypeName(source)) return sameDeclaredType(target, source);
       if ((target === "string" && source === "char*") || (target === "char*" && source === "string")) {
         return true;
       }
-      // In C a condition yields an int, so the native profile lets a bool result
-      // flow into an int without a cast. C0 keeps the two types apart.
-      if ((target === "int" && source === "bool") || (target === "bool" && source === "int")) {
+      // Scalar integer initializers, assignments, arguments and returns all
+      // permit conversion between integer types (C99 6.5.16.1).
+      if ((isNumericType(target) || target === "bool") && (isNumericType(source) || source === "bool")) {
         return true;
       }
       return false;
     };
 
-    // C accepts any scalar where a condition is expected; C0 demands bool.
-    const isConditionType = (typeName) => isBooleanType(typeName)
-      || (nativeSubsetEnabled
-        && (isNumericType(typeName) || isPointerTypeName(resolveAliasType(typeName))));
+    // Native integer arithmetic promotes bool; C0 keeps it distinct.
+    const isArithmeticOperand = (typeName) => {
+      const type = nativeSubsetEnabled ? resolveAliasType(typeName) : typeName;
+      return isNumericType(type) || (nativeSubsetEnabled && isBooleanType(type));
+    };
+
+    // C accepts scalar conditions, including pointers to functions.
+    const isConditionType = (typeName) => {
+      if (!nativeSubsetEnabled) return isBooleanType(typeName);
+      const type = resolveAliasType(typeName);
+      return isBooleanType(type) || isNumericType(type) || isPointerTypeName(type)
+        || isFunctionPointerTypeName(type) || isNullTypeName(type);
+    };
 
     const isDefinedStructType = (typeName) => {
       const resolved = resolveAliasType(typeName);
       if (!isLargeStructTypeName(resolved)) return false;
-      const structName = resolved.replace(/^struct\s+/, "");
+      const structName = aggregateTagName(resolved);
       const structInfo = structTable.get(structName);
       return !!structInfo && structInfo.forward !== true;
     };
@@ -1484,7 +1829,7 @@
     const structFieldInfo = (typeName, fieldName) => {
       const resolved = resolveAliasType(typeName);
       if (!isStructTypeName(resolved)) return null;
-      const structName = resolved.replace(/^struct\s+/, "");
+      const structName = aggregateTagName(resolved);
       const structInfo = structTable.get(structName);
       if (!structInfo) return null;
       const field = structInfo.fields.get(String(fieldName || ""));
@@ -1492,10 +1837,17 @@
       return field;
     };
 
+    const abiRecord = type => {
+      if (!nativeSubsetEnabled || !isDefinedStructType(type)) return null;
+      const { sizeBytes, alignBytes } = structTable.get(aggregateTagName(type));
+      return { sizeBytes, alignBytes };
+    };
     const signatureFromNode = (node, intrinsic = false) => ({
       name: String(node?.name || ""),
       params: Array.isArray(node?.params) ? node.params.length : 0,
       paramTypes: Array.isArray(node?.params) ? node.params.map((param) => resolveAliasType(param?.valueType || "int")) : [],
+      constPointerParams: Array.isArray(node?.params)
+        ? node.params.map(param => param.isConst && isPointerTypeName(resolveAliasType(param.valueType))) : [],
       paramKinds: Array.isArray(node?.params)
         ? node.params.map((param) => normalizeParamKind(param?.declarationKind === "array" ? "array" : "scalar"))
         : [],
@@ -1508,12 +1860,12 @@
       intrinsic: intrinsic === true,
       defined: intrinsic === true,
       minSubset: intrinsic === true ? normalizeSubsetName(node?.minSubset || "C0-S0") : "C0-S0",
-      variadic: node?.variadic === true
+      variadic: node?.isVariadic === true || node?.variadic === true
     });
 
     const signaturesCompatible = (left, right) => {
       if (!left || !right) return false;
-      if (normalizeTypeName(left.returnType) !== normalizeTypeName(right.returnType)) return false;
+      if (!sameDeclaredType(left.returnType, right.returnType)) return false;
       if (Boolean(left.variadic) !== Boolean(right.variadic)) return false;
       const leftTypes = Array.isArray(left.paramTypes) ? left.paramTypes : [];
       const rightTypes = Array.isArray(right.paramTypes) ? right.paramTypes : [];
@@ -1523,9 +1875,7 @@
       const leftShapes = Array.isArray(left.paramArrayShapes) ? left.paramArrayShapes : [];
       const rightShapes = Array.isArray(right.paramArrayShapes) ? right.paramArrayShapes : [];
       for (let i = 0; i < leftTypes.length; i += 1) {
-        const leftType = normalizeTypeName(leftTypes[i]);
-        const rightType = normalizeTypeName(rightTypes[i]);
-        if (leftType !== rightType) return false;
+        if (!sameDeclaredType(leftTypes[i], rightTypes[i])) return false;
         const leftKind = normalizeParamKind(leftKinds[i]);
         const rightKind = normalizeParamKind(rightKinds[i]);
         if (leftKind !== rightKind) return false;
@@ -1581,31 +1931,68 @@
         return;
       }
       const fields = new Map();
-      let nextOffsetWords = 0;
-      (entry.fields || []).forEach((field) => {
+      const layout = layoutRecord(entry.fields || [], entry.isUnion, resolveAliasType, structTable, nativeSubsetEnabled);
+      if (!layout) {
+        diagnostics.push(createDiagnostic("Aggregate exceeds the supported o32 object size.", entry, "semantic"));
+        return;
+      }
+      let containsConstMember = false;
+      let defaultStrings = 0;
+      (entry.fields || []).forEach((field, index) => {
         const fieldName = String(field?.name || "").trim();
         if (!fieldName) return;
         if (fields.has(fieldName)) {
           diagnostics.push(createDiagnostic(translateText("Duplicate field '{fieldName}' in struct '{structName}'.", { fieldName, structName }), field, "semantic"));
           return;
         }
-        const fieldType = resolveAliasType(field?.valueType || "int");
-        const fieldWords = Math.max(1, typeWordSize(fieldType));
+        const member = layout.members[index];
+        const fieldType = member.typeName;
+        if (nativeIntegerBytes(fieldType) === 8) {
+          diagnostics.push(createDiagnostic("64-bit integer members of records are not supported yet.", field, "semantic"));
+        }
+        if (!entry.isUnion || !fields.size) {
+          defaultStrings += stringDefaultCount(fieldType, structTable) * arrayShapeProduct(member.arrayShape);
+        }
+        if (nativeSubsetEnabled && isLargeStructTypeName(fieldType) && !isDefinedStructType(fieldType)) {
+          diagnostics.push(createDiagnostic(`Field '${fieldName}' has incomplete type '${fieldType}'.`, field, "semantic"));
+        }
+        const isConstMember = field.isConst === true && !isPointerTypeName(fieldType);
+        containsConstMember ||= isConstMember || (isLargeStructTypeName(fieldType)
+          && structTable.get(aggregateTagName(fieldType))?.containsConstMember === true);
         fields.set(fieldName, {
           name: fieldName,
-          typeName: fieldType,
-          offsetWords: nextOffsetWords,
-          wordSize: fieldWords
+          ...member,
+          isConst: isConstMember,
+          wordSize: Math.ceil(member.sizeBytes / 4)
         });
-        nextOffsetWords += fieldWords;
       });
       structTable.set(structName, {
         name: structName,
         forward: false,
-        wordSize: Math.max(1, nextOffsetWords | 0),
+        isUnion: entry.isUnion === true,
+        containsConstMember,
+        stringDefaultCount: defaultStrings,
+        sizeBytes: layout.sizeBytes,
+        alignBytes: layout.alignBytes,
+        wordSize: Math.ceil(layout.sizeBytes / 4),
         fields
       });
     });
+
+    // With typedefs resolved, identify entry points using the o32 argument
+    // area. C array parameters decay to one pointer word in this convention.
+    for (const routine of [...prototypes, ...functions]) {
+      routine.recordAbi = nativeSubsetEnabled && (isLargeStructTypeName(resolveAliasType(routine.returnType))
+        || routine.params.some(param => param.declarationKind !== "array" && isLargeStructTypeName(resolveAliasType(param.valueType))));
+      if (!routine.isVariadic && !routine.recordAbi) continue;
+      for (const param of routine.params) {
+        if (param.declarationKind !== "array") continue;
+        param.wasArrayParameter = true;
+        param.declarationKind = "scalar";
+        param.valueType = arrayPointerTypeName(param.valueType, param.arrayShape.slice(1));
+        param.arrayShape = [];
+      }
+    }
 
     Object.values(INTRINSICS).forEach((intrinsic) => {
       const intrinsicParamKinds = Array.isArray(intrinsic.paramKinds)
@@ -1619,6 +2006,12 @@
       });
     });
 
+    for (const routine of [...prototypes, ...functions]) {
+      if (nativeIntegerBytes(resolveAliasType(routine.returnType)) === 8 || routine.params.some(
+        param => param.declarationKind !== "array" && nativeIntegerBytes(resolveAliasType(param.valueType)) === 8)) {
+        diagnostics.push(createDiagnostic("The calling convention does not yet support passing or returning a 64-bit integer by value.", routine, "semantic"));
+      }
+    }
     prototypes.forEach((prototype) => {
       if (!prototype || typeof prototype !== "object") return;
       if (!prototype.name || prototype.name === "__error") return;
@@ -1672,7 +2065,7 @@
         && mainParamTypes[0] === "int"
         && (mainParamTypes[1] === "char**" || mainParamTypes[1] === "string*");
       const allowClassicSignature = mainParamCount === 0;
-      if (mainReturnType !== "int" || (!allowClassicSignature && !allowNativeArgvSignature)) {
+      if (mainReturnType !== "int" || mainSignature.variadic || (!allowClassicSignature && !allowNativeArgvSignature)) {
         diagnostics.push(createDiagnostic(
           nativeSubsetEnabled
             ? "Function 'main' must match 'int main(void)' or 'int main(int argc, char** argv)'."
@@ -1683,18 +2076,47 @@
       }
     }
 
-    const globalConstTable = new Map();
+    const lookupGlobal = name => globalTable.get(name);
 
-    function evaluateStaticExpression(expr, ownerNode, evaluated = true) {
+    function evaluateStaticExpression(expr, ownerNode, evaluated = true, lookupObject = lookupGlobal) {
       if (!expr || typeof expr !== "object") {
         diagnostics.push(createDiagnostic("Global initializers must be compile-time literal expressions.", ownerNode || expr, "semantic"));
         return { ok: false, kind: "int", typeName: "int", value: 0 };
       }
 
+      if (nativeIntegerBytes(resolveAliasType(expr.literalType || expr.targetType || "")) === 8) {
+        diagnostics.push(createDiagnostic("64-bit integer constant expressions are not supported in static initializers yet.", expr, "semantic"));
+        return { ok: false, kind: "int", typeName: "int", value: 0 };
+      }
       if (expr.type === "literal") {
         const typeName = normalizeTypeName(expr.literalType || "int");
         const value = Number(expr.value) | 0;
         return { ok: true, kind: "int", typeName, value };
+      }
+
+      if (nativeSubsetEnabled && expr.type === "sizeof") {
+        let bytes = expr.builtinBytes;
+        if (!bytes && expr.operand?.type === "identifier") {
+          const object = lookupObject(expr.operand.name);
+          if (object && (!isLargeStructTypeName(object.typeName) || isDefinedStructType(object.typeName))) {
+            const count = object.kind === "array" ? arrayShapeProduct(object.arrayShape) : 1;
+            bytes = object.kind === "array_ref" ? 4 : count * storageBytes(object.typeName);
+          }
+        }
+        if (bytes) return { ok: true, kind: "int", typeName: "unsigned int", value: bytes };
+      }
+
+      if (nativeSubsetEnabled && expr.type === "ternary") {
+        const condition = evaluateStaticExpression(expr.condition, ownerNode, evaluated, lookupObject);
+        const takeTrue = condition.value !== 0;
+        const yes = evaluateStaticExpression(expr.whenTrue, ownerNode, evaluated && takeTrue, lookupObject);
+        const no = evaluateStaticExpression(expr.whenFalse, ownerNode, evaluated && !takeTrue, lookupObject);
+        if (condition.ok && yes.ok && no.ok && condition.kind === "int" && yes.kind === "int" && no.kind === "int"
+          && isArithmeticOperand(yes.typeName) && isArithmeticOperand(no.typeName)) {
+          return { ok: true, kind: "int", typeName: usualIntegerType(yes.typeName, no.typeName), value: takeTrue ? yes.value : no.value };
+        }
+        diagnostics.push(createDiagnostic("Global conditional initializer requires integer constant operands.", expr, "semantic"));
+        return { ok: false, kind: "int", typeName: "int", value: 0 };
       }
 
       if (expr.type === "null_literal") {
@@ -1706,7 +2128,7 @@
       }
 
       if (expr.type === "identifier") {
-        const constantInfo = globalConstTable.get(expr.name);
+        const constantInfo = lookupObject(expr.name)?.staticConstant;
         if (!constantInfo) {
           diagnostics.push(createDiagnostic(
             translateText("Global initializer '{value}' can only reference previous 'const' globals.", { value: ownerNode?.name || "value" }),
@@ -1719,7 +2141,7 @@
       }
 
       if (expr.type === "cast") {
-        const inner = evaluateStaticExpression(expr.expression, ownerNode, evaluated);
+        const inner = evaluateStaticExpression(expr.expression, ownerNode, evaluated, lookupObject);
         if (!inner.ok) return inner;
         const targetType = resolveAliasType(expr.targetType || "int");
         if (targetType === "string") {
@@ -1733,26 +2155,29 @@
           diagnostics.push(createDiagnostic(translateText("Cannot cast string expression to '{targetType}'.", { targetType }), expr, "semantic"));
           return { ok: false, kind: "int", typeName: "int", value: 0 };
         }
-        let casted = inner.value | 0;
-        if (targetType === "bool") casted = casted === 0 ? 0 : 1;
-        else if (targetType === "char") casted &= 0xff;
-        return { ok: true, kind: "int", typeName: targetType, value: casted | 0 };
+        return { ok: true, kind: "int", typeName: targetType, value: normalizeNativeInteger(inner.value, targetType) };
       }
 
       if (expr.type === "unary") {
-        const inner = evaluateStaticExpression(expr.argument, ownerNode, evaluated);
+        const inner = evaluateStaticExpression(expr.argument, ownerNode, evaluated, lookupObject);
         if (!inner.ok) return inner;
         if (inner.kind !== "int") {
           diagnostics.push(createDiagnostic(translateText("Unary '{operator}' is not valid for string constant expression.", { operator: expr.operator }), expr, "semantic"));
           return { ok: false, kind: "int", typeName: "int", value: 0 };
         }
+        const typeName = promotedIntegerType(inner.typeName);
+        if (nativeSubsetEnabled && evaluated && expr.operator === "-" && !typeName.startsWith("unsigned")
+          && (inner.value | 0) === -0x80000000) {
+          diagnostics.push(createDiagnostic("Arithmetic overflow", expr, "semantic"));
+          return { ok: false, kind: "int", typeName, value: 0 };
+        }
         switch (expr.operator) {
           case "+":
-            return { ok: true, kind: "int", typeName: "int", value: inner.value | 0 };
+            return { ok: true, kind: "int", typeName, value: inner.value | 0 };
           case "-":
-            return { ok: true, kind: "int", typeName: "int", value: (-(inner.value | 0)) | 0 };
+            return { ok: true, kind: "int", typeName, value: (-(inner.value | 0)) | 0 };
           case "~":
-            return { ok: true, kind: "int", typeName: "int", value: (~(inner.value | 0)) | 0 };
+            return { ok: true, kind: "int", typeName, value: (~(inner.value | 0)) | 0 };
           case "!":
             return { ok: true, kind: "int", typeName: "bool", value: (inner.value | 0) === 0 ? 1 : 0 };
           default:
@@ -1762,22 +2187,37 @@
       }
 
       if (expr.type === "binary") {
-        const left = evaluateStaticExpression(expr.left, ownerNode, evaluated);
-        const lv = left.value | 0;
+        const left = evaluateStaticExpression(expr.left, ownerNode, evaluated, lookupObject);
+        let lv = left.value | 0;
         const skipsRight = left.ok && left.kind === "int"
           && ((expr.operator === "&&" && lv === 0) || (expr.operator === "||" && lv !== 0));
         // A short-circuited operand still has to be a valid constant expression.
-        const right = evaluateStaticExpression(expr.right, ownerNode, evaluated && !skipsRight);
+        const right = evaluateStaticExpression(expr.right, ownerNode, evaluated && !skipsRight, lookupObject);
         if (!left.ok || !right.ok) return { ok: false, kind: "int", typeName: "int", value: 0 };
         if (left.kind !== "int" || right.kind !== "int") {
           diagnostics.push(createDiagnostic("Global initializer binary expression requires integer operands.", expr, "semantic"));
           return { ok: false, kind: "int", typeName: "int", value: 0 };
         }
-        const rv = right.value | 0;
+        const typeName = integerOperationType(expr.operator, left.typeName, right.typeName);
+        const unsigned = typeName.startsWith("unsigned");
+        if (unsigned) lv = lv >>> 0;
+        const rv = unsigned ? right.value >>> 0 : right.value | 0;
+        const checkedSigned = nativeSubsetEnabled && evaluated && !unsigned;
+        function arithmeticWord(value) {
+          if (checkedSigned && !(value >= -0x80000000 && value <= 0x7fffffff)) {
+            diagnostics.push(createDiagnostic("Arithmetic overflow", expr, "semantic"));
+            return { ok: false, kind: "int", typeName, value: 0 };
+          }
+          return { ok: true, kind: "int", typeName, value: value | 0 };
+        }
+        if (nativeSubsetEnabled && evaluated && (expr.operator === "<<" || expr.operator === ">>") && (rv < 0 || rv >= 32)) {
+          diagnostics.push(createDiagnostic("Invalid shift count in global initializer.", expr, "semantic"));
+          return { ok: false, kind: "int", typeName, value: 0 };
+        }
         switch (expr.operator) {
-          case "+": return { ok: true, kind: "int", typeName: "int", value: (lv + rv) | 0 };
-          case "-": return { ok: true, kind: "int", typeName: "int", value: (lv - rv) | 0 };
-          case "*": return { ok: true, kind: "int", typeName: "int", value: Math.imul(lv, rv) | 0 };
+          case "+": return arithmeticWord(lv + rv);
+          case "-": return arithmeticWord(lv - rv);
+          case "*": return arithmeticWord(checkedSigned ? lv * rv : Math.imul(lv, rv));
           case "/":
           case "%": {
             const divide = expr.operator === "/";
@@ -1790,13 +2230,13 @@
               return { ok: false, kind: "int", typeName: "int", value: 0 };
             }
             const value = divide ? lv / rv : lv % rv;
-            return { ok: true, kind: "int", typeName: "int", value: value | 0 };
+            return { ok: true, kind: "int", typeName, value: value | 0 };
           }
-          case "&": return { ok: true, kind: "int", typeName: "int", value: (lv & rv) | 0 };
-          case "|": return { ok: true, kind: "int", typeName: "int", value: (lv | rv) | 0 };
-          case "^": return { ok: true, kind: "int", typeName: "int", value: (lv ^ rv) | 0 };
-          case "<<": return { ok: true, kind: "int", typeName: "int", value: (lv << (rv & 31)) | 0 };
-          case ">>": return { ok: true, kind: "int", typeName: "int", value: (lv >> (rv & 31)) | 0 };
+          case "&": return { ok: true, kind: "int", typeName, value: (lv & rv) | 0 };
+          case "|": return { ok: true, kind: "int", typeName, value: (lv | rv) | 0 };
+          case "^": return { ok: true, kind: "int", typeName, value: (lv ^ rv) | 0 };
+          case "<<": return arithmeticWord(checkedSigned ? (lv < 0 ? NaN : lv * 2 ** rv) : lv << rv);
+          case ">>": return { ok: true, kind: "int", typeName, value: unsigned ? (lv >>> rv) | 0 : lv >> rv };
           case "<": return { ok: true, kind: "int", typeName: "bool", value: lv < rv ? 1 : 0 };
           case "<=": return { ok: true, kind: "int", typeName: "bool", value: lv <= rv ? 1 : 0 };
           case ">": return { ok: true, kind: "int", typeName: "bool", value: lv > rv ? 1 : 0 };
@@ -1815,19 +2255,130 @@
       return { ok: false, kind: "int", typeName: "int", value: 0 };
     }
 
-    globals.forEach((globalDecl) => {
+    function checkFunctionDefinition(signature, node) {
+      if (!signature.defined) {
+        diagnostics.push(createDiagnostic(
+          translateText("Missing definition for declared function '{name}'.", { name: signature.name }),
+          node, "semantic", { code: "MC_FUNCTION_NOT_DEFINED" }
+        ));
+      }
+    }
+
+    function bindFunctionDesignator(node, signature, evaluated) {
+      if (evaluated) {
+        checkFunctionDefinition(signature, node);
+        // An indirect call has no argument word for a webMARS array's hidden bound.
+        if (signature.paramKinds.includes("array")) {
+          diagnostics.push(createDiagnostic("A callback target with an array parameter must use an explicit pointer parameter instead.", node, "semantic"));
+        }
+      }
+      node.symbolKind = "function";
+      node.functionLabel = node.name;
+      node.inferredType = functionPointerTypeName(signature.returnType, signature.paramTypes, signature.variadic);
+      return node.inferredType;
+    }
+
+    // Apply the declared conversion before a constant is stored or reused.
+    function evaluateGlobalInitializer(expr, owner, targetType, lookupObject = lookupGlobal) {
+      if (nativeSubsetEnabled && isObjectPointerTypeName(targetType)) {
+        const addressOf = expr?.type === "unary" && expr.operator === "&";
+        const target = addressOf ? expr.argument : expr;
+        const object = target?.type === "identifier" && lookupObject(target.name);
+        if (object?.storage === "global" && (addressOf || object.kind === "array")) {
+          if (object.externalOnly) diagnostics.push(createDiagnostic(`External object '${target.name}' has no definition in this program.`, target, "semantic"));
+          if (object.isConst && !(owner.isConst && resolveAliasType(owner.valueType) === targetType)) {
+            const message = object.kind === "array" ? "Cannot convert a const array to an unqualified pointer."
+              : "Cannot convert a const object to an unqualified pointer.";
+            diagnostics.push(createDiagnostic(message, expr, "semantic"));
+          }
+          let typeName = pointerTypeName(object.typeName, 1);
+          if (object.kind === "array") {
+            expr.boundLength = addressOf ? 1 : object.arrayShape[0];
+            typeName = arrayPointerTypeName(object.typeName, addressOf ? object.arrayShape : object.arrayShape.slice(1));
+          }
+          return { ok: true, kind: "address", typeName, value: object.globalLabel };
+        }
+      }
+      if (nativeSubsetEnabled && isFunctionPointerTypeName(targetType)) {
+        const target = expr?.type === "unary" && expr.operator === "&" ? expr.argument : expr;
+        const signature = target?.type === "identifier" && !lookupObject(target.name)
+          ? signatureTable.get(target.name) : null;
+        if (signature && !signature.intrinsic) {
+          // C99 6.6p9: a function designator or its address is an address constant.
+          const typeName = bindFunctionDesignator(target, signature, true);
+          return { ok: true, kind: "function", typeName, value: target.functionLabel };
+        }
+      }
+      const result = evaluateStaticExpression(expr, owner, true, lookupObject);
+      if (nativeSubsetEnabled && result.ok && (isNumericType(targetType) || targetType === "bool")
+        && (isNumericType(result.typeName) || result.typeName === "bool")) {
+        return { ...result, typeName: targetType, value: normalizeNativeInteger(result.value, targetType) };
+      }
+      return result;
+    }
+
+    function convertNativeScalar(expr, targetType, sourceType) {
+      const target = resolveAliasType(targetType), source = resolveAliasType(sourceType);
+      const bytes = nativeIntegerBytes(target);
+      if (!nativeSubsetEnabled || source === target || (target !== "bool" && bytes !== 1 && bytes !== 2
+        && bytes !== 8 && nativeIntegerBytes(source) !== 8)
+        || (!isNumericType(source) && source !== "bool")) return expr;
+      return { type: "cast", targetType: target, inferredType: target, expression: expr, line: expr.line, column: expr.column };
+    }
+
+    // C99 6.9.2: tentative definitions in one translation unit share storage.
+    const objectDefinitions = new Map();
+    if (nativeSubsetEnabled) {
+      for (const decl of globals) {
+        const previous = objectDefinitions.get(decl.name);
+        const externalOnly = decl.storageClass === "extern" && !decl.initializer;
+        decl.externalOnly = externalOnly;
+        if (!previous) {
+          objectDefinitions.set(decl.name, decl);
+          continue;
+        }
+        const sameType = resolveAliasType(previous.valueType) === resolveAliasType(decl.valueType)
+          && previous.isConst === decl.isConst && previous.isVolatile === decl.isVolatile
+          && previous.declarationKind === decl.declarationKind
+          && (decl.declarationKind !== "array" || (arrayParameterShapesCompatible(previous.arrayShape, decl.arrayShape)
+            && (!previous.arrayShape[0] || !decl.arrayShape[0] || previous.arrayShape[0] === decl.arrayShape[0])));
+        const internal = previous.storageClass === "static";
+        if (!sameType || (decl.storageClass !== "extern" && (decl.storageClass === "static") !== internal)) {
+          diagnostics.push(createDiagnostic(`Conflicting declarations of '${decl.name}'.`, decl, "semantic"));
+        } else if (previous.initializer && decl.initializer) {
+          diagnostics.push(createDiagnostic(translateText("Duplicate global symbol '{name}'.", { name: decl.name }), decl, "semantic"));
+        } else if (decl.initializer || (previous.externalOnly && !externalOnly)) {
+          if (internal) decl.storageClass = "static";
+          objectDefinitions.set(decl.name, decl);
+        } else if (decl.declarationKind === "array" && !previous.arrayShape[0] && decl.arrayShape[0]) {
+          previous.arrayShape = [...decl.arrayShape];
+        }
+      }
+    }
+    const declarations = nativeSubsetEnabled ? globals.filter((decl) => objectDefinitions.get(decl.name) === decl) : globals;
+    const blockStatics = [];
+    let nextStaticLabel = 0;
+    function bindStaticObject(globalDecl, scope = globalTable, lookupObject = lookupGlobal) {
       if (!globalDecl || typeof globalDecl !== "object") return;
       const declarationType = normalizeTypeName(globalDecl.valueType || "int");
       const isArray = globalDecl.declarationKind === "array";
       const resolvedDeclType = resolveAliasType(declarationType);
+      const nativeRecord = nativeSubsetEnabled && isLargeStructTypeName(resolvedDeclType);
+      if (nativeIntegerBytes(resolvedDeclType) === 8) {
+        diagnostics.push(createDiagnostic("64-bit integers with static storage are not supported yet.", globalDecl, "semantic"));
+      }
       const elementWordSize = Math.max(1, typeWordSize(resolvedDeclType));
       const normalizedShape = isArray
         ? normalizeArrayShape(globalDecl.arrayShape, [Math.max(1, globalDecl.arrayLength | 0)])
         : [];
       const byteArrayStorage = isNativeByteArray(resolvedDeclType, globalDecl.declarationKind, normalizedShape);
-      const arraySlotCount = isArray
-        ? Math.max(1, arrayShapeProduct(normalizedShape)) * elementWordSize
-        : elementWordSize;
+      const elementCount = Math.max(1, arrayShapeProduct(normalizedShape));
+      const objectBytes = elementCount * storageBytes(resolvedDeclType);
+      if (objectBytes > MAX_O32_BYTES) {
+        diagnostics.push(createDiagnostic("Array exceeds the supported o32 object size.", globalDecl, "semantic"));
+        return;
+      }
+      const arraySlotCount = Math.ceil(objectBytes / 4);
       const isAggregate = isArray || (!isArray && arraySlotCount > 1);
       globalDecl.arrayShape = normalizedShape;
       globalDecl.arrayLength = normalizedShape[0] || 0;
@@ -1844,7 +2395,9 @@
           "semantic"
         ));
       }
-      if (!isArray && isLargeStructTypeName(resolvedDeclType)) {
+      if (nativeRecord && !isDefinedStructType(resolvedDeclType)) {
+        diagnostics.push(createDiagnostic(`Object '${globalDecl.name}' requires complete type '${resolvedDeclType}'.`, globalDecl, "semantic"));
+      } else if (!nativeSubsetEnabled && !isArray && isLargeStructTypeName(resolvedDeclType)) {
         diagnostics.push(createDiagnostic(
           translateText("Direct global of type '{resolvedDeclType}' is not supported in C0; use pointer or array.", { resolvedDeclType }),
           globalDecl,
@@ -1858,64 +2411,12 @@
           "semantic"
         ));
       }
-      if (signatureTable.has(globalDecl.name)) {
+      if (scope === globalTable && signatureTable.has(globalDecl.name)) {
         diagnostics.push(createDiagnostic(translateText("Global '{name}' conflicts with an existing function/intrinsic name.", { name: globalDecl.name }), globalDecl, "semantic"));
       }
-      if (globalTable.has(globalDecl.name)) {
-        diagnostics.push(createDiagnostic(translateText("Duplicate global symbol '{name}'.", { name: globalDecl.name }), globalDecl, "semantic"));
-      }
-      if (isAggregate && globalDecl.initializer) {
-        if (byteArrayStorage && globalDecl.initializer.type === "string_literal") {
-          const byteLength = stringToByteList(globalDecl.initializer.value || "").length;
-          if (byteLength > (globalDecl.arrayLength | 0)) {
-            diagnostics.push(createDiagnostic(
-              translateText("String initializer is longer than array '{name}' capacity.", { name: globalDecl.name }),
-              globalDecl.initializer,
-              "semantic"
-            ));
-          }
-          globalDecl._byteArrayStringInit = String(globalDecl.initializer.value || "");
-        } else if (globalDecl.initializer.type !== "array_initializer") {
-          diagnostics.push(createDiagnostic("Aggregate declarations require brace-based initializer lists.", globalDecl.initializer, "semantic"));
-        } else {
-          const { elements, used, overflow } = layoutArrayInitializer(globalDecl.initializer, normalizedShape);
-          const aggregateCapacity = byteArrayStorage ? (globalDecl.arrayLength | 0) : arraySlotCount;
-          if (overflow || used > aggregateCapacity) {
-            diagnostics.push(createDiagnostic(translateText("Initializer has more elements than array '{name}' capacity.", { name: globalDecl.name }), globalDecl.initializer, "semantic"));
-          }
-          globalDecl._staticInitElements = elements.map((element) => {
-            const evaluated = evaluateStaticExpression(element, globalDecl);
-            if (evaluated.ok) {
-              const inferredType = evaluated.kind === "string" ? "string" : normalizeTypeName(evaluated.typeName || "int");
-              if (!typeCompatibleProfile(resolvedDeclType, resolveAliasType(inferredType))) {
-                diagnostics.push(createDiagnostic(
-                  translateText("Array '{name}' element initializer type '{inferredType}' is incompatible with '{declarationType}'.", { name: globalDecl.name, inferredType, declarationType }),
-                  element,
-                  "semantic"
-                ));
-              }
-            }
-            return evaluated;
-          });
-        }
-      } else if (globalDecl.initializer) {
-        if (globalDecl.initializer.type === "array_initializer") {
-          diagnostics.push(createDiagnostic("Brace initializer is only valid for aggregate declarations.", globalDecl, "semantic"));
-        } else {
-          const evaluated = evaluateStaticExpression(globalDecl.initializer, globalDecl);
-          if (evaluated.ok) {
-            const inferredType = evaluated.kind === "string" ? "string" : normalizeTypeName(evaluated.typeName || "int");
-            if (!typeCompatibleProfile(resolvedDeclType, resolveAliasType(inferredType))) {
-              diagnostics.push(createDiagnostic(
-                translateText("Cannot initialize global '{name}' of type '{declarationType}' with '{inferredType}'.", { name: globalDecl.name, declarationType, inferredType }),
-                globalDecl,
-                "semantic"
-              ));
-            } else {
-              globalDecl._staticInit = evaluated;
-            }
-          }
-        }
+      if (scope.has(globalDecl.name)) {
+        const message = scope === globalTable ? "Duplicate global symbol '{name}'." : "Duplicate local symbol '{name}' in an overlapping scope.";
+        diagnostics.push(createDiagnostic(translateText(message, { name: globalDecl.name }), globalDecl, "semantic"));
       }
       const info = {
         name: globalDecl.name,
@@ -1927,27 +2428,98 @@
         elementWordSize,
         typeName: resolvedDeclType,
         storage: "global",
-        globalLabel: globalDecl.name,
+        globalLabel: globalDecl.globalLabel || globalDecl.name,
+        externalOnly: globalDecl.externalOnly === true,
         isConst: globalDecl.isConst === true,
         boundLength: byteArrayStorage ? (normalizedShape[0] | 0) : 0,
         byteArrayStorage
       };
-      globalTable.set(globalDecl.name, info);
+      scope.set(globalDecl.name, info);
+      if (nativeRecord && isDefinedStructType(resolvedDeclType)) {
+        const init = globalDecl.initializer;
+        globalDecl.staticRecord = true;
+        const bindLeaf = (type, expression, offsetBytes) => {
+          const value = expression ? evaluateGlobalInitializer(expression, globalDecl, type, lookupObject)
+            : { ok: true, kind: "string", typeName: "string", value: "" };
+          if (!value.ok) return [];
+          if (!typeCompatibleProfile(type, resolveAliasType(value.typeName), expression)) {
+            diagnostics.push(createDiagnostic(`Cannot initialize '${type}' with '${value.typeName}'.`, expression, "semantic"));
+            return [];
+          }
+          return [{ offsetBytes, sizeBytes: storageBytes(type), value }];
+        };
+        if (init && init.type !== "array_initializer") {
+          diagnostics.push(createDiagnostic("Aggregate declarations require brace-based initializer lists.", init, "semantic"));
+        } else if (init) {
+          globalDecl._staticRecordEntries = isArray
+            ? bindRecordArray(resolvedDeclType, init, 0, bindLeaf, normalizedShape, globalDecl.name)
+            : bindRecordInitializer(resolvedDeclType, init, 0, bindLeaf);
+        }
+      } else if (isAggregate && globalDecl.initializer) {
+        if (byteArrayStorage && globalDecl.initializer.type === "string_literal") {
+          // C11 §6.7.9: the terminating NUL is written only if there is room.
+          const byteLength = stringToByteList(globalDecl.initializer.value || "").length - 1;
+          if (byteLength > (globalDecl.arrayLength | 0)) {
+            diagnostics.push(createDiagnostic(
+              translateText("String initializer is longer than array '{name}' capacity.", { name: globalDecl.name }),
+              globalDecl.initializer,
+              "semantic"
+            ));
+          }
+          globalDecl._byteArrayStringInit = String(globalDecl.initializer.value || "");
+        } else if (globalDecl.initializer.type !== "array_initializer") {
+          diagnostics.push(createDiagnostic("Aggregate declarations require brace-based initializer lists.", globalDecl.initializer, "semantic"));
+        } else {
+          const { elements, used, overflow, designatorError, overridden = [] } = layoutArrayInitializer(globalDecl.initializer, normalizedShape);
+          if (designatorError) diagnostics.push(createDiagnostic(designatorError.message, designatorError.node, "semantic"));
+          const aggregateCapacity = elementCount * elementWordSize;
+          if (overflow || used > aggregateCapacity) {
+            diagnostics.push(createDiagnostic(translateText("Initializer has more elements than array '{name}' capacity.", { name: globalDecl.name }), globalDecl.initializer, "semantic"));
+          }
+          const bindStaticElement = (element) => {
+            const evaluated = evaluateGlobalInitializer(element, globalDecl, resolvedDeclType, lookupObject);
+            if (evaluated.ok) {
+              const inferredType = evaluated.kind === "string" ? "string" : normalizeTypeName(evaluated.typeName || "int");
+              if (!typeCompatibleProfile(resolvedDeclType, resolveAliasType(inferredType), element)) {
+                diagnostics.push(createDiagnostic(
+                  translateText("Array '{name}' element initializer type '{inferredType}' is incompatible with '{declarationType}'.", { name: globalDecl.name, inferredType, declarationType }),
+                  element,
+                  "semantic"
+                ));
+              }
+            }
+            return evaluated;
+          };
+          overridden.forEach(bindStaticElement);
+          globalDecl._staticInitElements = elements.map(bindStaticElement);
+        }
+      } else if (globalDecl.initializer) {
+        if (globalDecl.initializer.type === "array_initializer") {
+          diagnostics.push(createDiagnostic("Brace initializer is only valid for aggregate declarations.", globalDecl, "semantic"));
+        } else {
+          const evaluated = evaluateGlobalInitializer(globalDecl.initializer, globalDecl, resolvedDeclType, lookupObject);
+          if (evaluated.ok) {
+            const inferredType = evaluated.kind === "string" ? "string" : normalizeTypeName(evaluated.typeName || "int");
+            if (!typeCompatibleProfile(resolvedDeclType, resolveAliasType(inferredType), globalDecl.initializer)) {
+              diagnostics.push(createDiagnostic(
+                translateText("Cannot initialize global '{name}' of type '{declarationType}' with '{inferredType}'.", { name: globalDecl.name, declarationType, inferredType }),
+                globalDecl,
+                "semantic"
+              ));
+            } else {
+              globalDecl._staticInit = evaluated;
+            }
+          }
+        }
+      }
       if (info.kind === "pointer") {
         trackPointer(info, null, globalDecl.initializer || null);
         globalDecl._pointerBinding = info;
       }
-      if (info.isConst && !isArray) {
-        if (globalDecl._staticInit) {
-          globalConstTable.set(globalDecl.name, { ...globalDecl._staticInit });
-        } else {
-          globalConstTable.set(
-            globalDecl.name,
-            resolvedDeclType === "string"
-              ? { ok: true, kind: "string", typeName: "string", value: "" }
-              : { ok: true, kind: "int", typeName: declarationType, value: 0 }
-          );
-        }
+      if (info.isConst && !globalDecl.isVolatile && !info.externalOnly && !isArray && !nativeRecord) {
+        info.staticConstant = globalDecl._staticInit || (resolvedDeclType === "string"
+          ? { ok: true, kind: "string", typeName: "string", value: "" }
+          : { ok: true, kind: "int", typeName: declarationType, value: 0 });
       }
       globalDecl.storage = "global";
       globalDecl.valueType = resolvedDeclType;
@@ -1955,9 +2527,121 @@
       globalDecl.slotCount = info.slotCount;
       globalDecl.arrayShape = info.arrayShape;
       globalDecl.elementWordSize = info.elementWordSize;
+      globalDecl.elementBytes = storageBytes(resolvedDeclType);
       globalDecl.globalLabel = info.globalLabel;
       globalDecl.byteArrayStorage = info.byteArrayStorage === true;
-    });
+    }
+    declarations.forEach(decl => bindStaticObject(decl));
+
+    function bindDefaultStrings(type, count, base, bindLeaf, budget, explicit = []) {
+      const entries = [];
+      if (budget.unevaluated || budget.remaining < 0) return entries;
+      const omittedCount = Math.max(0, count - explicit.reduce(total => total + 1, 0));
+      const needed = omittedCount * stringDefaultCount(type, structTable);
+      if (!needed) return entries;
+      budget.remaining -= needed;
+      if (budget.remaining < 0) {
+        diagnostics.push(stringDefaultLimitDiagnostic(budget.owner, "semantic"));
+        return entries;
+      }
+      const offsets = collectStringDefaultWordOffsets(type, structTable, resolveAliasType);
+      const stride = storageBytes(type);
+      for (let i = 0; i < count; i++) {
+        if (explicit[i]) continue;
+        for (const word of offsets) {
+          entries.push(...bindLeaf("string", null, base + i * stride + word * 4));
+        }
+      }
+      return entries;
+    }
+
+    // C99 6.7.8: a lone scalar literal (including {0}) can initialize the
+    // first scalar inside nested aggregates when inner braces are omitted.
+    function nestedInitializer(group, value, aggregate) {
+      if (aggregate && group.elements?.length === 1 && group.elements[0] === value
+        && value.type === "literal") {
+        return { type: "array_initializer", elements: [value], line: value.line, column: value.column };
+      }
+      return value;
+    }
+
+    function bindRecordArray(type, value, offset, bindLeaf, shape, fieldName, budget = { owner: value, remaining: MAX_MATERIALIZED_STRING_DEFAULTS }) {
+      const literal = value.type === "array_initializer" && value.elements.length === 1
+        ? value.elements[0] : value;
+      const capacity = arrayShapeProduct(shape);
+      if (shape.length === 1 && nativeIntegerBytes(type) === 1 && literal.type === "string_literal") {
+        const bytes = stringToByteList(literal.value);
+        if (bytes.length - 1 > capacity) {
+          diagnostics.push(createDiagnostic(translateText("String initializer is longer than array '{name}' capacity.", { name: fieldName }), literal, "semantic"));
+          return [];
+        }
+        return bytes.slice(0, capacity).flatMap((byte, i) => bindLeaf(type,
+          { type: "literal", literalType: "int", value: byte, line: literal.line, column: literal.column }, offset + i));
+      }
+      if (value.type !== "array_initializer") {
+        diagnostics.push(createDiagnostic("Aggregate declarations require brace-based initializer lists.", value, "semantic"));
+        return [];
+      }
+      const stride = storageBytes(type);
+      const { elements, used, overflow, designatorError, overridden = [] } = layoutArrayInitializer(value, shape, isDefinedStructType(type));
+      if (designatorError) diagnostics.push(createDiagnostic(designatorError.message, designatorError.node, "semantic"));
+      if (overflow || used > capacity) {
+        diagnostics.push(createDiagnostic(translateText("Initializer has more elements than array '{name}' capacity.", { name: fieldName }), value, "semantic"));
+      }
+      overridden.forEach(element => bindRecordInitializer(type, element, offset, bindLeaf, budget));
+      return elements.flatMap((element, i) => bindRecordInitializer(type,
+        nestedInitializer(value, element, isDefinedStructType(type)), offset + i * stride, bindLeaf, budget))
+        .concat(bindDefaultStrings(type, capacity, offset, bindLeaf, budget, elements));
+    }
+
+    function bindRecordInitializer(typeName, initializer, offsetBytes, bindLeaf, budget = { owner: initializer, remaining: MAX_MATERIALIZED_STRING_DEFAULTS }) {
+      if (initializer.type !== "array_initializer") return bindLeaf(typeName, initializer, offsetBytes);
+      if (!isDefinedStructType(typeName)) {
+        if (initializer.elements.length !== 1 || initializer.elements[0].type === "designated_initializer") {
+          diagnostics.push(createDiagnostic("Expected a single expression to initialize a scalar member.", initializer, "semantic"));
+          return [];
+        }
+        return bindRecordInitializer(typeName, initializer.elements[0], offsetBytes, bindLeaf, budget);
+      }
+      const aggregate = structTable.get(aggregateTagName(typeName));
+      const fields = [...aggregate.fields.values()];
+      const entries = new Map();
+      let cursor = 0;
+      for (const item of initializer.elements) {
+        let value = item;
+        if (item.type === "designated_initializer") {
+          cursor = fields.findIndex(field => field.name === item.field);
+          if (cursor < 0) {
+            diagnostics.push(createDiagnostic(`Invalid field designator for '${typeName}'.`, item, "semantic"));
+            continue;
+          }
+          value = item.expression;
+        }
+        const field = fields[cursor++];
+        if (!field) {
+          diagnostics.push(createDiagnostic(`Too many initializers for '${typeName}'.`, value, "semantic"));
+          continue;
+        }
+        if (aggregate.isUnion) {
+          entries.clear();
+          cursor = fields.length;
+        } else entries.delete(field.name);
+        const offset = offsetBytes + field.offsetBytes;
+        value = nestedInitializer(initializer, value, field.arrayShape?.length || isDefinedStructType(field.typeName));
+        const initialized = field.arrayShape?.length
+          ? bindRecordArray(field.typeName, value, offset, bindLeaf, field.arrayShape, field.name, budget)
+          : bindRecordInitializer(field.typeName, value, offset, bindLeaf, budget);
+        if (field.bitField) initialized.forEach(entry => { entry.bitField = field.bitField; });
+        entries.set(field.name, initialized);
+      }
+      const defaults = aggregate.isUnion ? (entries.size ? [] : fields.slice(0, 1)) : fields;
+      for (const field of defaults) {
+        if (entries.has(field.name)) continue;
+        entries.set(field.name, bindDefaultStrings(field.typeName, arrayShapeProduct(field.arrayShape),
+          offsetBytes + field.offsetBytes, bindLeaf, budget));
+      }
+      return [...entries.values()].flat();
+    }
 
     function bindFunction(fn) {
       const scopeStack = [];
@@ -1965,22 +2649,13 @@
       let unevaluatedOperandDepth = 0;
       const contractOldCaptures = [];
 
-      const checkFunctionDefinition = (signature, node) => {
-        if (signature.defined || unevaluatedOperandDepth > 0) return;
-        diagnostics.push(createDiagnostic(
-          translateText("Missing definition for declared function '{name}'.", { name: signature.name }),
-          node,
-          "semantic",
-          { code: "MC_FUNCTION_NOT_DEFINED" }
-        ));
-      };
-
       const pushScope = () => scopeStack.push(new Map());
       const popScope = () => scopeStack.pop();
       const currentScope = () => scopeStack[scopeStack.length - 1];
 
       const declare = (name, node, slotCount = 1, kind = "scalar", typeName = "int", isConst = false, arrayShape = null) => {
-        for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
+        const firstScope = nativeSubsetEnabled ? scopeStack.length - 1 : 0;
+        for (let i = scopeStack.length - 1; i >= firstScope; i -= 1) {
           if (scopeStack[i].has(name)) {
             diagnostics.push(createDiagnostic(
               translateText("Duplicate local symbol '{name}' in an overlapping scope.", { name }),
@@ -1995,6 +2670,10 @@
         const isArrayLikeKind = kind === "array" || kind === "array_ref";
         const normalizedShape = normalizeArrayShape(arrayShape, isArrayLikeKind ? [normalizedSlotCount] : []);
         const resolvedType = resolveAliasType(typeName || "int");
+        if (nativeIntegerBytes(resolvedType) === 8 && kind !== "array_ref") {
+          fn.hasWideObjects = true;
+          if (nextSlot % 2) nextSlot += 1;
+        }
         const info = {
           name,
           slot: nextSlot,
@@ -2008,21 +2687,24 @@
           boundSlot: null,
           byteArrayStorage: false
         };
-        nextSlot += normalizedSlotCount;
-        scope.set(name, info);
+        if (!unevaluatedOperandDepth) nextSlot += normalizedSlotCount;
+        if (node.type !== "array_literal") scope.set(name, info);
         return info;
       };
 
-      const lookup = (name) => {
+      const lookup = (name, node) => {
         for (let i = scopeStack.length - 1; i >= 0; i -= 1) {
           if (scopeStack[i].has(name)) return scopeStack[i].get(name);
         }
-        if (globalTable.has(name)) return globalTable.get(name);
-        return null;
+        const symbol = globalTable.get(name);
+        if (symbol?.externalOnly && node && !unevaluatedOperandDepth) {
+          diagnostics.push(createDiagnostic(`External object '${name}' has no definition in this program.`, node, "semantic"));
+        }
+        return symbol || null;
       };
 
       const resolve = (name, node) => {
-        const symbol = lookup(name);
+        const symbol = lookup(name, node);
         if (symbol) return symbol;
         diagnostics.push(createDiagnostic(translateText("Unknown identifier '{name}'.", { name }), node, "semantic"));
         return null;
@@ -2033,6 +2715,7 @@
           index: contractOldCaptures.length,
           expr: capturedExpr,
           valueType: normalizeTypeName(valueType || "int"),
+          record: abiRecord(resolveAliasType(valueType)),
           slot: null
         };
         contractOldCaptures.push(capture);
@@ -2040,64 +2723,87 @@
         return capture;
       };
 
-      const extractStaticInt = (node, depth = 0) => {
-        if (!node || typeof node !== "object" || depth > 8) return null;
-        if (node.type === "literal") {
-          if (node.literalType === "string") return null;
-          return Number(node.value) | 0;
+      function bindLocalRecordLeaf(typeName, initializer, offsetBytes) {
+        if (!initializer) return [{ offsetBytes, sizeBytes: 4, defaultString: true }];
+        const actual = bindExpr(initializer, { allowArrayDecay: true });
+        if (!typeCompatibleProfile(typeName, actual, initializer)) {
+          diagnostics.push(createDiagnostic(`Cannot initialize '${typeName}' with '${actual}'.`, initializer, "semantic"));
+          return [];
         }
-        if (node.type === "cast") return extractStaticInt(node.expression, depth + 1);
-        if (node.type === "unary") {
-          const inner = extractStaticInt(node.argument, depth + 1);
-          if (!Number.isFinite(inner)) return null;
-          switch (node.operator) {
-            case "+":
-              return inner | 0;
-            case "-":
-              return (-(inner | 0)) | 0;
-            case "~":
-              return (~(inner | 0)) | 0;
-            default:
-              return null;
-          }
-        }
-        if (node.type === "binary") {
-          const left = extractStaticInt(node.left, depth + 1);
-          const right = extractStaticInt(node.right, depth + 1);
-          if (!Number.isFinite(left) || !Number.isFinite(right)) return null;
-          switch (node.operator) {
-            case "+": return ((left | 0) + (right | 0)) | 0;
-            case "-": return ((left | 0) - (right | 0)) | 0;
-            case "*": return Math.imul(left | 0, right | 0) | 0;
-            case "/":
-              if ((right | 0) === 0) return null;
-              return ((left | 0) / (right | 0)) | 0;
-            case "%":
-              if ((right | 0) === 0) return null;
-              return ((left | 0) % (right | 0)) | 0;
-            case "<<": return ((left | 0) << ((right | 0) & 31)) | 0;
-            case ">>": return ((left | 0) >> ((right | 0) & 31)) | 0;
-            case "&": return ((left | 0) & (right | 0)) | 0;
-            case "|": return ((left | 0) | (right | 0)) | 0;
-            case "^": return ((left | 0) ^ (right | 0)) | 0;
-            default:
-              return null;
-          }
-        }
-        if (node.type === "identifier") {
-          const constEntry = globalConstTable.get(String(node.name || ""));
-          if (constEntry && constEntry.ok && constEntry.kind === "int" && Number.isFinite(constEntry.value)) {
-            return constEntry.value | 0;
-          }
-          return null;
-        }
-        return null;
-      };
+        return [{ offsetBytes, sizeBytes: storageBytes(typeName), expression: convertNativeScalar(initializer, typeName, actual),
+          copyAlignment: isLargeStructTypeName(typeName) ? structTable.get(aggregateTagName(typeName))?.alignBytes : 0 }];
+      }
 
       function bindExpr(expr, exprOptions = {}) {
         if (!expr || typeof expr !== "object") return "int";
+        if (expr.type === "va_start" || expr.type === "va_arg" || expr.type === "va_copy" || expr.type === "va_end") {
+          const list = expr.list;
+          const listType = bindExpr(list, { allowArrayReference: true });
+          const lvalue = list?.type === "identifier" || list?.type === "index" || list?.type === "member"
+            || (list?.type === "unary" && list.operator === "*");
+          if (listType !== "int*" || !lvalue || list.isConst || list.baseIsConst || list.nonLvalue
+            || list.symbolKind === "array" || list.symbolKind === "array_ref") {
+            diagnostics.push(createDiagnostic(`${expr.type} requires a modifiable va_list.`, list || expr, "semantic"));
+          }
+          if (list?._pointerBinding) list._pointerBinding.pointerAddressTaken = true;
+          expr.inferredType = "void";
+          if (expr.type === "va_start") {
+            const last = fn.params.at(-1);
+            bindExpr(expr.last, { allowArrayReference: true });
+            if (!fn.isVariadic || !last || expr.last.type !== "identifier" || expr.last.slot !== last.slot) {
+              diagnostics.push(createDiagnostic("va_start requires the final named parameter of the enclosing variadic function.", expr, "semantic"));
+            } else if (last.wasArrayParameter || (isArithmeticOperand(last.valueType) && promotedIntegerType(last.valueType) !== last.valueType)) {
+              diagnostics.push(createDiagnostic("The final parameter used by va_start must be compatible with its default argument promotion.", expr.last, "semantic"));
+            }
+          } else if (expr.type === "va_copy") {
+            if (bindExpr(expr.source, { allowArrayReference: true }) !== "int*"
+              || expr.source.symbolKind === "array" || expr.source.symbolKind === "array_ref") {
+              diagnostics.push(createDiagnostic("va_copy requires a va_list source.", expr.source, "semantic"));
+            }
+          } else if (expr.type === "va_arg") {
+            const type = resolveAliasType(expr.valueType);
+            const record = abiRecord(type);
+            if (record) {
+              expr.recordBytes = record.sizeBytes;
+              expr.nonLvalue = true;
+            } else if (!(nativeIntegerBytes(type) === 4 || isPointerTypeName(type) || isFunctionPointerTypeName(type) || type === "string")) {
+              diagnostics.push(createDiagnostic(`va_arg requires a promoted word-sized integer or pointer type, got '${type}'.`, expr, "semantic"));
+            }
+            expr.inferredType = type;
+          }
+          return expr.inferredType;
+        }
+        if (expr.type === "array_literal") {
+          // One unnamed object per occurrence in the enclosing activation. Its
+          // initializer runs each time control evaluates this expression.
+          if (!Number.isFinite(expr.slot)) bindStmt(expr);
+          expr.baseIsConst = expr.isConst;
+          expr.asArrayReference = true;
+          expr.boundLength = expr.arrayShape[0];
+          expr.inferredType = expr.valueType;
+          if (!exprOptions.allowArrayReference) {
+            if (expr.isConst) diagnostics.push(createDiagnostic("Cannot convert a const array to an unqualified pointer.", expr, "semantic"));
+            expr.inferredType = arrayPointerTypeName(expr.valueType, expr.arrayShape.slice(1));
+          }
+          return expr.inferredType;
+        }
+        if (expr.type === "struct_literal") {
+          const type = resolveAliasType(expr.valueType);
+          if (!isDefinedStructType(type)) {
+            diagnostics.push(createDiagnostic(`Compound literal requires a complete type, got '${type}'.`, expr, "semantic"));
+          } else if (unevaluatedOperandDepth) {
+            bindRecordInitializer(type, expr.initializer, 0, bindLocalRecordLeaf, { unevaluated: true });
+          } else if (!Number.isFinite(expr.slot)) {
+            expr.slot = nextSlot;
+            expr.slotCount = typeWordSize(type);
+            nextSlot += expr.slotCount;
+            expr._structInit = bindRecordInitializer(type, expr.initializer, 0, bindLocalRecordLeaf);
+          }
+          expr.inferredType = type;
+          return type;
+        }
         if (expr.type === "identifier") {
-          const symbol = lookup(expr.name);
+          const symbol = lookup(expr.name, expr);
           if (symbol) {
             if (Number.isFinite(symbol.slot)) expr.slot = symbol.slot;
             if (symbol.storage === "global") {
@@ -2115,7 +2821,9 @@
             expr.elementWordSize = Number.isFinite(symbol.elementWordSize) ? (symbol.elementWordSize | 0) : 1;
             expr.isConst = symbol.isConst === true;
             expr.byteArrayStorage = symbol.byteArrayStorage === true;
+            expr.memoryAccessBytes = storageBytes(symbol.typeName);
             expr.inferredType = symbol.typeName;
+            expr.structAddress = nativeSubsetEnabled && symbol.kind === "struct";
             if (symbol.pointerValues) expr._pointerBinding = symbol;
             if (Number.isFinite(symbol.boundLength) && (symbol.boundLength | 0) > 0) {
               expr.boundLength = symbol.boundLength | 0;
@@ -2124,10 +2832,13 @@
               expr.boundSlot = symbol.boundSlot | 0;
             }
             const isArrayLike = symbol.kind === "array" || symbol.kind === "array_ref";
-            if (isArrayLike && exprOptions.allowArrayDecay === true && symbol.byteArrayStorage === true) {
+            if (isArrayLike && nativeSubsetEnabled && exprOptions.allowArrayReference !== true) {
+              if (symbol.isConst && !exprOptions.constPointerTarget) {
+                diagnostics.push(createDiagnostic("Cannot convert a const array to an unqualified pointer.", expr, "semantic"));
+              }
               expr.asArrayReference = true;
-              expr.symbolKind = "pointer";
-              expr.inferredType = pointerTypeName(symbol.typeName, 1);
+              if (expr.arrayShape[0] > 0 && !Number.isFinite(expr.boundSlot)) expr.boundLength = expr.arrayShape[0];
+              expr.inferredType = arrayPointerTypeName(symbol.typeName, expr.arrayShape.slice(1));
               return expr.inferredType;
             }
             if (isArrayLike && exprOptions.allowArrayReference !== true) {
@@ -2138,11 +2849,7 @@
           }
           const functionSignature = signatureTable.get(String(expr.name || ""));
           if (nativeSubsetEnabled && functionSignature && functionSignature.intrinsic !== true) {
-            checkFunctionDefinition(functionSignature, expr);
-            expr.inferredType = functionPointerTypeName(functionSignature.returnType || "int", functionSignature.paramTypes || []);
-            expr.symbolKind = "function";
-            expr.functionLabel = String(expr.name || "");
-            return expr.inferredType;
+            return bindFunctionDesignator(expr, functionSignature, !unevaluatedOperandDepth);
           }
           diagnostics.push(createDiagnostic(translateText("Unknown identifier '{name}'.", { name: expr.name }), expr, "semantic"));
           expr.inferredType = "int";
@@ -2156,7 +2863,8 @@
           const arrayTarget = targetKind === "array" || targetKind === "array_ref";
           const pointerTarget = !arrayTarget && (targetKind === "pointer" || isPointerTypeName(targetResolvedType));
           const pointerElementType = pointerTarget ? resolveAliasType(dereferenceTypeName(targetResolvedType)) : null;
-          if (!pointerTarget && expr.target?.type !== "identifier" && expr.target?.type !== "index") {
+          const pointedArray = pointerTarget && fixedArrayType(pointerElementType);
+          if (!pointerTarget && !arrayTarget && expr.target?.type !== "identifier" && expr.target?.type !== "index") {
             diagnostics.push(createDiagnostic("Array indexing target must be an identifier, indexed array, or pointer expression.", expr.target || expr, "semantic"));
             expr.inferredType = "int";
             return "int";
@@ -2177,12 +2885,10 @@
             : (Number.isFinite(expr.target?.elementWordSize) && expr.target.elementWordSize > 0
               ? (expr.target.elementWordSize | 0)
               : 1);
-          const nextShape = pointerTarget ? [] : targetShape.slice(1);
+          const nextShape = pointerTarget ? (pointedArray?.shape || []) : targetShape.slice(1);
           const indexStrideBytes = pointerTarget
             ? pointerElementAccessBytes(targetResolvedType)
-            : (expr.target?.byteArrayStorage === true
-              ? 1
-              : Math.max(1, (arrayShapeProduct(targetShape, 1) || 1) * elementWordSize * 4));
+            : (arrayShapeProduct(targetShape, 1) || 1) * storageBytes(targetResolvedType);
           if (expr.target?.type === "identifier") {
             expr.baseIsConst = expr.target.isConst === true;
             if (targetKind === "array_ref" || targetKind === "pointer") {
@@ -2210,6 +2916,7 @@
             expr.baseLabel = expr.target.baseLabel;
           }
           expr.indexStrideBytes = indexStrideBytes;
+          if (nativeSubsetEnabled && !pointerTarget) expr.isConst = expr.baseIsConst;
           expr.elementWordSize = elementWordSize;
           expr.arrayShape = nextShape;
           expr.remainingShape = nextShape;
@@ -2217,9 +2924,14 @@
           if (!isNumericType(indexType) && !isBooleanType(indexType)) {
             diagnostics.push(createDiagnostic("Array index must be an integer-compatible expression.", expr.index || expr, "semantic"));
           }
-          if (!pointerTarget && nextShape.length > 0) {
+          if (nextShape.length > 0) {
             expr.symbolKind = "array_ref";
             expr.asArrayReference = exprOptions.allowArrayReference === true;
+            if (!expr.asArrayReference && nativeSubsetEnabled) {
+              if (expr.baseIsConst) diagnostics.push(createDiagnostic("Cannot convert a const array to an unqualified pointer.", expr, "semantic"));
+              expr.asArrayReference = true;
+              expr.decayLength = nextShape[0];
+            }
             if (!expr.asArrayReference) {
               diagnostics.push(createDiagnostic("Array slice requires additional index expression.", expr, "semantic"));
             }
@@ -2228,7 +2940,9 @@
             expr.asArrayReference = false;
           }
           if (pointerTarget) {
-            expr.inferredType = dereferenceTypeName(targetResolvedType);
+            expr.inferredType = pointedArray
+              ? (expr.decayLength ? arrayPointerTypeName(pointedArray.elementType, nextShape.slice(1)) : pointedArray.elementType)
+              : pointerElementType;
             expr.memoryAccessBytes = pointerElementAccessBytes(targetResolvedType);
             expr.pointerIndex = true;
             expr.canLoadBoundFromHeader = nativeSubsetEnabled !== true;
@@ -2236,14 +2950,15 @@
             if (pointerBound > 0) expr.boundLength = pointerBound;
             if (Number.isFinite(expr.target?.boundSlot)) expr.boundSlot = expr.target.boundSlot | 0;
           } else {
-            expr.inferredType = normalizeTypeName(targetType || expr.target.inferredType || "int");
-            expr.memoryAccessBytes = expr.target?.byteArrayStorage === true
-              ? 1
-              : Math.max(1, elementWordSize) * 4;
+            expr.inferredType = expr.decayLength
+              ? arrayPointerTypeName(targetType, nextShape.slice(1))
+              : normalizeTypeName(targetType || expr.target.inferredType || "int");
+            expr.memoryAccessBytes = storageBytes(targetResolvedType);
             const bound = Number.isFinite(targetShape[0]) ? (targetShape[0] | 0) : 0;
             if (bound > 0) expr.boundLength = bound;
             if (!bound && Number.isFinite(expr.target?.boundSlot)) expr.boundSlot = expr.target.boundSlot | 0;
           }
+          expr.structAddress = nativeSubsetEnabled && !nextShape.length && isLargeStructTypeName(expr.inferredType);
           return expr.inferredType;
         }
         if (expr.type === "comma") {
@@ -2260,26 +2975,33 @@
             ));
           }
           let measuredType = expr.typeName;
-          let elementCount = 1;
+          let elementCount = expr.typeShape ? arrayShapeProduct(expr.typeShape) : 1;
           if (!measuredType && expr.operand) {
             unevaluatedOperandDepth += 1;
             measuredType = bindExpr(expr.operand, { allowArrayReference: true });
             unevaluatedOperandDepth -= 1;
+            if (expr.operand.bitField) diagnostics.push(createDiagnostic("sizeof cannot be applied to a bit-field.", expr, "semantic"));
             const shape = normalizeArrayShape(expr.operand.arrayShape, []);
-            if (shape.length) {
+            if (expr.operand.type === "identifier" && expr.operand.symbolKind === "array_ref") {
+              // An array parameter is adjusted to a pointer in its declaration.
+              measuredType = pointerTypeName(measuredType, 1);
+            } else if (shape.length) {
+              if (shape[0] === 0 && expr.operand.symbolKind === "array") {
+                diagnostics.push(createDiagnostic("sizeof requires a complete array type.", expr, "semantic"));
+              }
               elementCount = shape.reduce((total, dimension) => (
                 total * (Number.isFinite(dimension) && dimension > 0 ? (dimension | 0) : 1)
               ), 1);
             }
           }
           const resolvedMeasured = resolveAliasType(measuredType || "int");
-          // A char is one byte; everything else this compiler stores is word sized.
-          const elementBytes = resolvedMeasured === "char"
-            ? 1
-            : Math.max(1, typeWordSize(resolvedMeasured)) * 4;
+          if (nativeSubsetEnabled && isLargeStructTypeName(resolvedMeasured) && !isDefinedStructType(resolvedMeasured)) {
+            diagnostics.push(createDiagnostic("sizeof requires a complete aggregate type.", expr, "semantic"));
+          }
+          const elementBytes = storageBytes(resolvedMeasured);
           expr.sizeofBytes = Math.max(1, elementBytes * Math.max(1, elementCount));
-          expr.inferredType = "int";
-          return "int";
+          expr.inferredType = nativeSubsetEnabled ? "unsigned int" : "int";
+          return expr.inferredType;
         }
         if (expr.type === "literal") {
           // The C0 reference defines decimal and hexadecimal literals only, so the
@@ -2316,9 +3038,7 @@
           }
           expr.allocType = allocType;
           expr.elementWordSize = Math.max(1, typeWordSize(allocType));
-          expr.storageByteSize = nativeSubsetEnabled && allocType === "char"
-            ? 1
-            : Math.max(1, expr.elementWordSize) * 4;
+          expr.storageByteSize = storageBytes(allocType);
           expr.inferredType = pointerTypeName(allocType, 1);
           expr.symbolKind = "pointer";
           return expr.inferredType;
@@ -2334,9 +3054,7 @@
           }
           expr.allocType = allocType;
           expr.elementWordSize = Math.max(1, typeWordSize(allocType));
-          expr.storageByteSize = nativeSubsetEnabled && allocType === "char"
-            ? 1
-            : Math.max(1, expr.elementWordSize) * 4;
+          expr.storageByteSize = storageBytes(allocType);
           expr.inferredType = pointerTypeName(allocType, 1);
           expr.symbolKind = "pointer";
           if (expr.length?.type === "literal" && expr.length.value >= 0) {
@@ -2359,7 +3077,7 @@
             diagnostics.push(createDiagnostic("Operator '.' cannot be used with pointer target (use '->').", expr, "semantic"));
             structType = resolveAliasType(dereferenceTypeName(resolvedTargetType));
           }
-          if (!isStructTypeName(structType)) {
+          if (!isLargeStructTypeName(structType) || (nativeSubsetEnabled && expr.target.asArrayReference)) {
             diagnostics.push(createDiagnostic("Member access requires struct type target.", expr, "semantic"));
             expr.inferredType = "int";
             return "int";
@@ -2372,17 +3090,50 @@
           }
           expr.structType = structType;
           expr.fieldType = fieldInfo.typeName;
-          expr.fieldOffsetWords = fieldInfo.offsetWords | 0;
+          expr.fieldOffsetBytes = fieldInfo.offsetBytes;
           expr.fieldWordSize = fieldInfo.wordSize | 0;
+          if (nativeSubsetEnabled) {
+            expr.isConst = fieldInfo.isConst || (!expr.viaPointer && expr.target.isConst === true);
+            expr.nonLvalue = !expr.viaPointer && (expr.target.nonLvalue === true
+              || ["assign", "comma", "ternary"].includes(expr.target.type));
+          }
+          expr.memoryAccessBytes = storageBytes(fieldInfo.typeName);
+          expr.bitField = fieldInfo.bitField;
           expr.inferredType = fieldInfo.typeName;
+          if (expr.bitField?.width < 32 && fieldInfo.typeName === "unsigned int") expr.inferredType = "int";
+          if (nativeSubsetEnabled && fieldInfo.arrayShape?.length) {
+            expr.symbolKind = "array";
+            expr.arrayShape = fieldInfo.arrayShape;
+            expr.elementWordSize = typeWordSize(fieldInfo.typeName);
+            expr.boundLength = fieldInfo.arrayShape[0];
+            expr.baseIsConst = expr.isConst;
+            expr.asArrayReference = true;
+            if (!exprOptions.allowArrayReference) {
+              if (expr.isConst) {
+                diagnostics.push(createDiagnostic("Cannot convert a const array to an unqualified pointer.", expr, "semantic"));
+              }
+              expr.inferredType = arrayPointerTypeName(fieldInfo.typeName, fieldInfo.arrayShape.slice(1));
+            }
+            return expr.inferredType;
+          }
+          expr.structAddress = nativeSubsetEnabled && isLargeStructTypeName(fieldInfo.typeName);
           expr.symbolKind = isPointerTypeName(fieldInfo.typeName)
             ? "pointer"
             : (isStructTypeName(fieldInfo.typeName) ? "struct" : "scalar");
           return expr.inferredType;
         }
         if (expr.type === "unary") {
-          const argType = bindExpr(expr.argument);
+          const argType = bindExpr(expr.argument, { allowArrayReference: expr.operator === "&" });
           if (expr.operator === "&") {
+            if (expr.argument?.bitField) diagnostics.push(createDiagnostic("Cannot take the address of a bit-field.", expr, "semantic"));
+            if (nativeSubsetEnabled && expr.argument.asArrayReference) {
+              if (expr.argument.isConst || expr.argument.baseIsConst) diagnostics.push(createDiagnostic("Cannot convert a const array to an unqualified pointer.", expr, "semantic"));
+              const shape = expr.argument.arrayShape;
+              const adjustedParameter = expr.argument.type === "identifier" && expr.argument.symbolKind === "array_ref";
+              expr.inferredType = adjustedParameter ? pointerTypeName(arrayPointerTypeName(argType, shape.slice(1))) : arrayPointerTypeName(argType, shape);
+              expr.symbolKind = "pointer";
+              return expr.inferredType;
+            }
             if (expr.argument?.type === "identifier" && expr.argument.symbolKind === "function") {
               expr.inferredType = argType;
               expr.symbolKind = "function";
@@ -2408,49 +3159,52 @@
                 return expr.inferredType;
               }
             } else if (expr.argument?.type === "index") {
-              const elementType = bindExpr(expr.argument, { allowArrayReference: true });
+              const elementType = argType;
               if (expr.argument.symbolKind === "array_ref") {
                 diagnostics.push(createDiagnostic("Unary '&' requires a fully indexed array element.", expr, "semantic"));
               }
               expr.inferredType = pointerTypeName(elementType, 1);
               expr.symbolKind = "pointer";
               return expr.inferredType;
-            } else if (expr.argument?.type === "member") {
-              const fieldType = bindExpr(expr.argument, { allowArrayReference: true });
+            } else if (expr.argument?.type === "member" || expr.argument?.type === "struct_literal") {
+              const fieldType = argType;
+              if (expr.argument.symbolKind === "array") diagnostics.push(createDiagnostic("Taking the address of a whole array requires a pointer-to-array type.", expr, "semantic"));
+              if (expr.argument.nonLvalue) diagnostics.push(createDiagnostic("Unary '&' requires an lvalue expression.", expr, "semantic"));
               expr.inferredType = pointerTypeName(fieldType, 1);
               expr.symbolKind = "pointer";
               return expr.inferredType;
             } else if (expr.argument?.type === "unary" && expr.argument.operator === "*") {
-              if (!isPointerTypeName(argType)) {
+              const pointerType = nativeSubsetEnabled ? expr.argument.argument.inferredType : argType;
+              if (!isPointerTypeName(pointerType)) {
                 diagnostics.push(createDiagnostic("Unary '&' requires an lvalue expression.", expr, "semantic"));
                 expr.inferredType = "int";
                 return "int";
               }
-              expr.inferredType = argType;
+              expr.inferredType = pointerType;
               expr.symbolKind = "pointer";
-              return argType;
+              return pointerType;
             }
             diagnostics.push(createDiagnostic("Unary '&' requires an lvalue (identifier/index/member/*ptr).", expr, "semantic"));
             expr.inferredType = "int";
             return "int";
           }
           if (expr.operator === "-" || expr.operator === "+") {
-            if (!isNumericType(argType)) {
+            if (!isArithmeticOperand(argType)) {
               diagnostics.push(createDiagnostic(translateText("Unary '{operator}' requires int or char expression.", { operator: expr.operator }), expr, "semantic"));
             }
-            expr.inferredType = "int";
-            return "int";
+            expr.inferredType = nativeSubsetEnabled ? promotedIntegerType(resolveAliasType(argType)) : "int";
+            return expr.inferredType;
           }
           if (expr.operator === "~") {
-            if (!isNumericType(argType)) {
+            if (!isArithmeticOperand(argType)) {
               diagnostics.push(createDiagnostic("Unary '~' requires int or char expression.", expr, "semantic"));
             }
-            expr.inferredType = "int";
-            return "int";
+            expr.inferredType = nativeSubsetEnabled ? promotedIntegerType(resolveAliasType(argType)) : "int";
+            return expr.inferredType;
           }
           if (expr.operator === "!") {
-            if (!isBooleanType(argType) && !isNumericType(argType)) {
-              diagnostics.push(createDiagnostic("Unary '!' requires bool/int/char expression.", expr, "semantic"));
+            if (!isConditionType(argType) && !isNumericType(argType)) {
+              diagnostics.push(createDiagnostic("Invalid operand type for logical negation.", expr, "semantic"));
             }
             expr.inferredType = "bool";
             return "bool";
@@ -2468,8 +3222,19 @@
               return "int";
             }
             expr.inferredType = dereferenceTypeName(argType);
+            const array = nativeSubsetEnabled && fixedArrayType(expr.inferredType);
+            if (array) {
+              expr.symbolKind = "array_ref";
+              expr.asArrayReference = true;
+              expr.arrayShape = array.shape;
+              expr.elementWordSize = typeWordSize(array.elementType);
+              expr.boundLength = array.shape[0];
+              expr.inferredType = exprOptions.allowArrayReference ? array.elementType : arrayPointerTypeName(array.elementType, array.shape.slice(1));
+              return expr.inferredType;
+            }
             expr.memoryAccessBytes = pointerElementAccessBytes(argType);
             expr.symbolKind = isLargeStructTypeName(expr.inferredType) ? "struct" : "scalar";
+            expr.structAddress = nativeSubsetEnabled && expr.symbolKind === "struct";
             return expr.inferredType;
           }
           expr.inferredType = argType;
@@ -2477,8 +3242,10 @@
         }
         if (expr.type === "cast") {
           const targetType = resolveAliasType(expr.targetType || "int");
-          const sourceType = bindExpr(expr.expression, { allowArrayDecay: nativeSubsetEnabled === true });
-          if (targetType === "string") {
+          const sourceType = bindExpr(expr.expression);
+          if (nativeSubsetEnabled && (isLargeStructTypeName(targetType) || isLargeStructTypeName(sourceType))) {
+            diagnostics.push(createDiagnostic("C casts require scalar types.", expr, "semantic"));
+          } else if (targetType === "string") {
             if (!isStringType(sourceType)) {
               diagnostics.push(createDiagnostic("Only string expressions can be cast to string.", expr, "semantic"));
             }
@@ -2487,9 +3254,9 @@
           } else if (targetType === "void*") {
             if (sourceType === "void*") {
               expr.voidPointerCast = null;
-            } else if (!isNullTypeName(sourceType) && !isObjectPointerTypeName(sourceType)) {
+            } else if (!acceptsNullPointer(targetType, sourceType, expr.expression) && !isObjectPointerTypeName(sourceType)) {
               diagnostics.push(createDiagnostic("Cast to void* requires object pointer or NULL expression.", expr, "semantic"));
-            } else if (!isNullTypeName(sourceType) && exprOptions.skipVoidTagBoxing !== true) {
+            } else if (isObjectPointerTypeName(sourceType) && exprOptions.skipVoidTagBoxing !== true) {
               expr.voidPointerCast = {
                 mode: "box",
                 tagType: resolveAliasType(sourceType),
@@ -2505,6 +3272,7 @@
           } else if (sourceType === "void*" && !isObjectPointerTypeName(targetType)) {
             diagnostics.push(createDiagnostic(translateText("Cannot cast void* to '{targetType}'.", { targetType }), expr, "semantic"));
           }
+          if (nativeSubsetEnabled) expr.targetType = targetType;
           expr.inferredType = targetType;
           return targetType;
         }
@@ -2527,6 +3295,8 @@
                 expr.target.boundLength = symbol.boundLength | 0;
               }
               targetType = symbol.typeName;
+              expr.target.inferredType = targetType;
+              expr.target.memoryAccessBytes = storageBytes(targetType);
               if (symbol.kind === "array" || symbol.kind === "array_ref") {
                 diagnostics.push(createDiagnostic("Assignment target cannot be an array identifier.", expr.target, "semantic"));
               }
@@ -2544,20 +3314,35 @@
             }
           } else if (expr.target?.type === "member") {
             targetType = bindExpr(expr.target, { allowArrayReference: true });
-            if (expr.target?.target?.isConst === true) {
+            if (expr.target?.target?.isConst === true || expr.target.isConst) {
               diagnostics.push(createDiagnostic("Cannot assign through const struct target.", expr.target, "semantic"));
+            } else if (expr.target.nonLvalue || expr.target.symbolKind === "array") {
+              diagnostics.push(createDiagnostic("Assignment requires a modifiable struct member.", expr.target, "semantic"));
             }
+          } else if (expr.target?.type === "struct_literal") {
+            targetType = bindExpr(expr.target);
+            if (expr.target.isConst) diagnostics.push(createDiagnostic("Cannot assign to const compound literal.", expr.target, "semantic"));
           } else if (expr.target?.type === "unary" && expr.target.operator === "*") {
             targetType = bindExpr(expr.target, { allowArrayReference: true });
+            if (expr.target.asArrayReference) diagnostics.push(createDiagnostic("Assignment requires a modifiable object.", expr.target, "semantic"));
           } else {
             diagnostics.push(createDiagnostic("Assignment target must be an lvalue (identifier/index/member/*ptr).", expr.target || expr, "semantic"));
           }
-          const valueType = bindExpr(expr.value, { allowArrayDecay: nativeSubsetEnabled === true });
+          const valueType = bindExpr(expr.value);
           if (targetSymbol?.pointerValues) {
             targetSymbol.pointerValues.push(assignmentOperator === "=" ? expr.value : undefined);
             expr.target._pointerBinding = targetSymbol;
           }
-          if (isLargeStructTypeName(targetType) && expr.target?.type === "identifier") {
+          if (nativeSubsetEnabled && isLargeStructTypeName(targetType)) {
+            if (!isDefinedStructType(targetType)) {
+              diagnostics.push(createDiagnostic("Cannot copy an incomplete struct.", expr, "semantic"));
+            } else if (structTable.get(aggregateTagName(targetType))?.containsConstMember) {
+              diagnostics.push(createDiagnostic("Cannot assign a struct containing a const member.", expr, "semantic"));
+            } else if (assignmentOperator === "=") {
+              expr.structCopyBytes = storageBytes(targetType);
+              expr.structCopyAlignment = structTable.get(aggregateTagName(targetType)).alignBytes;
+            }
+          } else if (isLargeStructTypeName(targetType) && expr.target?.type === "identifier") {
             diagnostics.push(createDiagnostic(
               "Direct struct assignment is not supported; assign fields individually.",
               expr,
@@ -2565,7 +3350,8 @@
             ));
           }
           if (assignmentOperator === "=") {
-            if (!typeCompatibleProfile(targetType, valueType)) {
+            expr.value = convertNativeScalar(expr.value, targetType, valueType);
+            if (!typeCompatibleProfile(targetType, valueType, expr.value)) {
               diagnostics.push(createDiagnostic(
                 translateText("Cannot assign expression of type '{valueType}' to target of type '{targetType}'.", { valueType, targetType }),
                 expr,
@@ -2578,11 +3364,11 @@
               diagnostics.push(createDiagnostic(translateText("Unsupported assignment operator '{assignmentOperator}'.", { assignmentOperator }), expr, "semantic"));
             }
             if (["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"].includes(reducedOperator)) {
-              // The target must stay numeric; the value may be a bool in the native
-              // profile, where a condition is just an int.
-              const compoundValueOk = isNumericType(valueType)
-                || (nativeSubsetEnabled && isBooleanType(valueType));
-              if (!isNumericType(targetType) || !compoundValueOk) {
+              const compoundTargetOk = isArithmeticOperand(targetType);
+              const compoundValueOk = isArithmeticOperand(valueType);
+              const arithmeticType = integerOperationType(reducedOperator, resolveAliasType(targetType), resolveAliasType(valueType));
+              expr.unsignedOperation = nativeSubsetEnabled && arithmeticType.startsWith("unsigned");
+              if (!compoundTargetOk || !compoundValueOk) {
                 diagnostics.push(createDiagnostic(
                   translateText("Operator '{assignmentOperator}' requires int/char operands.", { assignmentOperator }),
                   expr,
@@ -2593,7 +3379,7 @@
           }
           expr.operator = assignmentOperator;
           expr.inferredType = targetType;
-          expr.compoundWrapsByte = assignmentOperator !== "=" && resolveAliasType(targetType) === "char";
+          expr.resultConversion = nativeSubsetEnabled ? resolveAliasType(targetType) : resolveAliasType(targetType) === "char" ? "char" : null;
           return targetType;
         }
         if (expr.type === "update") {
@@ -2617,6 +3403,8 @@
               expr.target.symbolKind = symbol.kind;
               expr.target.isConst = symbol.isConst === true;
               targetType = symbol.typeName;
+              expr.target.inferredType = targetType;
+              expr.target.memoryAccessBytes = storageBytes(targetType);
               if (symbol.pointerValues) {
                 symbol.pointerValues.push(undefined);
                 expr.target._pointerBinding = symbol;
@@ -2638,20 +3426,25 @@
             }
           } else if (expr.target?.type === "member") {
             targetType = bindExpr(expr.target, { allowArrayReference: true });
+            if (expr.target.isConst || expr.target.nonLvalue || expr.target.symbolKind === "array") {
+              diagnostics.push(createDiagnostic("Update requires a modifiable struct member.", expr.target, "semantic"));
+            }
           } else if (expr.target?.type === "unary" && expr.target.operator === "*") {
             targetType = bindExpr(expr.target, { allowArrayReference: true });
+            if (expr.target.asArrayReference) diagnostics.push(createDiagnostic("Update requires a modifiable object.", expr.target, "semantic"));
           } else {
             diagnostics.push(createDiagnostic("Update target must be an lvalue (identifier/index/member/*ptr).", expr.target || expr, "semantic"));
           }
           const resolvedTargetType = resolveAliasType(targetType);
           const pointerUpdateAllowed = isPointerTypeName(resolvedTargetType);
-          if (!isNumericType(targetType) && !pointerUpdateAllowed) {
+          const updateToBool = nativeSubsetEnabled && resolvedTargetType === "bool";
+          if (!isNumericType(targetType) && !pointerUpdateAllowed && !updateToBool) {
             diagnostics.push(createDiagnostic(translateText("Operator '{updateOperator}' requires int/char or pointer target.", { updateOperator }), expr, "semantic"));
           }
           expr.operator = updateOperator === "--" ? "--" : "++";
           expr.isPostfix = expr.isPostfix === true;
           expr.inferredType = targetType;
-          expr.updateWrapsByte = resolvedTargetType === "char";
+          expr.resultConversion = nativeSubsetEnabled ? resolvedTargetType : resolvedTargetType === "char" ? "char" : null;
           expr.updateStepBytes = pointerUpdateAllowed
             ? pointerElementAccessBytes(resolvedTargetType)
             : 1;
@@ -2664,18 +3457,14 @@
           const resolvedRightType = resolveAliasType(rightType);
           const leftPointer = isPointerTypeName(resolvedLeftType);
           const rightPointer = isPointerTypeName(resolvedRightType);
-          const leftNumeric = isNumericType(leftType);
-          const rightNumeric = isNumericType(rightType);
-          // C promotes bool to int in arithmetic; C0 keeps them apart.
-          const arithmeticOperand = (typeName) => isNumericType(typeName)
-            || (nativeSubsetEnabled && isBooleanType(typeName));
+          const compatibleObjectPointers = nativeSubsetEnabled && leftPointer && rightPointer
+            && !isVoidPointerTypeName(resolvedLeftType) && sameDeclaredType(resolvedLeftType, resolvedRightType);
+          const leftNumeric = isArithmeticOperand(leftType);
+          const rightNumeric = isArithmeticOperand(rightType);
+          const arithmeticType = nativeSubsetEnabled ? integerOperationType(expr.operator, resolvedLeftType, resolvedRightType) : "int";
+          expr.unsignedOperation = arithmeticType.startsWith("unsigned");
           if (expr.operator === "&&" || expr.operator === "||") {
-            // C0 demands bool on both sides. C treats any scalar as a condition,
-            // and the generated code already branches on "differs from zero", so
-            // the native profile accepts ints, chars and pointers as well.
-            const acceptsCondition = (typeName, isPointer) => isBooleanType(typeName)
-              || (nativeSubsetEnabled && (isNumericType(typeName) || isPointer));
-            if (!acceptsCondition(leftType, leftPointer) || !acceptsCondition(rightType, rightPointer)) {
+            if (!isConditionType(leftType) || !isConditionType(rightType)) {
               diagnostics.push(createDiagnostic(translateText("Operator '{operator}' requires bool operands.", { operator: expr.operator }), expr, "semantic"));
             }
             expr.inferredType = "bool";
@@ -2683,6 +3472,16 @@
           }
           if (["+", "-", "*", "/", "%"].includes(expr.operator)) {
             if (expr.operator === "+" || expr.operator === "-") {
+              if (expr.operator === "-" && compatibleObjectPointers) {
+                const element = dereferenceTypeName(resolvedLeftType);
+                const base = fixedArrayType(element)?.elementType || element;
+                if (isLargeStructTypeName(base) && !isDefinedStructType(base)) {
+                  diagnostics.push(createDiagnostic("Pointer subtraction requires a complete element type.", expr, "semantic"));
+                }
+                expr.pointerDifferenceBytes = pointerElementAccessBytes(resolvedLeftType);
+                expr.inferredType = "int";
+                return expr.inferredType;
+              }
               if (leftPointer && rightNumeric) {
                 expr.inferredType = leftType;
                 expr.pointerArithmeticBytes = pointerElementAccessBytes(resolvedLeftType);
@@ -2696,22 +3495,24 @@
                 return expr.inferredType;
               }
             }
-            if (!arithmeticOperand(leftType) || !arithmeticOperand(rightType)) {
+            if (!isArithmeticOperand(leftType) || !isArithmeticOperand(rightType)) {
               diagnostics.push(createDiagnostic(translateText("Operator '{operator}' requires int/char operands.", { operator: expr.operator }), expr, "semantic"));
             }
-            expr.inferredType = "int";
-            return "int";
+            expr.inferredType = arithmeticType;
+            return arithmeticType;
           }
           if (["&", "|", "^", "<<", ">>"].includes(expr.operator)) {
-            if (!arithmeticOperand(leftType) || !arithmeticOperand(rightType)) {
+            if (!isArithmeticOperand(leftType) || !isArithmeticOperand(rightType)) {
               diagnostics.push(createDiagnostic(translateText("Operator '{operator}' requires int/char operands.", { operator: expr.operator }), expr, "semantic"));
             }
-            expr.inferredType = "int";
-            return "int";
+            expr.inferredType = arithmeticType;
+            return arithmeticType;
           }
           if (["<", "<=", ">", ">="].includes(expr.operator)) {
-            if (!isNumericType(leftType) || !isNumericType(rightType)
-              || normalizeTypeName(leftType) !== normalizeTypeName(rightType)) {
+            if (compatibleObjectPointers) {
+              expr.unsignedOperation = true;
+            } else if (!isArithmeticOperand(leftType) || !isArithmeticOperand(rightType)
+              || (!nativeSubsetEnabled && normalizeTypeName(leftType) !== normalizeTypeName(rightType))) {
               diagnostics.push(createDiagnostic(translateText("Operator '{operator}' requires both operands with same numeric type.", { operator: expr.operator }), expr, "semantic"));
             }
             expr.inferredType = "bool";
@@ -2722,13 +3523,15 @@
             const normalizedRight = resolveAliasType(rightType);
             const bothPointers = isPointerTypeName(normalizedLeft) && isPointerTypeName(normalizedRight);
             const bothFunctionPointers = isFunctionPointerTypeName(normalizedLeft) && isFunctionPointerTypeName(normalizedRight);
-            const pointerAndNull = (isPointerTypeName(normalizedLeft) && isNullTypeName(normalizedRight))
-              || (isPointerTypeName(normalizedRight) && isNullTypeName(normalizedLeft))
-              || (isFunctionPointerTypeName(normalizedLeft) && isNullTypeName(normalizedRight))
-              || (isFunctionPointerTypeName(normalizedRight) && isNullTypeName(normalizedLeft));
-            const allowed = ((normalizedLeft === normalizedRight) || bothPointers || bothFunctionPointers || pointerAndNull)
+            const compatiblePointers = (bothPointers || bothFunctionPointers)
+              && (!nativeSubsetEnabled || typeCompatibleProfile(normalizedLeft, normalizedRight));
+            const pointerAndNull = acceptsNullPointer(normalizedLeft, normalizedRight, expr.right)
+              || acceptsNullPointer(normalizedRight, normalizedLeft, expr.left);
+            const arithmeticPair = nativeSubsetEnabled && isArithmeticOperand(leftType) && isArithmeticOperand(rightType);
+            const allowed = (arithmeticPair || (normalizedLeft === normalizedRight) || compatiblePointers || pointerAndNull)
               && !isStringType(normalizedLeft)
-              && !isStringType(normalizedRight);
+              && !isStringType(normalizedRight)
+              && (!nativeSubsetEnabled || !(isLargeStructTypeName(normalizedLeft) || isLargeStructTypeName(normalizedRight)));
             if (!allowed) {
               diagnostics.push(createDiagnostic(
                 translateText("Operator '{operator}' requires same non-string type on both operands; got '{leftType}' and '{rightType}'.", { operator: expr.operator, leftType, rightType }),
@@ -2744,12 +3547,19 @@
         }
         if (expr.type === "ternary") {
           const condType = bindExpr(expr.condition);
-          if (!isBooleanType(condType) && !isNumericType(condType)) {
-            diagnostics.push(createDiagnostic("Ternary condition must be bool/int/char expression.", expr.condition || expr, "semantic"));
+          if (!isConditionType(condType) && !isNumericType(condType)) {
+            diagnostics.push(createDiagnostic("Invalid condition type for the conditional operator.", expr.condition || expr, "semantic"));
           }
           const trueType = bindExpr(expr.whenTrue, exprOptions);
           const falseType = bindExpr(expr.whenFalse, exprOptions);
-          if (!typeCompatibleProfile(trueType, falseType) && !typeCompatibleProfile(falseType, trueType)) {
+          // C11 6.5.15: the arithmetic operands undergo integer promotions
+          // regardless of which branch executes, including two char operands.
+          if (nativeSubsetEnabled && isArithmeticOperand(trueType) && isArithmeticOperand(falseType)) {
+            expr.inferredType = usualIntegerType(resolveAliasType(trueType), resolveAliasType(falseType));
+            return expr.inferredType;
+          }
+          const falseConvertsToTrue = typeCompatibleProfile(trueType, falseType, expr.whenFalse);
+          if (!falseConvertsToTrue && !typeCompatibleProfile(falseType, trueType, expr.whenTrue)) {
             diagnostics.push(createDiagnostic(
               translateText("Ternary branches require compatible types; got '{trueType}' and '{falseType}'.", { trueType, falseType }),
               expr,
@@ -2758,7 +3568,7 @@
             expr.inferredType = trueType;
             return trueType;
           }
-          expr.inferredType = typeCompatibleProfile(trueType, falseType) ? trueType : falseType;
+          expr.inferredType = falseConvertsToTrue ? trueType : falseType;
           return expr.inferredType;
         }
         if (expr.type === "call") {
@@ -2831,17 +3641,18 @@
                 expr.contractHasTagId = runtimeVoidTagId(tagType);
               }
             }
-            const valueType = bindExpr(expr.args[1], { allowArrayReference: true, allowArrayDecay: nativeSubsetEnabled === true });
+            const valueType = bindExpr(expr.args[1], { allowArrayReference: true });
             if (valueType !== "void*" && !isNullTypeName(valueType)) {
               diagnostics.push(createDiagnostic("contract_hastag(...) requires a void* value.", expr.args[1] || expr, "semantic"));
             }
             expr.inferredType = "bool";
             return "bool";
           }
-          let signature = expr.callee ? signatureTable.get(expr.callee) : null;
+          const calleeSymbol = nativeSubsetEnabled && expr.callee ? lookup(expr.callee, expr) : null;
+          let signature = expr.callee && !calleeSymbol ? signatureTable.get(expr.callee) : null;
           let callIndirect = false;
           if (!signature && nativeSubsetEnabled && expr.calleeExpr) {
-            const calleeType = bindExpr(expr.calleeExpr, { allowArrayReference: true, allowArrayDecay: true });
+            const calleeType = bindExpr(expr.calleeExpr);
             if (isFunctionPointerTypeName(calleeType)) {
               const parsedFunctionPointer = parseFunctionPointerTypeName(calleeType);
               if (parsedFunctionPointer) {
@@ -2852,11 +3663,11 @@
                   paramTypes,
                   paramKinds: Array.from({ length: paramTypes.length }, () => "scalar"),
                   paramArrayShapes: Array.from({ length: paramTypes.length }, () => []),
-                  returnType: parsedFunctionPointer.returnType || "int",
+                  returnType: resolveAliasType(parsedFunctionPointer.returnType),
                   intrinsic: false,
                   defined: true,
                   minSubset: "C1-NATIVE",
-                  variadic: false
+                  variadic: parsedFunctionPointer.variadic
                 };
                 callIndirect = true;
                 expr.callIndirect = true;
@@ -2864,9 +3675,8 @@
               }
             }
           }
-          if (!signature && nativeSubsetEnabled && expr.callee) {
-            const calleeSymbol = lookup(String(expr.callee || ""));
-            if (calleeSymbol && isFunctionPointerTypeName(calleeSymbol.typeName)) {
+          if (!signature && calleeSymbol && calleeSymbol.kind !== "array" && calleeSymbol.kind !== "array_ref") {
+            if (isFunctionPointerTypeName(calleeSymbol.typeName)) {
               const parsedFunctionPointer = parseFunctionPointerTypeName(calleeSymbol.typeName);
               if (parsedFunctionPointer) {
                 const paramTypes = parsedFunctionPointer.paramTypes || [];
@@ -2876,11 +3686,11 @@
                   paramTypes,
                   paramKinds: Array.from({ length: paramTypes.length }, () => "scalar"),
                   paramArrayShapes: Array.from({ length: paramTypes.length }, () => []),
-                  returnType: parsedFunctionPointer.returnType || "int",
+                  returnType: resolveAliasType(parsedFunctionPointer.returnType),
                   intrinsic: false,
                   defined: true,
                   minSubset: "C1-NATIVE",
-                  variadic: false
+                  variadic: parsedFunctionPointer.variadic
                 };
                 callIndirect = true;
                 expr.callIndirect = true;
@@ -2907,8 +3717,8 @@
               && ((expr.callee === "free" && index === 0)
                 || (expr.callee === "realloc" && index === 0));
             return bindExpr(arg, {
+              constPointerTarget: signature?.constPointerParams?.[index],
               allowArrayReference: expectedKind === "array" || expectedKind === "address",
-              allowArrayDecay: nativeSubsetEnabled === true,
               skipVoidTagBoxing: bypassVoidTagBoxing
             });
           });
@@ -2923,7 +3733,7 @@
             expr.inferredType = "int";
             return "int";
           }
-          checkFunctionDefinition(signature, expr);
+          if (!unevaluatedOperandDepth) checkFunctionDefinition(signature, expr);
           expr.signature = signature;
           if (callIndirect) expr.signature.callIndirect = true;
           const requiredSubset = normalizeSubsetName(signature.minSubset || "C0-S0");
@@ -2949,6 +3759,43 @@
             ));
           }
           const expectedParamTypes = Array.isArray(signature.paramTypes) ? signature.paramTypes : [];
+          if (nativeSubsetEnabled && !signature.intrinsic) {
+            const result = abiRecord(signature.returnType);
+            const records = args.map((arg, i) => expectedParamKinds[i] === "array"
+              ? null : abiRecord(resolveAliasType(expectedParamTypes[i] || argTypes[i])));
+            if (result || records.some(Boolean)) {
+              expr.recordArguments = records;
+              if (result) {
+                expr.nonLvalue = true;
+                if (!unevaluatedOperandDepth && !Number.isFinite(expr.recordResultSlot)) {
+                  expr.recordResultSlot = nextSlot;
+                  nextSlot += Math.ceil(result.sizeBytes / 4);
+                }
+              }
+              const words = records.reduce((count, record) => count + (record ? Math.ceil(record.sizeBytes / 4) : 1), result ? 1 : 0);
+              expr.argumentWords = words;
+              if (Math.ceil(words / 2) * 8 > MAX_O32_BYTES) {
+                diagnostics.push(createDiagnostic("Argument area exceeds the supported o32 size.", expr, "semantic"));
+              }
+            }
+          }
+          if (signature.variadic && !signature.intrinsic) {
+            for (let i = signature.params; i < args.length; i++) {
+              const type = resolveAliasType(argTypes[i]);
+              if (nativeIntegerBytes(type) === 8) {
+                diagnostics.push(createDiagnostic("The calling convention does not yet support 64-bit variadic arguments.", args[i], "semantic"));
+              } else if (isArithmeticOperand(type)) {
+                const promoted = promotedIntegerType(type);
+                if (promoted !== type) {
+                  const argument = args[i];
+                  args[i] = { type: "cast", targetType: promoted, inferredType: promoted,
+                    expression: argument, line: argument.line, column: argument.column };
+                }
+              } else if (!(abiRecord(type) || isPointerTypeName(type) || isFunctionPointerTypeName(type) || type === "string" || isNullTypeName(type))) {
+                diagnostics.push(createDiagnostic(`Unsupported variadic argument of type '${type}'.`, args[i], "semantic"));
+              }
+            }
+          }
           const expectedParamArrayShapes = Array.isArray(signature.paramArrayShapes) ? signature.paramArrayShapes : [];
           for (let i = 0; i < Math.min(argTypes.length, expectedParamTypes.length); i += 1) {
             const expected = Array.isArray(expectedParamTypes[i])
@@ -2969,7 +3816,7 @@
                   argNode,
                   "semantic"
                 ));
-              } else if (!typeCompatibleProfile(expectedElementType, actual)) {
+              } else if (nativeSubsetEnabled ? !sameDeclaredType(expectedElementType, actual) : !typeCompatibleProfile(expectedElementType, actual)) {
                 diagnostics.push(createDiagnostic(
                   translateText("Argument {index} of '{callee}' expects '{expectedElementType}[]', got '{actual}[]'.", { index: i + 1, callee: expr.callee, expectedElementType, actual }),
                   argNode,
@@ -3006,19 +3853,21 @@
             }
             if (Array.isArray(expected)) {
               const accepted = expected.map((entry) => normalizeTypeName(entry));
-              if (!accepted.some((candidate) => typeCompatibleProfile(candidate, actual))) {
+              if (!accepted.some((candidate) => typeCompatibleProfile(candidate, actual, argNode))) {
                 diagnostics.push(createDiagnostic(
                   translateText("Argument {index} of '{callee}' expects {accepted}, got '{actual}'.", { index: i + 1, callee: expr.callee, accepted: accepted.join(" or "), actual }),
                   argNode,
                   "semantic"
                 ));
               }
-            } else if (!typeCompatibleProfile(expected, actual)) {
+            } else if (!typeCompatibleProfile(expected, actual, argNode)) {
               diagnostics.push(createDiagnostic(
                 translateText("Argument {index} of '{callee}' expects '{typeName}', got '{actual}'.", { index: i + 1, callee: expr.callee, typeName: normalizeTypeName(expected), actual }),
                 argNode,
                 "semantic"
               ));
+            } else if (expectedKind === "scalar") {
+              args[i] = convertNativeScalar(argNode, expected, actual);
             }
           }
           if (signature.variadic === true && signature.intrinsic === true
@@ -3080,7 +3929,16 @@
           popScope();
           return;
         }
-        if (stmt.type === "declaration") {
+        if (stmt.type === "declaration" || stmt.type === "array_literal") {
+          if (nativeSubsetEnabled && stmt.storageClass === "static") {
+            let label;
+            do { label = `__static_${nextStaticLabel++}_${stmt.name}`; }
+            while (globalTable.has(label) || signatureTable.has(label));
+            const data = { ...stmt, globalLabel: label };
+            bindStaticObject(data, currentScope(), lookup);
+            blockStatics.push(data);
+            return;
+          }
           const declarationType = normalizeTypeName(stmt.valueType || "int");
           const resolvedDeclType = resolveAliasType(declarationType);
           if (!isDeclarationTypeName(resolvedDeclType) || resolvedDeclType === "void") {
@@ -3094,22 +3952,32 @@
             ));
           }
           const isArray = stmt.declarationKind === "array";
-          if (!isArray && isLargeStructTypeName(resolvedDeclType)) {
+          const nativeStruct = nativeSubsetEnabled && !isArray && isLargeStructTypeName(resolvedDeclType);
+          if (nativeSubsetEnabled && isLargeStructTypeName(resolvedDeclType) && !isDefinedStructType(resolvedDeclType)) {
+            diagnostics.push(createDiagnostic(`Variable '${stmt.name}' has incomplete type '${resolvedDeclType}'.`, stmt, "semantic"));
+          } else if (!nativeSubsetEnabled && !isArray && isLargeStructTypeName(resolvedDeclType)) {
             diagnostics.push(createDiagnostic(
               translateText("Direct variable of type '{resolvedDeclType}' is not supported in C0; use pointer or array.", { resolvedDeclType }),
               stmt,
               "semantic"
             ));
           }
-          const elementWordSize = Math.max(1, typeWordSize(resolvedDeclType));
           const normalizedShape = isArray
             ? normalizeArrayShape(stmt.arrayShape, [Math.max(1, stmt.arrayLength | 0)])
             : [];
           const byteArrayStorage = isNativeByteArray(resolvedDeclType, stmt.declarationKind, normalizedShape);
-          const slotCount = isArray
-            ? Math.max(1, arrayShapeProduct(normalizedShape)) * elementWordSize
-            : elementWordSize;
-          const isAggregate = isArray || (!isArray && slotCount > 1);
+          const elementCount = Math.max(1, arrayShapeProduct(normalizedShape));
+          const objectBytes = elementCount * storageBytes(resolvedDeclType);
+          if (objectBytes > MAX_O32_BYTES) {
+            diagnostics.push(createDiagnostic("Array exceeds the supported o32 object size.", stmt, "semantic"));
+            return;
+          }
+          const slotCount = Math.ceil(objectBytes / 4);
+          if (nativeSubsetEnabled && !unevaluatedOperandDepth && (nextSlot + slotCount) * 4 > MAX_O32_BYTES) {
+            diagnostics.push(createDiagnostic("Stack frame exceeds the supported o32 size.", stmt, "semantic"));
+            return;
+          }
+          const isAggregate = isArray || (slotCount > 1 && nativeIntegerBytes(resolvedDeclType) !== 8);
           stmt.arrayShape = normalizedShape;
           stmt.arrayLength = normalizedShape[0] || 0;
           if (requiresS4SubsetType(resolvedDeclType) && activeSubsetLevel < subsetLevel("C0-S4")) {
@@ -3138,6 +4006,7 @@
             stmt.arrayShape = normalizeArrayShape(symbol.arrayShape, normalizedShape);
             stmt.valueType = symbol.typeName;
             stmt.elementWordSize = symbol.elementWordSize;
+            stmt.elementBytes = storageBytes(resolvedDeclType);
             stmt.isConst = symbol.isConst === true;
             stmt.boundLength = Number.isFinite(symbol.boundLength) ? (symbol.boundLength | 0) : 0;
             stmt.byteArrayStorage = symbol.byteArrayStorage === true;
@@ -3147,9 +4016,13 @@
             }
           }
           if (stmt.initializer) {
-            if (isAggregate) {
+            if (nativeStruct && isDefinedStructType(resolvedDeclType)) {
+              stmt._structInit = bindRecordInitializer(resolvedDeclType, stmt.initializer, 0, bindLocalRecordLeaf);
+            } else if (isArray && nativeSubsetEnabled && isDefinedStructType(resolvedDeclType)) {
+              stmt._structInit = bindRecordArray(resolvedDeclType, stmt.initializer, 0, bindLocalRecordLeaf, normalizedShape, stmt.name);
+            } else if (isAggregate) {
               if (byteArrayStorage && stmt.initializer.type === "string_literal") {
-                const byteLength = stringToByteList(stmt.initializer.value || "").length;
+                const byteLength = stringToByteList(stmt.initializer.value || "").length - 1;
                 if (byteLength > (stmt.arrayLength | 0)) {
                   diagnostics.push(createDiagnostic(
                     translateText("String initializer is longer than array '{name}' capacity.", { name: stmt.name }),
@@ -3160,29 +4033,33 @@
               } else if (stmt.initializer.type !== "array_initializer") {
                 diagnostics.push(createDiagnostic("Aggregate declarations require brace-based initializer lists.", stmt.initializer, "semantic"));
               } else {
-                const { elements, used, overflow } = layoutArrayInitializer(stmt.initializer, normalizedShape);
-                const aggregateCapacity = byteArrayStorage ? (stmt.arrayLength | 0) : slotCount;
+                const { elements, used, overflow, designatorError, overridden = [] } = layoutArrayInitializer(stmt.initializer, normalizedShape);
+                if (designatorError) diagnostics.push(createDiagnostic(designatorError.message, designatorError.node, "semantic"));
+                const aggregateCapacity = elementCount;
                 if (overflow || used > aggregateCapacity) {
                   diagnostics.push(createDiagnostic(translateText("Initializer has more elements than array '{name}' capacity.", { name: stmt.name }), stmt.initializer, "semantic"));
                 }
-                stmt._arrayInitElements = elements;
-                elements.forEach((element) => {
+                const bindElement = (element) => {
                   const elementType = bindExpr(element);
-                  if (!typeCompatibleProfile(stmt.valueType || declarationType, elementType)) {
+                  if (!typeCompatibleProfile(stmt.valueType || declarationType, elementType, element)) {
                     diagnostics.push(createDiagnostic(
                       translateText("Cannot initialize array '{name}' element of type '{value}' with '{elementType}'.", { name: stmt.name, value: stmt.valueType || declarationType, elementType }),
                       element,
                       "semantic"
                     ));
                   }
-                });
+                  return convertNativeScalar(element, resolvedDeclType, elementType);
+                };
+                overridden.forEach(bindElement);
+                stmt._arrayInitElements = elements.map(bindElement);
               }
             } else {
               if (stmt.initializer.type === "array_initializer") {
                 diagnostics.push(createDiagnostic("Scalar declarations cannot use brace initializer lists.", stmt.initializer, "semantic"));
               } else {
-                const initType = bindExpr(stmt.initializer, { allowArrayDecay: nativeSubsetEnabled === true });
-                if (!typeCompatibleProfile(stmt.valueType || declarationType, initType)) {
+                const initType = bindExpr(stmt.initializer, { constPointerTarget: stmt.isConst && isPointerTypeName(resolvedDeclType) });
+                stmt.initializer = convertNativeScalar(stmt.initializer, resolvedDeclType, initType);
+                if (!typeCompatibleProfile(stmt.valueType || declarationType, initType, stmt.initializer)) {
                   diagnostics.push(createDiagnostic(
                     translateText("Cannot initialize '{name}' of type '{value}' with '{initType}'.", { name: stmt.name, value: stmt.valueType || declarationType, initType }),
                     stmt,
@@ -3214,8 +4091,9 @@
             diagnostics.push(createDiagnostic(translateText("{fnReturnType} function must return a value.", { fnReturnType }), stmt, "semantic"));
           }
           if (stmt.expression) {
-            const returnedType = bindExpr(stmt.expression, { allowArrayDecay: nativeSubsetEnabled === true });
-            if (fnReturnType !== "void" && !typeCompatibleProfile(fnReturnType, returnedType)) {
+            const returnedType = bindExpr(stmt.expression, { constPointerTarget: fn.returnIsConst && isPointerTypeName(fnReturnType) });
+            stmt.expression = convertNativeScalar(stmt.expression, fnReturnType, returnedType);
+            if (fnReturnType !== "void" && !typeCompatibleProfile(fnReturnType, returnedType, stmt.expression)) {
               diagnostics.push(createDiagnostic(
                 translateText("Return type mismatch: expected '{fnReturnType}', got '{returnedType}'.", { fnReturnType, returnedType }),
                 stmt,
@@ -3261,8 +4139,8 @@
             ));
           }
           const discriminantType = bindExpr(stmt.discriminant);
-          if (!isNumericType(discriminantType)) {
-            diagnostics.push(createDiagnostic("Switch discriminant must be an int or char expression.", stmt.discriminant || stmt, "semantic"));
+          if (!isNumericType(discriminantType) && !(nativeSubsetEnabled && isBooleanType(discriminantType))) {
+            diagnostics.push(createDiagnostic("The controlling expression of a switch must have integer type.", stmt.discriminant || stmt, "semantic"));
           }
           const seenValues = new Set();
           let defaultCount = 0;
@@ -3274,7 +4152,7 @@
               }
             } else {
               bindExpr(section.test);
-              const constantValue = extractStaticInt(section.test);
+              const constantValue = section.constantValue;
               if (!Number.isFinite(constantValue)) {
                 diagnostics.push(createDiagnostic("A case label must be a constant integer expression.", section.test || stmt, "semantic"));
               } else {
@@ -3386,10 +4264,15 @@
       }
 
       pushScope();
-      const functionReturnType = normalizeTypeName(fn.returnType || "int");
-      if (isLargeStructTypeName(functionReturnType)) {
+      const functionReturnType = nativeSubsetEnabled ? resolveAliasType(fn.returnType) : normalizeTypeName(fn.returnType || "int");
+      const resultRecord = abiRecord(functionReturnType);
+      if (resultRecord) {
+        fn.recordReturn = resultRecord;
+        fn.recordReturnSlot = nextSlot++;
+      } else if (isLargeStructTypeName(functionReturnType)) {
         diagnostics.push(createDiagnostic(
-          translateText("Function '{name}' cannot return large type '{functionReturnType}'; use pointer or array.", { name: fn.name, functionReturnType }),
+          nativeSubsetEnabled ? `Function '${fn.name}' requires complete return type '${functionReturnType}'.`
+            : translateText("Function '{name}' cannot return large type '{functionReturnType}'; use pointer or array.", { name: fn.name, functionReturnType }),
           fn,
           "semantic"
         ));
@@ -3423,9 +4306,12 @@
             "semantic"
           ));
         }
-        if (param.declarationKind !== "array" && isLargeStructTypeName(paramType)) {
+        const record = param.declarationKind !== "array" && abiRecord(paramType);
+        if (record) param.recordLayout = record;
+        if (!record && param.declarationKind !== "array" && isLargeStructTypeName(paramType)) {
           diagnostics.push(createDiagnostic(
-            translateText("Parameter '{name}' cannot use large type '{paramType}' directly; use pointer or array.", { name: param.name, paramType }),
+            nativeSubsetEnabled ? `Parameter '${param.name}' requires complete type '${paramType}'.`
+              : translateText("Parameter '{name}' cannot use large type '{paramType}' directly; use pointer or array.", { name: param.name, paramType }),
             param,
             "semantic"
           ));
@@ -3446,7 +4332,7 @@
         const symbol = declare(
           param.name,
           param,
-          1,
+          record ? Math.ceil(record.sizeBytes / 4) : 1,
           paramKind === "array"
             ? "array_ref"
             : (isPointerTypeName(paramType) ? "pointer" : (isLargeStructTypeName(paramType) ? "struct" : "scalar")),
@@ -3471,6 +4357,10 @@
           }
         }
       });
+
+      fn.argumentWords = (fn.params || []).reduce((words, param) => words
+        + (param.recordLayout ? Math.ceil(param.recordLayout.sizeBytes / 4) : 1)
+        + (Number.isFinite(param.boundSlot) ? 1 : 0), resultRecord ? 1 : 0);
 
       (fn.contracts?.requires || []).forEach((expr) => {
         const requireType = bindExpr(expr, { allowArrayReference: true });
@@ -3565,6 +4455,11 @@
 
       const analyzeExprInitialization = (expr, state, options = {}) => {
         if (!expr || typeof expr !== "object") return;
+        if (expr.type === "va_start" || expr.type === "va_arg" || expr.type === "va_end" || expr.type === "va_copy") {
+          analyzeExprInitialization(expr.list, state);
+          if (expr.source) analyzeExprInitialization(expr.source, state);
+          return;
+        }
         if (expr.type === "literal" || expr.type === "string_literal") return;
         if (expr.type === "null_literal" || expr.type === "alloc" || expr.type === "alloc_array") {
           if (expr.type === "alloc_array") analyzeExprInitialization(expr.length, state);
@@ -3583,7 +4478,11 @@
           analyzeExprInitialization(expr.argument, state);
           return;
         }
-        if (expr.type === "cast") {
+        if (expr.type === "struct_literal" || expr.type === "array_literal") {
+          analyzeExprInitialization(expr.initializer, state);
+          return;
+        }
+        if (expr.type === "cast" || expr.type === "designated_initializer") {
           analyzeExprInitialization(expr.expression, state);
           return;
         }
@@ -3720,12 +4619,40 @@
           const elseInfo = returnFlow(stmt.elseBranch);
           return { fallsThrough: thenInfo.fallsThrough || elseInfo.fallsThrough };
         }
+        if (nativeSubsetEnabled && stmt.type === "switch") {
+          const sections = stmt.sections || [];
+          if (!sections.some(section => section.isDefault) || pendingGotos.length) return { fallsThrough: true };
+          // Each label is an entry point. Work back from the last section so
+          // stacked labels and normal fallthrough inherit the next outcome.
+          let fallsThrough = true;
+          for (let i = sections.length - 1; i >= 0; i -= 1) {
+            const statements = sections[i].statements || [];
+            for (const inner of statements) {
+              let mayJump = false;
+              walkNode(inner, node => {
+                if (node.type === "break" || node.type === "continue") mayJump = true;
+              });
+              if (mayJump) return { fallsThrough: true };
+              if (!returnFlow(inner).fallsThrough) {
+                fallsThrough = false;
+                break;
+              }
+            }
+            if (fallsThrough) return { fallsThrough: true };
+          }
+          return { fallsThrough: false };
+        }
         return { fallsThrough: true };
       };
 
       declaredLabels = new Set();
       pendingGotos = [];
-      bindStmt(fn.body, 0);
+      // The outermost function block shares its ordinary names with parameters.
+      if (nativeSubsetEnabled && fn.body?.type === "block") {
+        fn.body.statements.forEach(stmt => bindStmt(stmt, 0));
+      } else {
+        bindStmt(fn.body, 0);
+      }
       pendingGotos.forEach((jump) => {
         if (declaredLabels.has(jump.label)) return;
         diagnostics.push(createDiagnostic(translateText("Unknown label '{name}' in 'goto'.", { name: jump.label }), jump, "semantic"));
@@ -3738,7 +4665,8 @@
         }
       });
       analyzeStmtInitialization(fn.body, initialState);
-      if (functionReturnType !== "void" && returnFlow(fn.body).fallsThrough) {
+      const implicitMainZero = nativeSubsetEnabled && fn.name === "main" && functionReturnType === "int";
+      if (functionReturnType !== "void" && !implicitMainZero && returnFlow(fn.body).fallsThrough) {
         diagnostics.push(createDiagnostic(
           translateText("Function '{name}' may exit without returning '{functionReturnType}'.", { name: fn.name, functionReturnType }),
           fn,
@@ -3748,7 +4676,7 @@
       let contractResultSlot = null;
       if ((fn.contracts?.ensures || []).length > 0 && functionReturnType !== "void") {
         contractResultSlot = nextSlot;
-        nextSlot += Math.max(1, typeWordSize(functionReturnType));
+        nextSlot += resultRecord ? 1 : Math.max(1, typeWordSize(functionReturnType));
       }
       contractOldCaptures.forEach((capture) => {
         capture.slot = nextSlot;
@@ -3757,6 +4685,7 @@
       popScope();
 
       fn._bind = {
+        implicitMainZero,
         localSlotCount: nextSlot,
         maxTempWords: Math.max(
           estimateStmtTemps(fn.body),
@@ -3774,6 +4703,16 @@
 
     functions.forEach((fn) => bindFunction(fn));
     planPointerBounds(pointerBindings);
+    if (nativeSubsetEnabled) {
+      for (const fn of functions) {
+        if (!fn._bind) continue;
+        const incomingSlot = fn.isVariadic || fn.recordAbi ? Math.max(3, fn.argumentWords) : Math.max(0, fn.argumentWords - 5);
+        if (frameSizeBytes(fn._bind) + incomingSlot * 4 > MAX_O32_BYTES) {
+          diagnostics.push(createDiagnostic("Stack frame exceeds the supported o32 size.", fn, "semantic"));
+        }
+      }
+    }
+    if (nativeSubsetEnabled) programAst.globals = declarations.filter((decl) => !decl.externalOnly).concat(blockStatics);
     programAst._globalSymbols = globalTable;
     programAst._structTable = structTable;
     programAst._typedefTable = typedefTable;
@@ -3789,18 +4728,19 @@
   // Parsing and emission share the same source diagnostics and type representation.
   const phaseContext = {
     translateText, createDiagnostic, normalizeTypeName, normalizeArrayShape,
-    arrayShapeProduct, flattenArrayInitializerElements, stringToByteList
+    arrayShapeProduct, flattenArrayInitializerElements, stringToByteList,
+    nativeIntegerBytes, promotedIntegerType, usualIntegerType, integerOperationType, normalizeNativeInteger
   };
   const { tokenize, createParser } = registry.createMiniCSyntax({
     ...phaseContext,
-    FUNCTION_RETURN_TYPES, DECLARATION_TYPES, pointerTypeName, functionPointerTypeName, isDeclarationTypeName,
-    layoutArrayInitializer
+    FUNCTION_RETURN_TYPES, DECLARATION_TYPES, pointerTypeName, arrayPointerTypeName, functionPointerTypeName, isDeclarationTypeName,
+    layoutArrayInitializer, layoutRecord, objectLayout, MAX_O32_BYTES, builtinSizeofBytes, isLargeStructTypeName
   });
   const generateProgram = registry.createMiniCCodegen({
     ...phaseContext,
-    COMPOUND_ASSIGN_TO_BINARY, VOID_PTR_TAG_MAGIC, isPointerTypeName,
-    isFunctionPointerTypeName, isStructTypeName, normalizeParamKind, pointerBound,
-    walkNode, containsRoutineCall
+    COMPOUND_ASSIGN_TO_BINARY, VOID_PTR_TAG_MAGIC, isPointerTypeName, isFunctionPointerTypeName,
+    isStructTypeName, aggregateTagName, collectStringDefaultWordOffsets, normalizeParamKind, pointerBound,
+    walkNode, containsRoutineCall, frameSizeBytes
   });
 
   function compile(sourceText, options = {}) {
@@ -3849,7 +4789,8 @@
         origin.unit.lines
       );
     };
-    const tokenized = tokenize(preprocessed.source);
+    const native = subset === "C1-NATIVE";
+    const tokenized = tokenize(preprocessed.source, { native });
     if (tokenized.diagnostics.length) {
       return {
         ok: false,
@@ -3865,7 +4806,7 @@
       };
     }
 
-    const parser = createParser(tokenized.tokens);
+    const parser = createParser(tokenized.tokens, { native });
     const ast = parser.parseProgram();
     parser.warnings.forEach(warning => warnings.push(withSourceContext(warning)));
     lowerContractAnnotations(ast);
@@ -3884,7 +4825,7 @@
       };
     }
 
-    const semantic = analyzeProgram(ast, { subset });
+    const semantic = analyzeProgram(ast, { subset, evaluateIntegerConstant: parser.evaluateIntegerConstant });
     if (!semantic.ok) {
       const semanticErrors = compactSubsetMismatchDiagnostics(semantic.diagnostics, subset);
       return {

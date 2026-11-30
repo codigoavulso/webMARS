@@ -12,15 +12,15 @@
 
 .data
 #Mô-đun này sở hữu các chuỗi hướng tới người dùng; mô-đun trợ giúp sở hữu dữ liệu/mã riêng tư của họ.
-title:         .asciiz "\n=== Multi-file number analyzer ===\n"
-hint:          .asciiz "This example uses 3 separate files assembled together.\n"
-prompt:        .asciiz "Enter a number [1..100] (0 to exit): "
-invalid_msg:   .asciiz "Please enter a value between 1 and 100.\n"
-result_prefix: .asciiz "Number "
-parity_prefix: .asciiz " is "
-prime_yes_msg: .asciiz " and it is prime.\n"
-prime_no_msg:  .asciiz " and it is not prime.\n"
-goodbye_msg:   .asciiz "Bye!\n"
+title:         .asciiz "\n=== Phân tích so voi nhieu tep ===\n"
+hint:          .asciiz "Ví du này hop dich ba tep nguon cùng nhau.\n"
+prompt:        .asciiz "Nhap so tu 1 den 100 (0 de thoát): "
+invalid_msg:   .asciiz "Hãy nhap giá tri tu 1 den 100.\n"
+result_prefix: .asciiz "So "
+parity_prefix: .asciiz " là "
+prime_yes_msg: .asciiz " và là so nguyên to.\n"
+prime_no_msg:  .asciiz " và không phai so nguyên to.\n"
+goodbye_msg:   .asciiz "Tam biet!\n"
 
 .text
 .globl main

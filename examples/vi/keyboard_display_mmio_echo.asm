@@ -3,9 +3,9 @@
 #Gõ vào khu vực bàn phím phía dưới; các ký tự được lặp lại ở khu vực hiển thị phía trên.
 
 .data
-msg0: .asciiz "\n=== Keyboard/Display MMIO demo ===\n"
-msg1: .asciiz "Open Tools > Keyboard and Display MMIO Simulator and connect to MIPS.\n"
-msg2: .asciiz "Typed characters will be echoed by MMIO transmitter.\n"
+msg0: .asciiz "\n=== Bàn phím và màn hình MMIO ===\n"
+msg1: .asciiz "Trong Công cu, mo bo mô phong bàn phím và màn hình MMIO roi ket noi voi MIPS.\n"
+msg2: .asciiz "Bo phát MMIO se hien thi lai các ký tu dã nhap.\n"
 
 .text
 main:

@@ -3,8 +3,8 @@
 #Çıkış: $v0 = "çift" veya "tek" mesajın adresi
 
 .data
-even_msg: .asciiz "even"
-odd_msg:  .asciiz "odd"
+even_msg: .asciiz "çift"
+odd_msg:  .asciiz "tek"
 
 .text
 .globl get_parity_message

@@ -7,8 +7,8 @@
 # 两个路径都打印 -5。检查寄存器中的`0xFFFFFFFB`以查看相同的位在十六进制中的样子。
 
         .data
-m1:     .asciiz "zero minus 5 = "
-m2:     .asciiz "invert bits of 5, add 1 = "
+m1:     .asciiz "ling jian 5 = "
+m2:     .asciiz "jiang 5 de ge wei qu fan hou jia 1 = "
         .text
         .globl main
 main:

@@ -2,7 +2,7 @@
 #Simuliert allgemeine Prolog-/Epilog- und lokale Variablen auf dem Stapel.
 
 .data
-msg0: .asciiz "Result sumSquares(3,7) = "
+msg0: .asciiz "Ergebnis von sumSquares(3,7) = "
 
 .text
 main:

@@ -7,12 +7,12 @@ int main(void) {
   string joined = string_join("web", string_fromchar(suffix));   //строки собираются в куче, а не в регистрах
   bool matches = string_equal(joined, "webM");   //сравнение текста означает сравнение побайтно
 
-  print("Joined string: ");
+  print("Ob'edinennaa stroka: ");
   print(joined);
   printchar('!');
   printchar('\n');
 
-  print("Matches expected: ");
+  print("Sovpadaet s ozidaemym: ");
   printbool(matches);   //bool по-прежнему является словом: 0 или 1
   printchar('\n');
   return 0;

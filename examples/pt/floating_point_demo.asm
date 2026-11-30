@@ -2,8 +2,8 @@
 # Escreve padroes IEEE-754 em $f12 e imprime-os como valores float.
 
 .data
-title:  .asciiz "\n=== Floating-point demo ===\n"
-label:  .asciiz "Value in $f12 = "
+title:  .asciiz "\n=== Demonstração de vírgula flutuante ===\n"
+label:  .asciiz "Valor em $f12 = "
 nl:     .asciiz "\n"
 values: .word 0x00000000, 0x3f800000, 0x40490fdb, 0xbf800000, 0x41200000, 0xc1200000   # padrões de bits IEEE 754 em bruto, não números decimais
 

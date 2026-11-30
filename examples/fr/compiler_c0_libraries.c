@@ -11,15 +11,15 @@ int main(void) {
   rand_t b = init_rand(17);
   string rendered = string_join("hex=", int2hex(*parsed));   //int2hex formate le numéro comme le débogueur l'affiche
 
-  print("Parsed and formatted: ");
+  print("Valeur analys\351e et format\351e : ");
   print(rendered);
   printchar('\n');
 
-  print("Token count: ");
+  print("Nombre de jetons : ");
   printint(num_tokens("alpha beta gamma"));   //la bibliothèque d'analyse divise le texte sans travail de pointeur manuel
   printchar('\n');
 
-  print("Deterministic rand: ");
+  print("Tirage d\xE9terministe : ");
   printbool(rand(a) == rand(b));
   printchar('\n');
   return 0;

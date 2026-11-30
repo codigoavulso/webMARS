@@ -2,8 +2,8 @@
 #เขียนรูปแบบ IEEE-754 บิตลงใน $f12 และพิมพ์เป็นค่าทศนิยม
 
 .data
-title:  .asciiz "\n=== Floating-point demo ===\n"
-label:  .asciiz "Value in $f12 = "
+title:  .asciiz "\n=== Satit lekh chut loi ===\n"
+label:  .asciiz "Kha nai $f12 = "
 nl:     .asciiz "\n"
 values: .word 0x00000000, 0x3f800000, 0x40490fdb, 0xbf800000, 0x41200000, 0xc1200000   #raw IEEE รูปแบบ 754 บิต ไม่ใช่เลขทศนิยม
 

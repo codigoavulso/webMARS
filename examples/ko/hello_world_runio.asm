@@ -4,7 +4,7 @@
 
 .data
 #.asciiz는 syscall 4에서 요구하는 0 종결자가 뒤에 오는 문자를 저장합니다.
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "annyeonghaseyo, webMARS! silhaeng konsol-i jagdonghabnida.\n"
 
 .text
 main:

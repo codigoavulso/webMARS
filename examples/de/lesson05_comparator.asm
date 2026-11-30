@@ -10,8 +10,8 @@
 # Sie die beiden Eingabewerte und vergleichen Sie das neue Ziel.
 
         .data
-lo:     .asciiz "a is smaller"
-hi:     .asciiz "a is not smaller"
+lo:     .asciiz "a ist kleiner"
+hi:     .asciiz "a ist nicht kleiner"
         .text
         .globl main
 main:

@@ -4,9 +4,9 @@
 #색상이 변하는 움직이는 수평 막대를 그립니다.
 
 .data
-msg0: .asciiz "\n=== Bitmap Display demo ===\n"
-msg1: .asciiz "Open Tools > Bitmap Display and connect to MIPS.\n"
-msg2: .asciiz "Drawing animated color bars at 0x10010000...\n"
+msg0: .asciiz "\n=== biteumaeb hwamyeon yeje ===\n"
+msg1: .asciiz "dogueseo biteumaeb hwamyeon-eul yeolgo MIPSe yeongyeolhaseyo.\n"
+msg2: .asciiz "0x10010000e umjig-ineun saeg magdaeleul geulineun jung...\n"
 
 .text
 main:

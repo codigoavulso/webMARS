@@ -3,6 +3,10 @@
   if (!i18n || typeof i18n.registerLanguage !== "function") return;
 
   i18n.registerLanguage("ru",{
+    "ParkMgr parking garage on the DOS TTY": "Парковка ParkMgr в терминале TTY в стиле DOS",
+    "A member designator requires a struct initializer.": "Для указания поля по имени требуется инициализатор структуры.",
+    "Designated array initialization exceeds the compiler limit of 65536 scalar slots.": "Инициализация массива с указанием индексов превышает ограничение компилятора в 65536 скалярных ячеек.",
+    "A scalar initializer cannot contain a designator.": "Инициализатор скалярного объекта не может содержать указание поля или индекса.",
     "Sessions with reports": "Сеансы с отчётами",
     "Activity reported in the selected period, including sessions started earlier.": "Активность, переданная за выбранный период, включая сеансы, начатые ранее.",
     "Partial activity data: {count} older reports have no interval detail.": "Неполные данные об активности: у {count} старых отчётов нет разбивки по интервалам.",

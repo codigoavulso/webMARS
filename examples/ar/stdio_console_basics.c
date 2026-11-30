@@ -6,25 +6,25 @@ int main(void) {
   int number_box[1] = {0};
   int char_box[1] = {0};
 
-  puts("=== stdio console basics ===");
-  printf("Type one integer and press Enter: ");
+  puts("=== Asasiyyat tarfiyyat stdio ===");
+  printf("Adkhil adadan sahihan thumma idghat Enter: ");
   //تنتظر وحدة التحكم scanf عددًا صحيحًا صالحًا، وبالتالي تقوم بإرجاع عنصر واحد.
   scanf("%d", number_box);
-  printf("You typed: ");
+  printf("Adkhalta: ");
   print_int(number_box[0]);
   print_char(10);
 
-  printf("Type one visible character and press Enter: ");
+  printf("Adkhil mahrifan mar'iyyan thumma idghat Enter: ");
   //يقوم scanf_char بتخزين رمز الحرف في char_box[0].
   scanf_char(char_box);
-  printf("Character code: ");
+  printf("Ramz al-mahrif: ");
   print_int(char_box[0]);
   print_char(10);
-  printf("Echo with putchar: ");
+  printf("I'adat al-ard bi-putchar: ");
   //يفسر putchar العدد الصحيح كحرف ASCII.
   putchar(char_box[0]);
   print_char(10);
 
-  puts("End of example.");
+  puts("Nihayat al-mithal.");
   return 0;
 }

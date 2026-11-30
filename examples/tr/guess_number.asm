@@ -3,11 +3,11 @@
 #$s0 sırrı sistem çağrılarında saklıyor; $s1 döngü yinelemelerindeki girişimleri sayar.
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== Sayiyi tahmin et ===\n"
+prompt:     .asciiz "Tahmininizi girin (1..100): "
+lowMsg:     .asciiz "Çok küçük!\n"
+highMsg:    .asciiz "Çok büyük!\n"
+winMsg:     .asciiz "Dogru! Deneme sayisi: "
 newline:    .asciiz "\n"
 
 .text

@@ -3,7 +3,7 @@
 #สาเหตุ EPC และ BadVAddr ข้ามคำสั่งที่มีข้อบกพร่องและส่งคืนด้วย ERET
 
 .data
-recovered:     .asciiz "Recovered from the exception.\n"
+recovered:     .asciiz "Klap ma tham ngan lang kho yokwen laeo.\n"
 cause_label:   .asciiz "Cause: "
 epc_label:     .asciiz "EPC: "
 badvaddr_label:.asciiz "BadVAddr: "

@@ -2,8 +2,8 @@
 #将 IEEE-754 位模式写入 $f12 并将其打印为浮点值。
 
 .data
-title:  .asciiz "\n=== Floating-point demo ===\n"
-label:  .asciiz "Value in $f12 = "
+title:  .asciiz "\n=== fu dian yun suan yan shi ===\n"
+label:  .asciiz "$f12 zhong de zhi = "
 nl:     .asciiz "\n"
 values: .word 0x00000000, 0x3f800000, 0x40490fdb, 0xbf800000, 0x41200000, 0xc1200000   #原始 IEEE 754 位模式，不是十进制数
 

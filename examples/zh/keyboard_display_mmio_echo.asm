@@ -3,9 +3,9 @@
 #在下方键盘区域输入；字符回显到上部显示区域。
 
 .data
-msg0: .asciiz "\n=== Keyboard/Display MMIO demo ===\n"
-msg1: .asciiz "Open Tools > Keyboard and Display MMIO Simulator and connect to MIPS.\n"
-msg2: .asciiz "Typed characters will be echoed by MMIO transmitter.\n"
+msg0: .asciiz "\n=== MMIO jian pan yu xian shi qi yan shi ===\n"
+msg1: .asciiz "zai gong ju cai dan da kai MMIO jian pan yu xian shi qi mo ni qi, zai lian jie dao MIPS.\n"
+msg2: .asciiz "MMIO fa song qi jiang hui xian shu ru de zi fu.\n"
 
 .text
 main:

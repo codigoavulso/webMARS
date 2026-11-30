@@ -7,8 +7,8 @@
 # 在延迟分支的情况下，跨过 `beq` 并观察 PC。交换两个输入值并比较新的目的地。
 
         .data
-lo:     .asciiz "a is smaller"
-hi:     .asciiz "a is not smaller"
+lo:     .asciiz "a jiao xiao"
+hi:     .asciiz "a bu xiao yu ling yi shu"
         .text
         .globl main
 main:

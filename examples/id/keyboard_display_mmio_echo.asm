@@ -3,9 +3,9 @@
 #Ketik di area keyboard bawah; karakter digaungkan ke area tampilan atas.
 
 .data
-msg0: .asciiz "\n=== Keyboard/Display MMIO demo ===\n"
-msg1: .asciiz "Open Tools > Keyboard and Display MMIO Simulator and connect to MIPS.\n"
-msg2: .asciiz "Typed characters will be echoed by MMIO transmitter.\n"
+msg0: .asciiz "\n=== Papan ketik dan layar MMIO ===\n"
+msg1: .asciiz "Di Alat, buka simulator papan ketik dan layar MMIO lalu hubungkan ke MIPS.\n"
+msg2: .asciiz "Pemancar MMIO menampilkan karakter yang diketik.\n"
 
 .text
 main:

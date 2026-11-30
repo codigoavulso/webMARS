@@ -11,7 +11,7 @@
 
         .data
 cell:   .word 0
-m1:     .asciiz "bytes from low address: "
+m1:     .asciiz "bytes desde la dirección más baja: "
 sp:     .asciiz " "
         .text
         .globl main

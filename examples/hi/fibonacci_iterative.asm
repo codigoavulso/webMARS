@@ -2,7 +2,7 @@
 #पहले N नंबर प्रिंट करता है।
 
 .data
-ask: .asciiz "How many Fibonacci terms? "
+ask: .asciiz "fibonaci sreni ke kitane pada? "
 sep: .asciiz " "
 
 .text

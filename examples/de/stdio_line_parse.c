@@ -6,34 +6,34 @@ int main(void) {
   int line[64];
   int value[1] = {0};
 
-  puts("=== stdio line parse ===");
-  puts("Type a line that starts with an integer (example: 42 apples).");
+  puts("=== Zeilenanalyse mit stdio ===");
+  puts("Eine Zeile eingeben, die mit einer ganzen Zahl beginnt (Beispiel: 42 \xC4pfel).");
   printf("> ");
 
   //fgets gibt die Anzahl der gelesenen Bytes oder einen nicht positiven Wert am Ende der Eingabe zurück.
   int len = fgets(line, 64, stdin_fd);
   if (len <= 0) {
-    puts("Input ended before a line was read.");
+    puts("Eingabe endete vor dem Lesen einer Zeile.");
     return 0;
   }
 
   //sscanf gibt die Anzahl der erfolgreich konvertierten Felder zurück.
   if (sscanf(line, "%d", value) == 1) {
-    printf("Parsed integer: ");
+    printf("Gelesene Ganzzahl: ");
     print_int(value[0]);
     print_char(10);
   } else {
-    puts("No integer found at line start.");
+    puts("Keine Ganzzahl am Zeilenanfang.");
   }
 
   //Demonstrieren Sie ungetc, indem Sie ein Zeichen zweimal lesen.
-  puts("Now type one character:");
+  puts("Nun ein Zeichen eingeben:");
   int ch = fgetc(stdin_fd);
   if (ch != EOF) {
     //ungetc schiebt ein Byte zurück, sodass das nächste fgetc dasselbe Byte beobachtet.
     ungetc(ch, stdin_fd);
     int again = fgetc(stdin_fd);
-    printf("Read twice (same code expected): ");
+    printf("Zweimal gelesen (gleicher Code erwartet): ");
     print_int(ch);
     printf(" / ");
     print_int(again);

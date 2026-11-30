@@ -2,9 +2,9 @@
 #[ツール] > BHT シミュレーターを開き、接続します。
 
 .data
-msg0: .asciiz "\n=== Branch predictor demo ===\n"
-msg1: .asciiz "Running mixed taken/not-taken branches...\n"
-msg2: .asciiz "Done. Check precision in BHT Simulator.\n"
+msg0: .asciiz "\n=== Bunki yosoku no demo ===\n"
+msg1: .asciiz "Seiritsu suru bunki to seiritsu shinai bunki o jikko chu...\n"
+msg2: .asciiz "Kanryo. BHT shimyureta de yosoku seido o kakunin shite kudasai.\n"
 
 .text
 main:

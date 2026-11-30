@@ -2,9 +2,9 @@
 #Mở Công cụ > BHT Trình mô phỏng và kết nối.
 
 .data
-msg0: .asciiz "\n=== Branch predictor demo ===\n"
-msg1: .asciiz "Running mixed taken/not-taken branches...\n"
-msg2: .asciiz "Done. Check precision in BHT Simulator.\n"
+msg0: .asciiz "\n=== Minh hoa du doán re nhánh ===\n"
+msg1: .asciiz "Dang chay các nhánh duoc chon và không duoc chon...\n"
+msg2: .asciiz "Xong. Xem do chính xác trong bo mô phong BHT.\n"
 
 .text
 main:

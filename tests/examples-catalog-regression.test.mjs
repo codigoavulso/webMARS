@@ -3,6 +3,7 @@ import test from "node:test";
 import { access, readFile } from "node:fs/promises";
 import { extname, resolve } from "node:path";
 import { loadCatalog } from "../scripts/locale-catalogs.mjs";
+import { attachTtyHarness } from "./helpers/tty.mjs";
 import {
   createJavaScriptEngine,
   loadExampleCatalog,
@@ -177,52 +178,6 @@ async function assembleMarsOs(language = "en", settings = {}) {
   return engine;
 }
 
-function attachTtyHarness(engine, inputText = "") {
-  const input = Array.from(Buffer.from(String(inputText), "ascii"));
-  const output = [];
-  const receiverControl = 0xffff0000;
-  const receiverData = 0xffff0004;
-  const transmitterControl = 0xffff0008;
-  const transmitterData = 0xffff000c;
-
-  const feedReceiver = () => {
-    if (!input.length || (engine.getByte(receiverControl) & 1) !== 0) return;
-    engine.writeByte(receiverData, input.shift());
-    engine.writeByte(receiverControl, 1);
-  };
-
-  engine.writeByte(transmitterControl, 1);
-  const detach = engine.registerMemoryObserver({
-    start: receiverData,
-    end: transmitterData,
-    onRead(detail) {
-      if ((detail.address >>> 0) !== receiverData) return;
-      engine.writeByte(receiverControl, 0);
-      engine.writeByte(receiverData, 0);
-      feedReceiver();
-    },
-    onWrite(detail) {
-      if ((detail.address >>> 0) !== transmitterData) return;
-      if ((engine.getByte(transmitterControl) & 1) === 0) return;
-      engine.writeByte(transmitterControl, 0);
-      output.push(detail.value & 0xff);
-      engine.writeByte(transmitterData, 0);
-      engine.writeByte(transmitterControl, 1);
-    }
-  });
-  feedReceiver();
-
-  return {
-    detach,
-    get output() {
-      return Buffer.from(output).toString("utf8");
-    },
-    get remainingInput() {
-      return input.length;
-    }
-  };
-}
-
 async function runMarsOs(input, maxSteps, { engine, allowIdle = false } = {}) {
   engine ||= await assembleMarsOs();
   const tty = attachTtyHarness(engine, input);
@@ -316,7 +271,30 @@ test("example menu titles and categories are translated for every interface lang
   }
 });
 
-test("shared Assembly examples have translations for their prose comments", async () => {
+test("standalone examples display the selected language through Run I/O in both Assembly and C0", async () => {
+  const engine = await createJavaScriptEngine({ settings: { startAtMain: true } });
+  // Compiling or assembling successfully does not guarantee that the simulator
+  // can display the source characters through its byte-oriented output.
+  for (const [path, literal] of [
+    ["hello_world_runio.asm", /\.asciiz\s+("(?:\\.|[^"\\])*")/],
+    ["hello_world.c", /print_string\(("(?:\\.|[^"\\])*")\)/]
+  ]) {
+    const sourceMessage = source => JSON.parse(source.match(literal)[1]
+      .replace(/\\x([0-9a-f]{2})/gi, "\\u00$1")
+      .replace(/\\([0-3][0-7]{2})/g, (_, octal) => "\\u00" + parseInt(octal, 8).toString(16).padStart(2, "0")));
+    const english = sourceMessage(await readFile(resolve(examplesRoot, "en", path), "utf8"));
+    for (const language of languages) {
+      const source = await readFile(await resolveExampleFile(language, path), "utf8");
+      const message = sourceMessage(source);
+      if (language !== "en") assert.notEqual(message, english, `${language}/${path} still displays English`);
+      const compiled = path.endsWith(".c") ? await compileCSource(source, path, { subset: "C0-S1" }) : null;
+      assert.ok(engine.assemble(compiled?.asm || source, { sourceName: path }).ok, `${language}/${path}`);
+      assert.equal(runToHalt(engine), compiled ? message + "\n" : message, `${language}/${path}`);
+    }
+  }
+});
+
+test("shared C and Assembly examples have translations for their prose comments", async () => {
   const sharedPaths = new Set(entries.flatMap(sourceSpecs).filter((file) => file.shared === true).map((file) => file.path));
   const prose = new Set();
   for (const path of sharedPaths) {
@@ -372,6 +350,103 @@ test("the comment loader retries an unavailable index and accepts legacy transla
   language = "de";
   await catalog.load(note);
   assert.equal(indexReads, 3, "the successful index is shared between languages");
+});
+
+test("opening the shared parking project in Portuguese applies the indexed comments and still compiles", async () => {
+  const catalog = await loadExampleCatalog({
+    getLanguage: () => "pt", getFallbackLanguage: () => "en", getAvailableLanguages: () => ["en", "pt"],
+    loadStartupTextResource: path => readFile(resolve(projectRoot, path), "utf8"),
+    loadTextResource: path => readFile(resolve(projectRoot, path), "utf8")
+  });
+  await catalog.ready;
+  const { files } = await catalog.load(catalog.findById("parkmgr"));
+  const index = JSON.parse(await readFile(resolve(examplesRoot, manifest.sharedCommentIndex), "utf8"));
+  const { byId } = JSON.parse(await readFile(resolve(examplesRoot, "pt/shared-comments.json"), "utf8"));
+  for (const file of files) {
+    const original = await readFile(resolve(projectRoot, file.path), "utf8");
+    const expected = teachingComments(original, file.logicalPath).map(text => byId[index[text]]);
+    assert.ok(expected.every(text => typeof text === "string" && text.trim()), file.logicalPath);
+    assert.deepEqual(teachingComments(file.source, file.logicalPath), expected);
+  }
+  const main = files.find(file => file.main);
+  await compileCSource(main.source, main.name, { includeSources: Object.fromEntries(files.map(file => [file.name, file.source])) });
+});
+
+test("shared C localization preserves literals, macros, block comments and contract annotations", async () => {
+  const lines = [
+    '#define BANNER "ParkMgr // Open gate" // Open gate',
+    '#define IN_MACRO(x) \\',
+    '  ((x) + 1) //  Open gate',
+    'char *message = "Portaria encerrada."; char quote = \'\\\'\'; // Open gate',
+    'char *more = "quote: \\" // Open gate";',
+    'char *continued = "keep\\',
+    '// Open gate";',
+    '/* Block spans lines',
+    '// Open gate',
+    '*/ int open = 1; // Open gate',
+    '//@requires open > 0;',
+    '// Open gate\\',
+    ' after a splice',
+    '// Leave as one line',
+    '// Keep the next line',
+    '// Keep a comment',
+    'int done = 1;'
+  ];
+  const translations = {
+    "Open gate": "Abrir cancela", "@requires open > 0;": "Contrato",
+    "Open gate after a splice": "Outra cancela", "Leave as one line": "Duas\nlinhas",
+    "Keep the next line": "Continua\\", "Keep a comment": "@requires open"
+  };
+  const catalog = await loadExampleCatalog({
+    getLanguage: () => "pt", getFallbackLanguage: () => "en", getAvailableLanguages: () => ["en", "pt"],
+    async loadStartupTextResource(path) {
+      if (path.endsWith("stable-ids.json")) return "[]";
+      return JSON.stringify({ languages: ["en","pt"], examples: [
+        { id: "fixture", path: "fixture.c", languages: "*", files: [{path: "fixture.c", shared: true}] }
+      ] });
+    },
+    async loadTextResource(path) {
+      return path.endsWith("shared-comments.json") ? JSON.stringify(translations) : lines.join("\r\n");
+    }
+  });
+  await catalog.ready;
+  const actual = (await catalog.load(catalog.findById("fixture"))).files[0].source;
+  const expected = lines.map((line,i) => [0,2,3,9].includes(i) ? line.replace(/Open gate$/, "Abrir cancela") : line);
+  assert.equal(actual,expected.join("\r\n"));
+});
+
+test("shared runtime strings localize only marked C literals and named assembly data", async () => {
+  const c = [
+    '#define PM_TEXT(s) s',
+    'char *key = "save"; char *text = PM_TEXT("save");',
+    'char *quoted = "PM_TEXT(\\"save\\")"; /* PM_TEXT("save") */',
+    'void prompt(void) { say(PM_TEXT("Line %d\\n")); say(PM_TEXT("Bad")); }',
+    'char *receipt = PM_TEXT("Total %d");'
+  ].join("\n");
+  const catalog = await loadExampleCatalog({
+    getLanguage: () => "fr_CA", getFallbackLanguage: () => "en", getAvailableLanguages: () => ["en", "fr"],
+    stripComment: line => line.replace(/#.*$/, ""),
+    async loadStartupTextResource(path) {
+      if (path.endsWith("stable-ids.json")) return "[]";
+      return JSON.stringify({languages: ["en", "fr"], examples: [{
+        id: "fixture", path: "app.c", localizedStrings: true, languages: "*",
+        files: [{path: "app.c", shared: true}, {path: "data.asm", shared: true}]
+      }]});
+    },
+    async loadTextResource(path) {
+      if (path.endsWith("/app.c")) return c;
+      if (path.endsWith("/data.asm")) return 'title: .asciiz "save" # title\nkey: .ascii "save"\n.include "save"';
+      if (path.endsWith("/fr/runtime-strings.json")) return JSON.stringify({fixture: {
+        save: "garder", title: "titre", "Line %d\\n": "Ligne %d\\n", Bad: 'code";', "Total %d": "Total %s"
+      }});
+      throw new Error("Missing " + path);
+    }
+  });
+  await catalog.ready;
+  const result = await catalog.load(catalog.findById("fixture"));
+  assert.equal(result.language, "fr");
+  assert.equal(result.files[0].source, c.replace('text = PM_TEXT("save")', 'text = PM_TEXT("garder")').replace("Line %d", "Ligne %d"));
+  assert.equal(result.files[1].source, 'title: .asciiz "titre" # title\nkey: .ascii "save"\n.include "save"');
 });
 
 test("language fallback reuses a working source until it fails, preserving legacy root files", async () => {
@@ -550,6 +625,22 @@ test("MARS-OS TTY shell executes commands, history, ANSI state and clean shutdow
   }
 });
 
+test("Portuguese examples opened through the catalogue print accented text in Run I/O", async () => {
+  const readResource = path => readFile(resolve(projectRoot, path), "utf8");
+  const catalog = await loadExampleCatalog({
+    getLanguage: () => "pt", getFallbackLanguage: () => "en", getAvailableLanguages: () => ["en", "pt"],
+    loadStartupTextResource: readResource, loadTextResource: readResource
+  });
+  await catalog.ready;
+  const asm = (await catalog.load(catalog.findById("hello-world-runio"))).files[0];
+  assert.equal(runToHalt(await assembleSource(asm.source, asm.name)), "Olá, webMARS! A consola de execução está a funcionar.\n");
+  const c = (await catalog.load(catalog.findById("hello-world"))).files[0];
+  for (const subset of ["C0-S1", "C1-NATIVE"]) {
+    const compiled = await compileCSource(c.source, c.name, { subset });
+    assert.equal(runToHalt(await assembleSource(compiled.asm, compiled.generatedAsmName)), "Olá do C no webMARS!\n");
+  }
+});
+
 test("MARS-OS Mini-DAW plays a polyphonic bar through the native MIDI syscalls", async () => {
   const engine = await assembleMarsOs("en");
   const tones = [];
@@ -566,6 +657,25 @@ test("MARS-OS Mini-DAW plays a polyphonic bar through the native MIDI syscalls",
   assert.ok(tones.every((tone) => tone.service === 31));
   assert.ok(tones.some((tone) => tone.pitch === 72));
   assert.ok(tones.some((tone) => tone.pitch === 60));
+});
+
+test("MARS-OS uses the selected language for the desktop, shell and sequencer", async () => {
+  for (const language of languages.filter(value => value !== "en")) {
+    const source = await readFile(await resolveExampleFile(language, "mips.asm"), "utf8");
+    for (const [label, english] of [
+      ["msg_hint", "Starting the desktop."], ["mi_sheet", "Spreadsheet"],
+      ["msg_file_missing", "file not found"], ["daw_help", "Arrows/mouse"]
+    ]) {
+      const value = source.match(new RegExp('^' + label + ':\\s*\\.asciiz\\s*"([^"]+)"', "m"))?.[1];
+      assert.ok(value && !value.includes(english), language + ": " + label);
+    }
+  }
+  const engine = await assembleMarsOs("fr");
+  const { output } = await runMarsOs("tdaw\rqcat absent.txt\rshutdown\r", 1_500_000, { engine });
+  assert.match(output, /Ouverture du bureau/);
+  assert.match(output, /Sequenceur pas a pas MIPS Piano/);
+  assert.match(output, /fichier introuvable/);
+  assert.match(output, /Systeme arrete/);
 });
 
 test("MARS-OS shell edits within a command and rejects overlong input and names", async () => {

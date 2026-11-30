@@ -9,8 +9,8 @@
 # gli stessi bit in esadecimale.
 
         .data
-m1:     .asciiz "zero minus 5 = "
-m2:     .asciiz "invert bits of 5, add 1 = "
+m1:     .asciiz "zero meno 5 = "
+m2:     .asciiz "inverti i bit di 5 e aggiungi 1 = "
         .text
         .globl main
 main:

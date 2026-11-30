@@ -6,7 +6,7 @@ int main(void) {
   int number_box[1] = {0};
   int char_box[1] = {0};
 
-  puts("=== bases de consola stdio ===");
+  puts("=== Introducci\xF3n a la consola stdio ===");
   printf("Escribe un entero y pulsa Enter: ");
   // El scanf de consola espera un entero valido y devuelve un elemento.
   scanf("%d", number_box);
@@ -14,10 +14,10 @@ int main(void) {
   print_int(number_box[0]);
   print_char(10);
 
-  printf("Escribe un caracter visible y pulsa Enter: ");
+  printf("Escribe un car\341cter visible y pulsa Enter: ");
   // scanf_char guarda el código del carácter en char_box[0].
   scanf_char(char_box);
-  printf("Codigo del caracter: ");
+  printf("C\363digo del car\341cter: ");
   print_int(char_box[0]);
   print_char(10);
   printf("Eco con putchar: ");

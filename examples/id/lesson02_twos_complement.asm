@@ -8,8 +8,8 @@
 # dalam heksadesimal.
 
         .data
-m1:     .asciiz "zero minus 5 = "
-m2:     .asciiz "invert bits of 5, add 1 = "
+m1:     .asciiz "nol dikurangi 5 = "
+m2:     .asciiz "balik bit angka 5 lalu tambah 1 = "
         .text
         .globl main
 main:

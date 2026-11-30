@@ -3,10 +3,10 @@
 #เป็นฟังก์ชันลีฟ ดังนั้นจึงไม่จำเป็นต้องบันทึก $ra ลงในสแต็ก
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "Phasa aetsambli MIPS samrap webMARS"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "Khwam yao (src) = "
+msg1: .asciiz "\nKhokhwam thi khat lok: "
 
 .text
 main:

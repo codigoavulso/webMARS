@@ -2,9 +2,9 @@
 #افتح الأدوات > BHT المحاكي واتصل.
 
 .data
-msg0: .asciiz "\n=== Branch predictor demo ===\n"
-msg1: .asciiz "Running mixed taken/not-taken branches...\n"
-msg2: .asciiz "Done. Check precision in BHT Simulator.\n"
+msg0: .asciiz "\n=== Tajribat mutanabbi' al-tafaru' ===\n"
+msg1: .asciiz "Tanfidh furuu' ma'khudha wa-ghayr ma'khudha...\n"
+msg2: .asciiz "Intaha. Tahaqqaq min al-diqqa fi BHT Simulator.\n"
 
 .text
 main:

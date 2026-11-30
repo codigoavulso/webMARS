@@ -11,7 +11,7 @@
 
         .data
 cell:   .word 0
-m1:     .asciiz "bytes from low address: "
+m1:     .asciiz "các byte tu dia chi thap: "
 sp:     .asciiz " "
         .text
         .globl main

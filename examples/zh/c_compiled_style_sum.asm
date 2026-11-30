@@ -2,7 +2,7 @@
 #模拟堆栈上的常见序言/结尾和局部变量。
 
 .data
-msg0: .asciiz "Result sumSquares(3,7) = "
+msg0: .asciiz "sumSquares (3,7) de jie guo = "
 
 .text
 main:

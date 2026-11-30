@@ -7,8 +7,8 @@
 # 分岐を遅らせて、`beq` を通り過ぎて PC を観察します。 2 つの入力値を交換し、新しい宛先を比較します。
 
         .data
-lo:     .asciiz "a is smaller"
-hi:     .asciiz "a is not smaller"
+lo:     .asciiz "a no ho ga chiisai"
+hi:     .asciiz "a no ho ga chiisai to wa ienai"
         .text
         .globl main
 main:

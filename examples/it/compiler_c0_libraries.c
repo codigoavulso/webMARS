@@ -11,15 +11,15 @@ int main(void) {
   rand_t b = init_rand(17);
   string rendered = string_join("hex=", int2hex(*parsed));   //int2hex formatta il numero nel modo in cui lo mostra il debugger
 
-  print("Parsed and formatted: ");
+  print("Valore analizzato e formattato: ");
   print(rendered);
   printchar('\n');
 
-  print("Token count: ");
+  print("Numero di token: ");
   printint(num_tokens("alpha beta gamma"));   //la libreria di analisi divide il testo senza il lavoro manuale del puntatore
   printchar('\n');
 
-  print("Deterministic rand: ");
+  print("Generazione casuale deterministica: ");
   printbool(rand(a) == rand(b));
   printchar('\n');
   return 0;

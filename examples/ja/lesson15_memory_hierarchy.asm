@@ -10,8 +10,8 @@
 
         .data
 buf:    .word 0:256
-m1:     .asciiz "stride 1 sum = "
-m2:     .asciiz "stride 16 sum = "
+m1:     .asciiz "Kankaku 1 no gokei = "
+m2:     .asciiz "Kankaku 16 no gokei = "
         .text
         .globl main
 main:

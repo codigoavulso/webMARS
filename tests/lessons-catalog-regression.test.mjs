@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile, readdir, access } from "node:fs/promises";
 import { resolve } from "node:path";
-import { createJavaScriptEngine, projectRoot } from "./helpers/engines.mjs";
+import { createJavaScriptEngine, loadScripts, projectRoot } from "./helpers/engines.mjs";
 
 const examplesRoot = resolve(projectRoot, "examples");
 const manifest = JSON.parse((await readFile(resolve(examplesRoot, "examples.json"), "utf8")).replace(/^﻿/, ""));
@@ -20,8 +20,6 @@ function runToHalt(engine, maxSteps = 200000) {
   return output;
 }
 
-// Lessons live under a per-language folder; only their commentary is
-// translated, so every localized copy has to print the same result.
 async function resolveLesson(language, fileName) {
   const localized = resolve(examplesRoot, language, fileName);
   try {
@@ -39,7 +37,13 @@ async function runLesson(language, fileName) {
   });
   const assembled = engine.assemble(source, { sourceName: fileName });
   assert.equal(assembled.ok, true, `${language}/${fileName} did not assemble.`);
-  return runToHalt(engine);
+  return { source, output: runToHalt(engine) };
+}
+
+function outputLabels(source, parseStringLiteral) {
+  const declarations = /^\s*(\w+):\s*\.asciiz\s*("(?:\\.|[^"\\])*")/gm;
+  return new Map(Array.from(source.matchAll(declarations), ([, label, literal]) =>
+    [label, parseStringLiteral(literal)]));
 }
 
 test("the lesson series is numbered, ordered and complete", () => {
@@ -132,10 +136,27 @@ test("every lesson halts on its own and prints its result", async () => {
     "lesson15_memory_hierarchy.asm": /stride 1 sum = 0[\s\S]*stride 16 sum = 0/
   };
 
+  const { WebMarsModules } = await loadScripts(["assets/js/app-modules/00-mips-assembly.js"]);
+  const { parseStringLiteral } = WebMarsModules.createMipsAssembly({});
   for (const entry of lessons) {
+    const original = await runLesson("en", entry.path);
+    assert.match(original.output, expected[entry.path], entry.path);
+    const englishLabels = [...outputLabels(original.source, parseStringLiteral)]
+      .filter(([, text]) => text.trim())
+      .sort((a, b) => b[1].length - a[1].length);
     for (const language of entry.languages === "*" ? manifest.languages : entry.languages) {
-      const output = await runLesson(language, entry.path);
-      assert.match(output, expected[entry.path], `${language}/${entry.path} printed:\n${output}`);
+      if (language === "en") continue;
+      const { source, output } = await runLesson(language, entry.path);
+      const labels = outputLabels(source, parseStringLiteral);
+      // These lessons prefix each result line with at most one data label.
+      // Only that prefix varies; the numbers, selected branch and line order must match.
+      const translated = original.output.split("\n").map(line => {
+        const prefix = englishLabels.find(([, text]) => line.startsWith(text));
+        if (!prefix) return line;
+        assert.ok(labels.has(prefix[0]), `${language}/${entry.path}: ${prefix[0]}`);
+        return labels.get(prefix[0]) + line.slice(prefix[1].length);
+      }).join("\n");
+      assert.equal(output, translated, `${language}/${entry.path}`);
     }
   }
 });

@@ -4,9 +4,9 @@
 #Vẽ một thanh ngang chuyển động với màu sắc thay đổi.
 
 .data
-msg0: .asciiz "\n=== Bitmap Display demo ===\n"
-msg1: .asciiz "Open Tools > Bitmap Display and connect to MIPS.\n"
-msg2: .asciiz "Drawing animated color bars at 0x10010000...\n"
+msg0: .asciiz "\n=== Minh hoa màn hình bitmap ===\n"
+msg1: .asciiz "Mo màn hình bitmap trong Công cu roi ket noi voi MIPS.\n"
+msg2: .asciiz "Dang ve các thanh màu chuyen dong tai 0x10010000...\n"
 
 .text
 main:

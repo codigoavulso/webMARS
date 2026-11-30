@@ -3,7 +3,7 @@
 #Nguyên nhân, EPC và BadVAddr, bỏ qua hướng dẫn lỗi và trả về với ERET.
 
 .data
-recovered:     .asciiz "Recovered from the exception.\n"
+recovered:     .asciiz "Dã tiep tuc sau ngoai le.\n"
 cause_label:   .asciiz "Cause: "
 epc_label:     .asciiz "EPC: "
 badvaddr_label:.asciiz "BadVAddr: "

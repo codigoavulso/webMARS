@@ -3,10 +3,10 @@
 #वे लीफ फ़ंक्शन हैं, इसलिए उन्हें स्टैक पर $ra को सहेजने की आवश्यकता नहीं है।
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "webMARS ke liye MIPS assembly"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "lamba'i(src) = "
+msg1: .asciiz "\npratilipi patha: "
 
 .text
 main:

@@ -4,7 +4,7 @@
 
 int main(void) {
   int values[6] = {3, 5, 8, 2, 11, 13};   //Das Array befindet sich im Hauptrahmen
-  print_string("sum=");
+  print_string("Summe=");
   print_int(array_sum(values, 6));   //Das Array wird als Adresse übergeben und nicht kopiert
   print_char(10);
   print_string("max=");

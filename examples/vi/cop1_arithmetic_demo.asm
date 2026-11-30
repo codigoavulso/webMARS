@@ -9,9 +9,9 @@ right:         .double 2.25
 stored_sum:    .space 8
 round_source:  .float 1.6
 sum_label:     .asciiz "1.5 + 2.25 = "
-compare_true:  .asciiz "1.5 is less than 2.25\n"
-compare_false: .asciiz "Unexpected comparison result\n"
-round_label:   .asciiz "1.6 rounded with the default FCSR mode = "
+compare_true:  .asciiz "1.5 nho hon 2.25\n"
+compare_false: .asciiz "Ket qua so sánh ngoài du kien\n"
+round_label:   .asciiz "1.6 làm tròn theo che do FCSR mac dinh = "
 newline:       .asciiz "\n"
 
 .text

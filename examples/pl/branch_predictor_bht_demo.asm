@@ -2,9 +2,9 @@
 #Otwórz Narzędzia > BHT Symulator i połącz się.
 
 .data
-msg0: .asciiz "\n=== Branch predictor demo ===\n"
-msg1: .asciiz "Running mixed taken/not-taken branches...\n"
-msg2: .asciiz "Done. Check precision in BHT Simulator.\n"
+msg0: .asciiz "\n=== Przewidywanie skoków ===\n"
+msg1: .asciiz "Wykonywanie skoków podjetych i niepodjetych...\n"
+msg2: .asciiz "Gotowe. Sprawdz trafnosc w symulatorze BHT.\n"
 
 .text
 main:

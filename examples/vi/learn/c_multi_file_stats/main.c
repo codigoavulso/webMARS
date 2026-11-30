@@ -4,7 +4,7 @@
 
 int main(void) {
   int values[6] = {3, 5, 8, 2, 11, 13};   //mảng nằm trong khung chính
-  print_string("sum=");
+  print_string("tong=");
   print_int(array_sum(values, 6));   //mảng được truyền dưới dạng địa chỉ, không được sao chép
   print_char(10);
   print_string("max=");

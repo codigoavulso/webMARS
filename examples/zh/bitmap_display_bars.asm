@@ -4,9 +4,9 @@
 #绘制一条颜色不断变化的移动水平条。
 
 .data
-msg0: .asciiz "\n=== Bitmap Display demo ===\n"
-msg1: .asciiz "Open Tools > Bitmap Display and connect to MIPS.\n"
-msg2: .asciiz "Drawing animated color bars at 0x10010000...\n"
+msg0: .asciiz "\n=== wei tu xian shi yan shi ===\n"
+msg1: .asciiz "zai gong ju cai dan da kai wei tu xian shi qi bing lian jie dao MIPS.\n"
+msg2: .asciiz "zheng zai de zhi 0x10010000 hui zhi dong tai cai tiao...\n"
 
 .text
 main:

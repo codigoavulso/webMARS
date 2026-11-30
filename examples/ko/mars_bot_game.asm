@@ -5,13 +5,13 @@
 #t = 트레일 토글, x = 중지, q = 종료
 
 .data
-intro0: .asciiz "\n=== Mars Bot demo ===\n"
-intro1: .asciiz "Commands: w/a/s/d move, t toggle trail, x stop, q quit\n"
-prompt: .asciiz "Command> "
+intro0: .asciiz "\n=== Mars Bot yeje ===\n"
+intro1: .asciiz "w/a/s/d idong, t jachwi jeonhwan, x jeongji, q jonglyo\n"
+prompt: .asciiz "myeonglyeong> "
 posX:   .asciiz "  X="
 posY:   .asciiz " Y="
-trailOn:.asciiz "Trail ON\n"
-trailOff:.asciiz "Trail OFF\n"
+trailOn:.asciiz "jachwi kyeojim\n"
+trailOff:.asciiz "jachwi kkeojim\n"
 nl:     .asciiz "\n"
 
 .text

@@ -12,15 +12,15 @@
 
 .data
 #یہ ماڈیول صارف کا سامنا کرنے والے تاروں کا مالک ہے۔ مددگار ماڈیول اپنے نجی ڈیٹا/کوڈ کے مالک ہیں۔
-title:         .asciiz "\n=== Multi-file number analyzer ===\n"
-hint:          .asciiz "This example uses 3 separate files assembled together.\n"
-prompt:        .asciiz "Enter a number [1..100] (0 to exit): "
-invalid_msg:   .asciiz "Please enter a value between 1 and 100.\n"
-result_prefix: .asciiz "Number "
-parity_prefix: .asciiz " is "
-prime_yes_msg: .asciiz " and it is prime.\n"
-prime_no_msg:  .asciiz " and it is not prime.\n"
-goodbye_msg:   .asciiz "Bye!\n"
+title:         .asciiz "\n=== Kai fileon se adad ka tajziya ===\n"
+hint:          .asciiz "Is misaal mein teen filein aik sath assemble hoti hain.\n"
+prompt:        .asciiz "Adad den [1..100] (nikalne ke liye 0): "
+invalid_msg:   .asciiz "1 aur 100 ke darmiyan qeemat den.\n"
+result_prefix: .asciiz "Adad "
+parity_prefix: .asciiz " hai "
+prime_yes_msg: .asciiz " aur awwali adad hai.\n"
+prime_no_msg:  .asciiz " aur awwali adad nahin hai.\n"
+goodbye_msg:   .asciiz "Khuda hafiz!\n"
 
 .text
 .globl main

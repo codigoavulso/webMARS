@@ -9,9 +9,9 @@
 #Il programma decodifica il codice di scansione e visualizza il valore del tasto premuto (0..f).
 
 .data
-msg0:   .asciiz "\n=== Digital Lab Sim demo ===\n"
-msg1:   .asciiz "Open Tools > Digital Lab Sim and click keypad buttons.\n"
-msg2:   .asciiz "Displaying pressed key value (0..f) on 7-segment.\n"
+msg0:   .asciiz "\n=== Laboratorio digitale ===\n"
+msg1:   .asciiz "Apri il laboratorio digitale da Strumenti e fai clic sui tasti.\n"
+msg2:   .asciiz "Il visore a 7 segmenti mostra il tasto premuto (0..f).\n"
 segmap: .byte 0x3f,0x06,0x5b,0x4f,0x66,0x6d,0x7d,0x07,0x7f,0x6f,0x77,0x7c,0x39,0x5e,0x79,0x71
 
 .text

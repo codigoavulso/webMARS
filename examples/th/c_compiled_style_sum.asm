@@ -2,7 +2,7 @@
 #จำลองอารัมภบท/บทส่งท้ายทั่วไปและตัวแปรท้องถิ่นบนสแต็ก
 
 .data
-msg0: .asciiz "Result sumSquares(3,7) = "
+msg0: .asciiz "Phon khong sumSquares(3,7) = "
 
 .text
 main:

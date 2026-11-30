@@ -11,8 +11,8 @@
 
         .data
 m1:     .asciiz "5 << 3 = "
-m2:     .asciiz "-16 >> 2 arithmetic = "
-m3:     .asciiz "-16 >> 2 logical    = "
+m2:     .asciiz "-16 >> 2 arithmetisch = "
+m3:     .asciiz "-16 >> 2 logisch = "
         .text
         .globl main
 main:

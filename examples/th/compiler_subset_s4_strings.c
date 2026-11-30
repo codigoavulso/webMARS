@@ -7,12 +7,12 @@ int main(void) {
   string joined = string_join("web", string_fromchar(suffix));   //สตริงถูกสร้างขึ้นในฮีป ไม่ใช่ในรีจิสเตอร์
   bool matches = string_equal(joined, "webM");   //การเปรียบเทียบข้อความหมายถึงการเปรียบเทียบไบต์ต่อไบต์
 
-  print("Joined string: ");
+  print("Satring thi to kan: ");
   print(joined);
   printchar('!');
   printchar('\n');
 
-  print("Matches expected: ");
+  print("Trong tam thi khat: ");
   printbool(matches);   //บูลยังคงเป็นคำ: 0 หรือ 1
   printchar('\n');
   return 0;

@@ -2,9 +2,9 @@
 # Abra Ferramentas > BHT Simulator e ligue a MIPS.
 
 .data
-msg0: .asciiz "\n=== Branch predictor demo ===\n"
-msg1: .asciiz "Running mixed taken/not-taken branches...\n"
-msg2: .asciiz "Done. Check precision in BHT Simulator.\n"
+msg0: .asciiz "\n=== Demonstração do preditor de saltos ===\n"
+msg1: .asciiz "A executar saltos tomados e não tomados...\n"
+msg2: .asciiz "Concluído. Consulta a precisão no simulador BHT.\n"
 
 .text
 main:

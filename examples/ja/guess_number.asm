@@ -3,11 +3,11 @@
 #$s0 はシステムコール全体で秘密を保持します。 $s1 は、ループ反復全体の試行をカウントします。
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== Kazuate gemu ===\n"
+prompt:     .asciiz "Yoso shita kazu o nyuryoku (1..100): "
+lowMsg:     .asciiz "Chisasugimasu!\n"
+highMsg:    .asciiz "Okisugimasu!\n"
+winMsg:     .asciiz "Seikai! Shiko kaisu: "
 newline:    .asciiz "\n"
 
 .text

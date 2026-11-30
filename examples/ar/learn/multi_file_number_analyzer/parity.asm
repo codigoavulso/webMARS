@@ -3,8 +3,8 @@
 #الإخراج: $v0 = عنوان الرسالة "الزوجية" أو "الفردية"
 
 .data
-even_msg: .asciiz "even"
-odd_msg:  .asciiz "odd"
+even_msg: .asciiz "zawji"
+odd_msg:  .asciiz "fardi"
 
 .text
 .globl get_parity_message

@@ -8,7 +8,7 @@
 
         .data
 cell:   .word 0, 0, 0
-m1:     .asciiz "read back: "
+m1:     .asciiz "Yomimodoshita atai: "
 sp:     .asciiz " "
         .text
         .globl main

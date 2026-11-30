@@ -3,10 +3,10 @@
 #Itu adalah fungsi daun, jadi tidak perlu menyimpan $ra di stack.
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "Bahasa rakitan MIPS untuk webMARS"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "Panjang(src) = "
+msg1: .asciiz "\nTeks salinan: "
 
 .text
 main:

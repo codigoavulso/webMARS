@@ -2,7 +2,7 @@
 //Kompilator obniża te pomocniki do tych samych wywołań systemowych MIPS print używanych przez Assembly.
 int main(void) {
   //Literały łańcuchowe są emitowane w segmencie danych z końcowym bajtem zerowym.
-  print_string("Hello from C on webMARS!");
+  print_string("Witaj z jezyka C w webMARS!");
   //ASCII 10 to przesunięcie wiersza; print_char emituje dokładnie jeden znak.
   print_char(10);
   //Powrót z głównego staje się czystym wyjściem z programu.

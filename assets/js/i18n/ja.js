@@ -3,6 +3,10 @@
   if (!i18n || typeof i18n.registerLanguage !== "function") return;
 
   i18n.registerLanguage("ja",{
+    "ParkMgr parking garage on the DOS TTY": "DOS 風 TTY で動く ParkMgr 駐車場管理",
+    "A member designator requires a struct initializer.": "メンバー指示子には構造体の初期化子が必要です。",
+    "Designated array initialization exceeds the compiler limit of 65536 scalar slots.": "配列の指示付き初期化がコンパイラの上限であるスカラー要素 65536 個を超えています。",
+    "A scalar initializer cannot contain a designator.": "スカラーの初期化子に指示子を含めることはできません。",
     "Sessions with reports": "レポートのあるセッション",
     "Activity reported in the selected period, including sessions started earlier.": "以前に開始したセッションも含め、選択期間中に報告されたアクティビティ。",
     "Partial activity data: {count} older reports have no interval detail.": "アクティビティデータの一部が不完全です。古いレポート {count} 件には時間帯別の詳細がありません。",

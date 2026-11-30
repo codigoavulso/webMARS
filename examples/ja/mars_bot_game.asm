@@ -5,13 +5,13 @@
 #t = トレイルを切り替え、x = 停止、q = 終了
 
 .data
-intro0: .asciiz "\n=== Mars Bot demo ===\n"
-intro1: .asciiz "Commands: w/a/s/d move, t toggle trail, x stop, q quit\n"
-prompt: .asciiz "Command> "
+intro0: .asciiz "\n=== Mars Bot no demo ===\n"
+intro1: .asciiz "w/a/s/d ido, t kiseki kirikae, x teishi, q shuryo\n"
+prompt: .asciiz "Komando> "
 posX:   .asciiz "  X="
 posY:   .asciiz " Y="
-trailOn:.asciiz "Trail ON\n"
-trailOff:.asciiz "Trail OFF\n"
+trailOn:.asciiz "Kiseki on\n"
+trailOff:.asciiz "Kiseki ofu\n"
 nl:     .asciiz "\n"
 
 .text

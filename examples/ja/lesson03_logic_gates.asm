@@ -7,9 +7,9 @@
 # 3 つの結果を 16 進数で比較し、マスク `0xF0` を使用して次の 4 ビットのグループを処理してみます。
 
         .data
-ma:     .asciiz "AND keeps the low nibble: "
-mo:     .asciiz "OR sets the low nibble:   "
-mx:     .asciiz "XOR flips the low nibble: "
+ma:     .asciiz "AND wa kai 4 bitto o nokosu: "
+mo:     .asciiz "OR wa kai 4 bitto o 1 ni suru:   "
+mx:     .asciiz "XOR wa kai 4 bitto o hanten suru: "
         .text
         .globl main
 main:

@@ -3,11 +3,11 @@
 #$s0 mantiene il segreto tra le chiamate di sistema; $s1 conta i tentativi tra le iterazioni del ciclo.
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== Indovina il numero ===\n"
+prompt:     .asciiz "Inserisci un numero (1..100): "
+lowMsg:     .asciiz "Troppo basso!\n"
+highMsg:    .asciiz "Troppo alto!\n"
+winMsg:     .asciiz "Giusto! Numero di tentativi: "
 newline:    .asciiz "\n"
 
 .text

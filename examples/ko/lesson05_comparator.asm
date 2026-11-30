@@ -7,8 +7,8 @@
 # 지연 분기를 사용하여 `beq`를 지나서 PC를 관찰하세요. 두 입력 값을 교환하고 새 대상을 비교합니다.
 
         .data
-lo:     .asciiz "a is smaller"
-hi:     .asciiz "a is not smaller"
+lo:     .asciiz "aga deo jag-eum"
+hi:     .asciiz "aga deo jagji anh-eum"
         .text
         .globl main
 main:

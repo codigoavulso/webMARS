@@ -4,7 +4,7 @@
 
 .data
 #.asciiz, sistem çağrısı 4'ün gerektirdiği sıfır sonlandırıcının takip ettiği karakterleri saklar.
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "Merhaba, webMARS! Çalistirma konsolu çalisiyor.\n"
 
 .text
 main:

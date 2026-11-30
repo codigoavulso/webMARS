@@ -46,8 +46,6 @@ sh_running: .word 0
 sh_sum_low_col:  .word 0
 sh_sum_high_col: .word 0
 
-sheet_err_text: .asciiz "   #ERR"
-
 .text
 
 # ------------------------------------------------------------

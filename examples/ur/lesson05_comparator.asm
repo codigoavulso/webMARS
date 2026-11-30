@@ -10,8 +10,8 @@
 # کریں اور نئی منزل کا موازنہ کریں۔
 
         .data
-lo:     .asciiz "a is smaller"
-hi:     .asciiz "a is not smaller"
+lo:     .asciiz "a chhota hai"
+hi:     .asciiz "a chhota nahin hai"
         .text
         .globl main
 main:

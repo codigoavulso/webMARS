@@ -8,7 +8,7 @@
 # รับชม `$sp` ก่อนจอง ระหว่างสองร้าน และหลังวางจำหน่าย ค่าสุดท้ายควรตรงกับค่าเริ่มต้น
 
         .data
-m1:     .asciiz "restored: "
+m1:     .asciiz "Ku khuen laeo: "
 sp2:    .asciiz " "
         .text
         .globl main

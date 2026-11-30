@@ -2,7 +2,7 @@
 #پہلے N نمبر پرنٹ کرتا ہے۔
 
 .data
-ask: .asciiz "How many Fibonacci terms? "
+ask: .asciiz "Fibonacci ke kitne arkaan chahiyen? "
 sep: .asciiz " "
 
 .text

@@ -4,7 +4,7 @@
 
 .data
 # .asciiz reserva também o byte zero que termina a string.
-msg: .asciiz "Hello, webMARS! Run I/O is working.\n"
+msg: .asciiz "Olá, webMARS! A consola de execução está a funcionar.\n"
 
 .text
 main:

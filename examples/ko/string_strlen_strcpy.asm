@@ -3,10 +3,10 @@
 #이는 리프 함수이므로 스택에 $ra를 저장할 필요가 없습니다.
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "webMARS-yong MIPS eosembeulli"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "gil-i(src) = "
+msg1: .asciiz "\nbogsahan tegseuteu: "
 
 .text
 main:

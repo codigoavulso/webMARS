@@ -3,8 +3,8 @@
 #出力: $v0 = 「偶数」または「奇数」メッセージのアドレス
 
 .data
-even_msg: .asciiz "even"
-odd_msg:  .asciiz "odd"
+even_msg: .asciiz "gusu"
+odd_msg:  .asciiz "kisu"
 
 .text
 .globl get_parity_message

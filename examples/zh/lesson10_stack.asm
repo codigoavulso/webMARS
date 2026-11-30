@@ -7,7 +7,7 @@
 # 预订前、两店期间、发售后请观看`$sp`。其最终值应与其初始值一致。
 
         .data
-m1:     .asciiz "restored: "
+m1:     .asciiz "hui fu de zhi:  "
 sp2:    .asciiz " "
         .text
         .globl main

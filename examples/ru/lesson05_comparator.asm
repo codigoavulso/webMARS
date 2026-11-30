@@ -10,8 +10,8 @@
 # входных значения и сравните новый пункт назначения.
 
         .data
-lo:     .asciiz "a is smaller"
-hi:     .asciiz "a is not smaller"
+lo:     .asciiz "a men'se"
+hi:     .asciiz "a ne men'se"
         .text
         .globl main
 main:

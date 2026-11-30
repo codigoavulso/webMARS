@@ -11,15 +11,15 @@ int main(void) {
   rand_t b = init_rand(17);
   string rendered = string_join("hex=", int2hex(*parsed));   //int2hex は、デバッガーが表示する方法で数値をフォーマットします。
 
-  print("Parsed and formatted: ");
+  print("Kaiseki shite seikei shita atai: ");
   print(rendered);
   printchar('\n');
 
-  print("Token count: ");
+  print("Tokun su: ");
   printint(num_tokens("alpha beta gamma"));   //解析ライブラリは、手動によるポインタ作業を行わずにテキストを分割します。
   printchar('\n');
 
-  print("Deterministic rand: ");
+  print("Ketteiteki na ransu: ");
   printbool(rand(a) == rand(b));
   printchar('\n');
   return 0;

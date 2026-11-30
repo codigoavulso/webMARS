@@ -10,9 +10,9 @@
 # Maske `0xF0`, um die nächste Gruppe von vier Bits zu bearbeiten.
 
         .data
-ma:     .asciiz "AND keeps the low nibble: "
-mo:     .asciiz "OR sets the low nibble:   "
-mx:     .asciiz "XOR flips the low nibble: "
+ma:     .asciiz "AND behält die unteren 4 Bits: "
+mo:     .asciiz "OR setzt die unteren 4 Bits:   "
+mx:     .asciiz "XOR kehrt die unteren 4 Bits um: "
         .text
         .globl main
 main:

@@ -1,4 +1,4 @@
-# webMARS Code Architecture (v0.8.2)
+# webMARS Code Architecture (v0.8.3)
 
 webMARS is a static browser application. An ES module owns startup and
 composes the existing browser scripts in stages. The domain components
@@ -77,6 +77,7 @@ flowchart TB
     repository["20-project-repository.js<br/>IndexedDB project records"]
     projectmanager["21-project-manager.js<br/>unified project manager"]
     compiler["17-mini-c-compiler.js<br/>compilation coordinator"]
+    preprocessor["17-mini-c-preprocessor.js"]
     syntax["17-mini-c-syntax.js<br/>tokenizer and parser"]
     codegen["17-mini-c-codegen.js<br/>MIPS emission"]
     compileriface["17-mini-c-interface.js<br/>metadata and lazy loader"]
@@ -140,6 +141,7 @@ flowchart TB
   compileriface -. "on demand" .-> compiler
   runtime --> startup
   runtime --> engine
+  compiler --> preprocessor
   compiler --> syntax
   compiler --> codegen
   tools --> engine
@@ -191,9 +193,12 @@ what currently does.
 - **Must not**: depend on UI state or on the engine's *runtime* state. It emits
   assembly text; the engine assembles it like any other source.
 - `17-mini-c-interface.js` owns the shared template and filename helpers.
-  It requests the compiler through the startup adapter. The lazy stage
-  constructs the tokenizer and parser from `17-mini-c-syntax.js` and the
-  emitter from `17-mini-c-codegen.js`. All three ship in one lazy release script.
+  It requests the compiler through the startup adapter. The lazy release script
+  bundles the coordinator with the preprocessor, tokenizer and parser
+  (`17-mini-c-syntax.js`), and MIPS emitter (`17-mini-c-codegen.js`).
+- The coordinator creates one C1-NATIVE preprocessor per compilation. Included
+  files share the macro definitions in scope at their inclusion point. Each
+  file tracks its own conditional groups and source locations.
 - `19-mini-c-workspace.js` loads the shared library catalogue once per
   workspace and resolves includes from the current project and open editor
   buffers. It supplies the sources and compiler preferences to the lazy
@@ -313,6 +318,7 @@ The separate Mini-C stage runs only when a compilation is requested.
 | `15-help-resources.js` | Help sections, localized reference caching and resource paths. |
 | `17-mini-c-compiler.js` | Mini-C/C0 and C1-NATIVE compilation coordinator and public compiler API. |
 | `17-mini-c-interface.js` | Shared compiler metadata and entry to the lazy stage. |
+| `17-mini-c-preprocessor.js` | C1-NATIVE macro expansion, conditional directives and macro-expanded header names. |
 | `17-mini-c-syntax.js` | Mini-C tokenization and parsing. |
 | `17-mini-c-codegen.js` | MIPS emission for Mini-C programs. |
 | `19-mini-c-workspace.js` | Global library loading and cache, include resolution across project and editor files, and compile result formatting. |
@@ -375,7 +381,7 @@ further parts of that orchestration:
 
 Names such as `core/syscalls` or `runtime/session` may be useful conceptual
 boundaries for future extraction, but they are not directories or modules in
-the v0.8.2 tree.
+the v0.8.3 tree.
 
 ## Theming
 

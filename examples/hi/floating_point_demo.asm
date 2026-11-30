@@ -2,8 +2,8 @@
 #IEEE-754 बिट पैटर्न को $f12 में लिखता है और उन्हें फ़्लोट मान के रूप में प्रिंट करता है।
 
 .data
-title:  .asciiz "\n=== Floating-point demo ===\n"
-label:  .asciiz "Value in $f12 = "
+title:  .asciiz "\n=== cala bindu ka udaharana ===\n"
+label:  .asciiz "$f12 mem mana = "
 nl:     .asciiz "\n"
 values: .word 0x00000000, 0x3f800000, 0x40490fdb, 0xbf800000, 0x41200000, 0xc1200000   #कच्चा IEEE 754 बिट पैटर्न, दशमलव संख्या नहीं
 

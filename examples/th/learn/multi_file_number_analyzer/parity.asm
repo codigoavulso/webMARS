@@ -3,8 +3,8 @@
 #เอาท์พุต: $v0 = ที่อยู่ของข้อความ "คู่" หรือ "คี่"
 
 .data
-even_msg: .asciiz "even"
-odd_msg:  .asciiz "odd"
+even_msg: .asciiz "lekh khu"
+odd_msg:  .asciiz "lekh khi"
 
 .text
 .globl get_parity_message

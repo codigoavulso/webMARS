@@ -3,10 +3,10 @@
 #إنها وظائف طرفية، لذا فهي لا تحتاج إلى حفظ $ra على المكدس.
 
 .data
-src: .asciiz "MIPS assembly for webMARS"
+src: .asciiz "Lughat tajmi MIPS li-webMARS"
 dst: .space 128
-msg0: .asciiz "Length(src) = "
-msg1: .asciiz "\nCopied text: "
+msg0: .asciiz "Tul(src) = "
+msg1: .asciiz "\nAl-nass al-mansukh: "
 
 .text
 main:

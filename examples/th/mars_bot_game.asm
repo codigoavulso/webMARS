@@ -5,13 +5,13 @@
 #t = เส้นทางสลับ, x = หยุด, q = ออก
 
 .data
-intro0: .asciiz "\n=== Mars Bot demo ===\n"
-intro1: .asciiz "Commands: w/a/s/d move, t toggle trail, x stop, q quit\n"
-prompt: .asciiz "Command> "
+intro0: .asciiz "\n=== Satit Mars Bot ===\n"
+intro1: .asciiz "w/a/s/d khlueanthi, t poet/pit roi, x yut, q ok\n"
+prompt: .asciiz "Khamsang> "
 posX:   .asciiz "  X="
 posY:   .asciiz " Y="
-trailOn:.asciiz "Trail ON\n"
-trailOff:.asciiz "Trail OFF\n"
+trailOn:.asciiz "Poet roi laeo\n"
+trailOff:.asciiz "Pit roi laeo\n"
 nl:     .asciiz "\n"
 
 .text

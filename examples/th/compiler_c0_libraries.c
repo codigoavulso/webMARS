@@ -11,15 +11,15 @@ int main(void) {
   rand_t b = init_rand(17);
   string rendered = string_join("hex=", int2hex(*parsed));   //int2hex จัดรูปแบบตัวเลขตามที่ดีบักเกอร์แสดง
 
-  print("Parsed and formatted: ");
+  print("Yaek lae chat rupbaep laeo: ");
   print(rendered);
   printchar('\n');
 
-  print("Token count: ");
+  print("Chamnuan token: ");
   printint(num_tokens("alpha beta gamma"));   //ไลบรารีการแยกวิเคราะห์แยกข้อความโดยไม่ต้องใช้ตัวชี้แบบแมนนวล
   printchar('\n');
 
-  print("Deterministic rand: ");
+  print("Kha sum thi thamsam dai: ");
   printbool(rand(a) == rand(b));
   printchar('\n');
   return 0;

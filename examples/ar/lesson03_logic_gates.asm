@@ -9,9 +9,9 @@
 # المكونة من أربع بتات.
 
         .data
-ma:     .asciiz "AND keeps the low nibble: "
-mo:     .asciiz "OR sets the low nibble:   "
-mx:     .asciiz "XOR flips the low nibble: "
+ma:     .asciiz "AND yuhafiz ala al-bitat al-arba'a al-dunya: "
+mo:     .asciiz "OR yadbat al-bitat al-arba'a al-dunya:   "
+mx:     .asciiz "XOR ya'kis al-bitat al-arba'a al-dunya: "
         .text
         .globl main
 main:

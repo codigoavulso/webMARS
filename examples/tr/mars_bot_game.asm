@@ -5,13 +5,13 @@
 #t = geçiş yolu, x = dur, q = çık
 
 .data
-intro0: .asciiz "\n=== Mars Bot demo ===\n"
-intro1: .asciiz "Commands: w/a/s/d move, t toggle trail, x stop, q quit\n"
-prompt: .asciiz "Command> "
+intro0: .asciiz "\n=== Mars Bot örnegi ===\n"
+intro1: .asciiz "w/a/s/d hareket, t iz, x dur, q çik\n"
+prompt: .asciiz "Komut> "
 posX:   .asciiz "  X="
 posY:   .asciiz " Y="
-trailOn:.asciiz "Trail ON\n"
-trailOff:.asciiz "Trail OFF\n"
+trailOn:.asciiz "Iz açik\n"
+trailOff:.asciiz "Iz kapali\n"
 nl:     .asciiz "\n"
 
 .text

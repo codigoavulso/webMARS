@@ -3,7 +3,7 @@
 #原因 EPC 和 BadVAddr 跳过错误指令并返回 ERET。
 
 .data
-recovered:     .asciiz "Recovered from the exception.\n"
+recovered:     .asciiz "yi chang yi chu li, ji xu yun xing.\n"
 cause_label:   .asciiz "Cause: "
 epc_label:     .asciiz "EPC: "
 badvaddr_label:.asciiz "BadVAddr: "

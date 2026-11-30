@@ -43,23 +43,23 @@ int main(void) {
   tty_frame(2, 2, 44, 10);
 
   tty_move(4, 5);
-  tty_puts("webMARS TTY + ANSI demo");
+  tty_puts("Demo TTY et ANSI de webMARS");
   tty_style_reset();
 
   tty_move(6, 5);
-  tty_puts("Press any key inside the terminal tool...");
+  tty_puts("Appuyez sur une touche du terminal...");
 
   {
     char key = tty_getchar();
     tty_move(8, 5);
     tty_set_fg(2);
-    tty_puts("Key code: ");
+    tty_puts("Code de la touche : ");
     tty_putint((int)key);
     tty_style_reset();
   }
 
   tty_move(12, 2);
-  tty_puts("Supports ANSI cursor movement, clear screen, colors, and box drawing.");
+  tty_puts("ANSI gere le curseur, l'effacement, les couleurs et les cadres.");
   tty_move(25, 1);
   return 0;
 }

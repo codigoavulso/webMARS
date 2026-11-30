@@ -11,15 +11,15 @@ int main(void) {
   rand_t b = init_rand(17);
   string rendered = string_join("hex=", int2hex(*parsed));   //int2hex định dạng số theo cách trình gỡ lỗi hiển thị
 
-  print("Parsed and formatted: ");
+  print("D\xE3 ph\xE2n t\355ch v\xE0 dinh dang: ");
   print(rendered);
   printchar('\n');
 
-  print("Token count: ");
+  print("So tu to: ");
   printint(num_tokens("alpha beta gamma"));   //thư viện phân tích cú pháp chia nhỏ văn bản mà không cần thao tác với con trỏ thủ công
   printchar('\n');
 
-  print("Deterministic rand: ");
+  print("Gi\xE1 tri ngau nhi\xEAn tat dinh: ");
   printbool(rand(a) == rand(b));
   printchar('\n');
   return 0;

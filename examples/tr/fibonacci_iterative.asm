@@ -2,7 +2,7 @@
 #İlk N sayısını yazdırır.
 
 .data
-ask: .asciiz "How many Fibonacci terms? "
+ask: .asciiz "Kaç Fibonacci terimi? "
 sep: .asciiz " "
 
 .text

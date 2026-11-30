@@ -2,7 +2,7 @@
 #Symuluje wspólny prolog/epilog i zmienne lokalne na stosie.
 
 .data
-msg0: .asciiz "Result sumSquares(3,7) = "
+msg0: .asciiz "Wynik sumSquares(3,7) = "
 
 .text
 main:

@@ -4,9 +4,9 @@
 #Değişen renklerle hareketli bir yatay çubuk çizer.
 
 .data
-msg0: .asciiz "\n=== Bitmap Display demo ===\n"
-msg1: .asciiz "Open Tools > Bitmap Display and connect to MIPS.\n"
-msg2: .asciiz "Drawing animated color bars at 0x10010000...\n"
+msg0: .asciiz "\n=== Bit eslemli ekran örnegi ===\n"
+msg1: .asciiz "Araçlar menüsünden bit eslemli ekrani açip MIPS'e baglayin.\n"
+msg2: .asciiz "0x10010000 adresine hareketli renk çubuklari çiziliyor...\n"
 
 .text
 main:

@@ -5,8 +5,9 @@
 
   registry.createMiniCSyntax = function createMiniCSyntax({
     translateText, createDiagnostic, normalizeTypeName, normalizeArrayShape,
-    arrayShapeProduct, layoutArrayInitializer, stringToByteList,
-    FUNCTION_RETURN_TYPES, DECLARATION_TYPES, pointerTypeName, functionPointerTypeName, isDeclarationTypeName
+    arrayShapeProduct, layoutArrayInitializer, layoutRecord, objectLayout, MAX_O32_BYTES, stringToByteList, builtinSizeofBytes,
+    nativeIntegerBytes, promotedIntegerType, usualIntegerType, integerOperationType, normalizeNativeInteger,
+    FUNCTION_RETURN_TYPES, DECLARATION_TYPES, pointerTypeName, arrayPointerTypeName, functionPointerTypeName, isDeclarationTypeName, isLargeStructTypeName
   }) {
     const KEYWORDS = new Set([
       "int", "void", "bool", "char", "string",
@@ -18,8 +19,10 @@
       "return", "if", "else", "while", "do", "for", "break", "continue", "sizeof",
       "switch", "case", "default", "enum", "goto"
     ]);
+    const INTEGER_SPECIFIERS = new Set(["char", "int", "signed", "unsigned", "short", "long"]);
+    const NATIVE_KEYWORDS = new Set(["_Static_assert", "static", "extern", "inline", "volatile", "union", ...INTEGER_SPECIFIERS]);
     const MULTI_CHAR_PUNCT = [
-      "<<=", ">>=",
+      "<<=", ">>=", "...",
       "->",
       "<=", ">=", "==", "!=", "&&", "||", "<<", ">>",
       "++", "--",
@@ -32,11 +35,12 @@
       "<", ">", "!", "&", "|", "^", "~"
     ]);
     const ASSIGNMENT_OPERATORS = new Set(["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="]);
+    const STDARG_BUILTINS = new Set(["__builtin_va_start", "__builtin_va_arg", "__builtin_va_copy", "__builtin_va_end"]);
 
     // C reads a leading zero as octal. Parsing it as decimal produced a silently
     // wrong value, so the radix is decided here once and reported to the caller,
     // which lets the C0 profiles reject a notation their reference does not define.
-    function convertIntegerLiteral(rawValue) {
+    function parseIntegerDigits(rawValue) {
       const raw = String(rawValue ?? "").trim();
       if (!raw) return { ok: false, value: 0, radix: 10, reason: "Empty integer literal." };
       if (/^0[xX][0-9a-fA-F]+$/.test(raw)) {
@@ -57,7 +61,30 @@
       return { ok: false, value: 0, radix: 10, reason: `Malformed integer literal '${raw}'.` };
     }
 
-    function tokenize(sourceText, { startLine = 1, startColumn = 1, allowAnnotations = true } = {}) {
+    function convertIntegerLiteral(rawValue, native = false) {
+      const suffix = native ? (rawValue.match(/[uUlL]+$/) || [""])[0] : "";
+      const digits = suffix ? rawValue.slice(0, -suffix.length) : rawValue;
+      const parsed = parseIntegerDigits(digits);
+      if (!parsed.ok || !native) return parsed;
+      if (!/^(?:[uU]?(?:ll|LL|l|L)?|(?:ll|LL|l|L)[uU])$/.test(suffix)) {
+        return { ...parsed, ok: false, reason: `Unsupported integer suffix in '${rawValue}'.` };
+      }
+      const exact = BigInt(parsed.radix === 8 ? "0o" + digits.slice(1) : digits);
+      const unsignedSuffix = /u/i.test(suffix);
+      const longLongSuffix = /ll/i.test(suffix);
+      const allowUnsigned = unsignedSuffix || parsed.radix !== 10;
+      if (!longLongSuffix && exact <= (allowUnsigned ? 0xffffffffn : 0x7fffffffn)) {
+        const base = /l/i.test(suffix) ? "long" : "int";
+        return { ...parsed, literalType: unsignedSuffix || exact > 0x7fffffffn ? "unsigned " + base : base };
+      }
+      if (exact > (allowUnsigned ? 0xffffffffffffffffn : 0x7fffffffffffffffn)) {
+        return { ...parsed, ok: false, reason: `Integer literal '${rawValue}' exceeds the supported 64-bit range.` };
+      }
+      return { ...parsed, literalType: unsignedSuffix || exact > 0x7fffffffffffffffn ? "unsigned long long" : "long long",
+        value: Number(BigInt.asIntN(32, exact)), highWord: Number(BigInt.asIntN(32, exact >> 32n)) };
+    }
+
+    function tokenize(sourceText, { startLine = 1, startColumn = 1, allowAnnotations = true, native = false } = {}) {
       const source = String(sourceText ?? "");
       const tokens = [];
       const diagnostics = [];
@@ -99,7 +126,7 @@
         const expressionColumn = tokenColumn + 3 + header[0].length
           + rawExpression.length - rawExpression.trimStart().length;
         const body = tokenize(expression, {
-          startLine: tokenLine, startColumn: expressionColumn, allowAnnotations: false
+          startLine: tokenLine, startColumn: expressionColumn, allowAnnotations: false, native
         });
         tokens.push({ type: "keyword", value: kind, line: tokenLine, column: keywordColumn, annotation: true });
         addToken("punct", "(", tokenLine, expressionColumn);
@@ -191,11 +218,9 @@
         if (atEnd()) return { ok: false, value: "", reason: "Incomplete escape sequence at end of literal." };
         const escapeChar = advance();
 
-        // Numeric escapes: '\xNN' and the octal '\NNN', both of which C uses to write
-        // a byte that has no printable spelling.
-        const finishNumericEscape = (code, spelling) => {
+        const finishNumericEscape = (code, description) => {
           if (!Number.isFinite(code) || code < 0 || code > 255) {
-            return { ok: false, value: "", reason: `Escape sequence '\\${spelling}' is outside the 0..255 byte range.` };
+            return { ok: false, value: "", reason: `${description} is outside the 0..255 byte range.` };
           }
           if (code === 0 && options.allowNull === false) {
             return { ok: false, value: "", reason: "Null escape '\\0' is not allowed in string literals." };
@@ -204,20 +229,23 @@
         };
 
         if (escapeChar === "x" || escapeChar === "X") {
-          let digits = "";
-          while (digits.length < 2 && !atEnd() && /[0-9a-fA-F]/.test(peek())) digits += advance();
-          if (!digits) {
+          // C11 6.4.4.4: a hex escape consumes every hex digit in this token.
+          const start = index;
+          const limit = native ? source.length : start + 2;
+          while (index < limit && /[0-9a-fA-F]/.test(peek())) advance();
+          if (index === start) {
             return { ok: false, value: "", reason: "Hexadecimal escape '\\x' needs at least one digit." };
           }
-          return finishNumericEscape(Number.parseInt(digits, 16), `x${digits}`);
+          return finishNumericEscape(Number.parseInt(source.slice(start, index), 16), "Hexadecimal escape sequence");
         }
 
         if (/[0-7]/.test(escapeChar)) {
           let digits = escapeChar;
           while (digits.length < 3 && !atEnd() && /[0-7]/.test(peek())) digits += advance();
-          return finishNumericEscape(Number.parseInt(digits, 8), digits);
+          return finishNumericEscape(Number.parseInt(digits, 8), `Escape sequence '\\${digits}'`);
         }
 
+        if (native && escapeChar === "?") return { ok: true, value: "?" };
         return decodeEscape(escapeChar, options);
       };
 
@@ -277,7 +305,8 @@
         if (isIdentifierStart(ch)) {
           let value = "";
           while (!atEnd() && isIdentifierPart(peek())) value += advance();
-          const type = KEYWORDS.has(value) ? "keyword" : "identifier";
+          if (native && value === "_Bool") value = "bool";
+          const type = KEYWORDS.has(value) || (native && NATIVE_KEYWORDS.has(value)) ? "keyword" : "identifier";
           addToken(type, value, tokenLine, tokenColumn);
           continue;
         }
@@ -291,6 +320,7 @@
           } else {
             while (!atEnd() && /[0-9]/.test(peek())) value += advance();
           }
+          if (native) while (!atEnd() && /[uUlL]/.test(peek())) value += advance();
           addToken("number", value, tokenLine, tokenColumn);
           continue;
         }
@@ -377,14 +407,43 @@
       return { tokens, diagnostics };
     }
 
-    function createParser(tokens) {
+    function createParser(tokens, { native = false } = {}) {
       let position = 0;
+      let enclosingFunction = null;
       const diagnostics = [];
       const warnings = [];
       const typedefNames = new Set();
-      const enumTypeNames = new Set();
+      const constantTypedefTypes = new Map();
+      const completeRecordLayouts = new Map();
       const functionTypedefNames = new Set();
-      const structNames = new Set();
+      const tagScopes = [new Map()];
+      const fileTagNames = new Set();
+      const structs = [];
+      let nextLocalTag = 0;
+      const isRecordKeyword = token => token?.type === "keyword" && (token.value === "struct" || token.value === "union");
+
+      function registerTag(name, token, declaration = false) {
+        if (!name || !native) return name;
+        const scope = tagScopes.at(-1);
+        const binding = declaration ? scope.get(name) : tagScopes.findLast(table => table.has(name))?.get(name);
+        if (binding) {
+          if (binding.kind !== token.value) {
+            diagnostics.push(createDiagnostic(`Tag '${name}' was already declared as '${binding.kind}'.`, token, "parse"));
+          } else if (declaration && token.value === "enum") {
+            diagnostics.push(createDiagnostic(`Duplicate enum definition '${name}'.`, token, "parse"));
+          }
+          return binding.name;
+        }
+        // The suffix cannot occur in a source identifier. Preserve distinct
+        // lexical types in the shared table used by semantic analysis.
+        const normalized = normalizeTypeName(name);
+        const firstFileTag = tagScopes.length === 1 && !fileTagNames.has(normalized);
+        const internalName = firstFileTag ? name : `${name}@${++nextLocalTag}`;
+        if (tagScopes.length === 1) fileTagNames.add(normalized);
+        if (token.value === "enum" && !declaration) diagnostics.push(createDiagnostic(`Undefined enum tag '${name}'.`, token, "parse"));
+        scope.set(name, { name: internalName, kind: token.value });
+        return internalName;
+      }
 
       const current = () => tokens[position] || tokens[tokens.length - 1];
       const previous = () => tokens[Math.max(0, position - 1)] || tokens[0];
@@ -453,50 +512,103 @@
       function isTypeToken(token, allowVoid = true) {
         if (!token) return false;
         if (token.type === "identifier") {
-          return typedefNames.has(String(token.value || "").trim());
+          return isVisibleTypedef(String(token.value || "").trim());
         }
         if (token.type === "keyword" && token.value === "enum") return true;
-        if (token.type === "keyword" && token.value === "struct") {
+        if (isRecordKeyword(token)) {
           return peekToken(1)?.type === "identifier";
         }
         if (token.type !== "keyword") return false;
+        if (native && INTEGER_SPECIFIERS.has(token.value)) return true;
         const normalized = normalizeTypeName(token.value);
         return allowVoid ? FUNCTION_RETURN_TYPES.has(normalized) : DECLARATION_TYPES.has(normalized);
+      }
+
+      function isTypeQualifier(token = current()) {
+        return token?.type === "keyword" && (token.value === "const" || (native && token.value === "volatile"));
+      }
+
+      function isFileSpecifier() {
+        return native && (check("keyword", "extern") || check("keyword", "static") || check("keyword", "inline"));
       }
 
       function parseTypeSpecifier(options = {}) {
         const allowVoid = options.allowVoid !== false;
         const allowConst = options.allowConst !== false;
         let isConst = false;
+        let isVolatile = false;
+        let storageClass = "";
+        let isInline = false;
         let constToken = null;
 
-        if (allowConst && match("keyword", "const")) {
-          isConst = true;
-          constToken = previous();
+        function readSpecifiers() {
+          while ((allowConst && isTypeQualifier()) || (options.fileScope && isFileSpecifier())
+            || (native && options.blockScope && check("keyword", "static"))) {
+            const token = advance();
+            if (token.value === "const") {
+              isConst = true;
+              constToken = token;
+            } else if (token.value === "volatile") isVolatile = true;
+            else if (token.value === "inline") isInline = true;
+            else if (storageClass) diagnostics.push(createDiagnostic("Multiple storage classes in one declaration.", token, "parse"));
+            else storageClass = token.value;
+            if (!native) break;
+          }
         }
+        readSpecifiers();
 
         let typeToken = null;
         let baseTypeName = "";
-        if (check("keyword", "enum")) {
-          typeToken = advance();
-          if (check("identifier")) advance();
+        if (native && check("keyword", "enum") && (peekToken(1).value === "{" || (peekToken(1).type === "identifier" && peekToken(2).value === "{"))) {
+          typeToken = current();
+          parseEnumItem(false);
           baseTypeName = "int";
-        } else if (check("keyword", "struct")) {
+        } else if (check("keyword", "enum")) {
+          typeToken = advance();
+          if (check("identifier")) registerTag(advance().value, typeToken);
+          baseTypeName = "int";
+        } else if (native && isRecordKeyword(current()) && peekToken(2).value === "{") {
+          typeToken = current();
+          const record = withParserNesting("record", () => parseStructItem(false));
+          structs.push(record);
+          baseTypeName = normalizeTypeName(`${typeToken.value} ${record.name}`);
+        } else if (isRecordKeyword(current())) {
           const structToken = advance();
-          const structNameToken = consume("identifier", null, "Expected struct name after 'struct'.");
+          const structNameToken = consume("identifier", null, `Expected tag name after '${structToken.value}'.`);
           const structName = String(structNameToken?.value || "").trim();
-          if (structName) structNames.add(structName);
+          const resolved = registerTag(structName, structToken, check("punct", ";"));
           typeToken = structToken;
-          baseTypeName = normalizeTypeName(`struct ${structName || "__error_struct"}`);
-        } else if (check("identifier") && typedefNames.has(String(current().value || "").trim())) {
+          baseTypeName = normalizeTypeName(`${structToken.value} ${resolved || "__error_struct"}`);
+        } else if (check("identifier") && isVisibleTypedef(String(current().value || "").trim())) {
           typeToken = advance();
           baseTypeName = normalizeTypeName(typeToken.value);
+        } else if (native && check("keyword") && INTEGER_SPECIFIERS.has(current().value)) {
+          typeToken = current();
+          const parts = new Set();
+          let longCount = 0;
+          let invalid = false;
+          while (check("keyword") && INTEGER_SPECIFIERS.has(current().value)) {
+            const part = advance().value;
+            if (part === "long") longCount += 1;
+            if (parts.has(part) && (part !== "long" || longCount > 2)) invalid = true;
+            parts.add(part);
+            readSpecifiers();
+          }
+          if (invalid || (parts.has("signed") && parts.has("unsigned"))
+            || (parts.has("long") && parts.has("short"))
+            || (parts.has("char") && (parts.has("short") || parts.has("long") || parts.has("int")))) {
+            diagnostics.push(createDiagnostic("Unsupported or conflicting integer type specifiers.", typeToken, "parse"));
+          }
+          const base = longCount === 2 ? "long long" : ["char", "short", "long"].find(part => parts.has(part)) || "int";
+          baseTypeName = parts.has("unsigned") ? "unsigned " + base
+            : base === "char" && parts.has("signed") ? "signed char" : base;
         } else if (check("keyword") && isTypeToken(current(), allowVoid)) {
           typeToken = advance();
           baseTypeName = normalizeTypeName(typeToken.value);
         }
 
         if (typeToken) {
+          if (native) readSpecifiers();
           let pointerDepth = 0;
           while (match("punct", "*")) pointerDepth += 1;
           const functionTypedef = functionTypedefNames.has(baseTypeName);
@@ -508,6 +620,9 @@
             pointerDepth,
             baseTypeName,
             isConst,
+            isVolatile,
+            storageClass,
+            isInline,
             typeToken,
             constToken
           };
@@ -529,8 +644,8 @@
         const functions = [];
         const prototypes = [];
         const globals = [];
-        const structs = [];
         const typedefs = [];
+        const functionLinkage = new Map();
         let pendingContracts = [];
         try {
           while (!atEnd()) {
@@ -543,6 +658,13 @@
             const topLevelItem = parseTopLevelItem();
             const progressed = position > startPos;
             if (progressed && topLevelItem) {
+              if (native && (topLevelItem.type === "prototype" || topLevelItem.type === "function")) {
+                const { name, storageClass } = topLevelItem;
+                if (storageClass === "static" && functionLinkage.get(name) === "external") {
+                  diagnostics.push(createDiagnostic(`Conflicting linkage for function '${name}'.`, topLevelItem, "semantic"));
+                }
+                if (!functionLinkage.has(name)) functionLinkage.set(name, storageClass === "static" ? "internal" : "external");
+              }
               if (topLevelItem.type === "function") {
                 topLevelItem.body.statements = pendingContracts.concat(topLevelItem.body.statements);
                 functions.push(topLevelItem);
@@ -550,6 +672,9 @@
                 if (pendingContracts.length) warnDanglingContract(pendingContracts[0]);
                 if (topLevelItem.type === "prototype") prototypes.push(topLevelItem);
                 else if (topLevelItem.type === "declaration") globals.push(topLevelItem);
+                else if (topLevelItem.type === "declaration_list") {
+                  for (const declaration of topLevelItem.declarations) globals.push(declaration);
+                }
                 else if (topLevelItem.type === "struct_decl") structs.push(topLevelItem);
                 else if (topLevelItem.type === "typedef_decl") typedefs.push(topLevelItem);
               }
@@ -577,66 +702,138 @@
         warnings.push(createDiagnostic("Dangling function contract annotation without a following function definition.", contract, "preprocess"));
       }
 
-      function parsePrototypeFromHeader(returnType, nameToken, params) {
+      function parsePrototypeFromHeader(returnType, nameToken, params, isVariadic) {
         return {
           type: "prototype",
           name: nameToken?.value || "__error",
           returnType,
           params,
+          isVariadic,
           line: nameToken?.line || current().line,
           column: nameToken?.column || current().column
         };
       }
 
       function parseTopLevelItem() {
+        if (check("keyword", "_Static_assert")) return parseStaticAssertion();
         if (check("keyword", "typedef")) return parseTypedefItem();
-        if (check("keyword", "enum")) return parseEnumItem();
-        if (check("keyword", "struct")) {
+        if (!native && check("keyword", "enum")) return parseEnumItem();
+        if (isRecordKeyword(current())) {
           const lookaheadName = peekToken(1);
           const lookaheadBody = peekToken(2);
-          if (lookaheadName?.type === "identifier" && (lookaheadBody?.value === "{" || lookaheadBody?.value === ";")) {
+          if (lookaheadName?.type === "identifier" && ((!native && lookaheadBody?.value === "{") || lookaheadBody?.value === ";")) {
             return parseStructItem();
           }
         }
-        if (!isTypeToken(current(), true) && !check("keyword", "const")) {
+        if (!isTypeToken(current(), true) && !isTypeQualifier() && !isFileSpecifier()) {
           diagnostics.push(createDiagnostic("Expected top-level declaration or function definition.", current(), "parse"));
           if (!atEnd()) advance();
           return null;
         }
 
-        const typeSpec = parseTypeSpecifier({ allowVoid: true, allowConst: true });
+        const tagDefinition = isRecordKeyword(current()) || check("keyword", "enum");
+        const typeSpec = parseTypeSpecifier({ allowVoid: true, allowConst: true, fileScope: true });
+        if (native && tagDefinition && match("punct", ";")) return { type: "empty" };
         const returnOrDeclType = typeSpec.typeName;
+        if (startsGroupedPointer()) return parseDeclarationList(typeSpec, null, true, true);
         const nameToken = consume("identifier", null, "Expected identifier after type specifier.");
         if (!nameToken) return null;
 
         if (match("punct", "(")) {
-          const params = parseParameters();
-          consume("punct", ")", "Expected ')' after function parameters.");
-          const headerContracts = [];
-          while (isFunctionAnnotation()) headerContracts.push(parseContractAssert(advance()));
-          if (match("punct", ";")) {
-            if (headerContracts.length) warnDanglingContract(headerContracts[0]);
-            return parsePrototypeFromHeader(returnOrDeclType, nameToken, params);
-          }
-          const body = parseBlock();
-          if (headerContracts.length) body.statements = headerContracts.concat(body.statements);
-          return {
-            type: "function",
-            name: nameToken.value,
-            returnType: returnOrDeclType,
-            params,
-            body,
-            line: nameToken.line || current().line,
-            column: nameToken.column || current().column
-          };
+          const routine = withOrdinaryScope(() => parseRoutineHeader(returnOrDeclType, nameToken));
+          routine.storageClass = typeSpec.storageClass;
+          routine.returnIsConst = typeSpec.isConst;
+          return routine;
         }
 
-        return parseDeclarationFromHeader(typeSpec, nameToken, true, true);
+        return native
+          ? parseDeclarationList(typeSpec, nameToken, true, true)
+          : parseDeclarationFromHeader(typeSpec, nameToken, true, true);
+      }
+
+      function parseRoutineHeader(returnOrDeclType, nameToken) {
+        const { params, isVariadic } = parseParameters();
+        consume("punct", ")", "Expected ')' after function parameters.");
+        const headerContracts = [];
+        while (isFunctionAnnotation()) headerContracts.push(parseContractAssert(advance()));
+        if (match("punct", ";")) {
+          if (headerContracts.length) warnDanglingContract(headerContracts[0]);
+          return parsePrototypeFromHeader(returnOrDeclType, nameToken, params, isVariadic);
+        }
+        if (native) {
+          for (const param of params) {
+            if (param.unnamed) diagnostics.push(createDiagnostic("Expected parameter name.", param, "parse"));
+          }
+        }
+        if (native) enclosingFunction = { name: nameToken.value, usesName: false };
+        // Parameters in a definition share the scope of the outermost block.
+        const body = parseBlockBody();
+        // C99 6.4.2.2 gives each function its own static const char array.
+        if (enclosingFunction?.usesName) {
+          const { line, column, value } = nameToken;
+          const length = value.length + 1;
+          body.statements.unshift({
+            type: "declaration", storage: "local", storageClass: "static", declarationKind: "array",
+            valueType: "char", isConst: true, arrayShape: [length], arrayLength: length, name: "__func__",
+            initializer: { type: "string_literal", value, line, column }, line, column
+          });
+        }
+        enclosingFunction = null;
+        if (headerContracts.length) body.statements = headerContracts.concat(body.statements);
+        return {
+          type: "function",
+          name: nameToken.value,
+          returnType: returnOrDeclType,
+          params,
+          isVariadic,
+          body,
+          line: nameToken.line || current().line,
+          column: nameToken.column || current().column
+        };
       }
 
       const enumConstants = new Map();
+      const ordinaryScopes = [];
 
-      function parseEnumItem() {
+      function withOrdinaryScope(parse) {
+        if (!native) return parse();
+        ordinaryScopes.push(new Map());
+        tagScopes.push(new Map());
+        try {
+          return parse();
+        } finally {
+          ordinaryScopes.pop();
+          tagScopes.pop();
+        }
+      }
+
+      function noteOrdinaryName(token) {
+        if (!native || !token) return;
+        const scope = ordinaryScopes.at(-1);
+        if (scope?.get(token.value) != null) diagnostics.push(createDiagnostic(`Identifier '${token.value}' conflicts with an enumerator.`, token, "parse"));
+        scope?.set(token.value, null);
+      }
+
+      function isVisibleTypedef(name) {
+        return typedefNames.has(name) && !ordinaryScopes.some(scope => scope.has(name));
+      }
+
+      function resolveConstantType(typeName) {
+        const base = typeName.replace(/\*+$/, "");
+        const target = constantTypedefTypes.get(base);
+        return target ? target + typeName.slice(base.length) : typeName;
+      }
+
+      function isVisibleEnumerator(name) {
+        return enumeratorValue(name) != null;
+      }
+
+      function enumeratorValue(name) {
+        const local = ordinaryScopes.findLast(scope => scope.has(name));
+        return local ? local.get(name) : enumConstants.get(name);
+      }
+
+      function parseEnumItem(consumeSemicolon = true) {
         const enumToken = consume("keyword", "enum", "Expected 'enum'.");
         let enumName = "";
         if (check("identifier")) enumName = String(advance().value || "").trim();
@@ -648,35 +845,48 @@
           if (!nameToken) break;
           const memberName = String(nameToken.value || "").trim();
           if (match("punct", "=")) {
-            const valueToken = consume("number", null, "Expected a constant value after '=' in an enumerator.");
-            if (valueToken) {
-              const converted = convertIntegerLiteral(valueToken.value);
-              if (!converted.ok) diagnostics.push(createDiagnostic(converted.reason, valueToken, "parse"));
-              else nextValue = converted.value | 0;
+            if (native) {
+              const start = current();
+              const value = evaluateIntegerConstant(parseConditional());
+              if (!fitsSignedWord(value)) {
+                diagnostics.push(createDiagnostic("Expected a supported integer constant expression after '=' in an enumerator.", start, "parse"));
+              }
+              nextValue = Number.isFinite(value) ? value : 0;
+            } else {
+              const valueToken = consume("number", null, "Expected a constant value after '=' in an enumerator.");
+              if (valueToken) {
+                const converted = convertIntegerLiteral(valueToken.value);
+                if (!converted.ok) diagnostics.push(createDiagnostic(converted.reason, valueToken, "parse"));
+                else nextValue = converted.value | 0;
+              }
             }
+          } else if (native && !fitsSignedWord(nextValue)) {
+            diagnostics.push(createDiagnostic("Implicit enumerator value is outside the signed integer range.", nameToken, "parse"));
+            nextValue = 0;
           }
-          if (enumConstants.has(memberName)) {
+          const constants = ordinaryScopes.at(-1) || enumConstants;
+          if (constants.has(memberName)) {
             diagnostics.push(createDiagnostic(translateText("Duplicate enumerator '{name}'.", { name: memberName }), nameToken, "parse"));
           }
-          enumConstants.set(memberName, nextValue | 0);
+          constants.set(memberName, nextValue | 0);
           members.push({ name: memberName, value: nextValue | 0 });
           nextValue = (nextValue | 0) + 1;
           if (!match("punct", ",")) break;
         }
         consume("punct", "}", "Expected '}' to close the enumerator list.");
-        consume("punct", ";", "Expected ';' after an enum declaration.");
-        if (enumName) enumTypeNames.add(enumName);
+        if (consumeSemicolon) consume("punct", ";", "Expected ';' after an enum declaration.");
+        registerTag(enumName, enumToken, true);
         return { type: "enum_declaration", name: enumName, members, line: enumToken.line, column: enumToken.column };
       }
 
-      function parseStructItem() {
-        const structToken = consume("keyword", "struct", "Expected 'struct'.");
-        const nameToken = consume("identifier", null, "Expected struct name.");
-        const structName = String(nameToken?.value || "").trim() || "__error_struct";
-        if (structName) structNames.add(structName);
+      function parseStructItem(consumeSemicolon = true) {
+        const structToken = advance();
+        const nameToken = consume("identifier", null, "Expected tag name.");
+        const structName = registerTag(nameToken?.value || "__error_struct", structToken, true);
         if (match("punct", ";")) {
           return {
             type: "struct_decl",
+            isUnion: structToken.value === "union",
             name: structName,
             fields: [],
             forward: true,
@@ -686,23 +896,59 @@
         }
         consume("punct", "{", "Expected '{' to start struct body.");
         const fields = [];
+        function addField(typeName, isConst) {
+          const unnamed = native && check("punct", ":");
+          const pointer = startsGroupedPointer() ? parseGroupedPointer({ typeName, typeToken: current() }, false) : null;
+          const token = unnamed ? current() : pointer?.nameToken || consume("identifier", null, "Expected struct field name.");
+          if (!token) return false;
+          if (pointer) {
+            typeName = pointer.valueType;
+            isConst = pointer.isConst;
+          }
+          const array = pointer?.arraySpec || (!unnamed && native && parseArrayLengthSpec(token, token.value, { allowOmittedLeading: false, elementType: typeName }));
+          if (pointer?.arraySpec && !array.arrayShape[0]) diagnostics.push(createDiagnostic("An array member requires an explicit length.", token, "parse"));
+          let bitWidth = null;
+          if (native && match("punct", ":")) {
+            const base = resolveConstantType(typeName);
+            const limit = base === "bool" ? 1 : 32;
+            bitWidth = evaluateIntegerConstant(parseConditional());
+            if (!["bool", "int", "unsigned int"].includes(base) || array) {
+              diagnostics.push(createDiagnostic("A bit-field requires a bool, int or unsigned int base type.", token, "parse"));
+            }
+            if (!Number.isInteger(bitWidth) || bitWidth < 0 || bitWidth > limit || (!unnamed && bitWidth === 0)) {
+              diagnostics.push(createDiagnostic("Invalid bit-field width for the declared type.", token, "parse"));
+              bitWidth = 0;
+            }
+          }
+          fields.push({ type: "field", name: unnamed ? "" : token.value, valueType: typeName, isConst, bitWidth,
+            arrayShape: array?.arrayShape || [], line: token.line, column: token.column });
+          return true;
+        }
         while (!atEnd() && !check("punct", "}")) {
+          if (check("keyword", "_Static_assert")) {
+            parseStaticAssertion();
+            continue;
+          }
           const fieldType = parseTypeSpecifier({ allowVoid: false, allowConst: true });
-          const fieldNameToken = consume("identifier", null, "Expected struct field name.");
-          if (!fieldNameToken) break;
+          if (!addField(fieldType.typeName, fieldType.isConst)) break;
+          while (native && match("punct", ",")) {
+            let pointerDepth = 0;
+            while (match("punct", "*")) pointerDepth += 1;
+            const base = fieldType.baseTypeName;
+            const depth = functionTypedefNames.has(base) ? Math.max(0, pointerDepth - 1) : pointerDepth;
+            if (!addField(depth > 0 ? pointerTypeName(base, depth) : base, fieldType.isConst)) break;
+          }
           consume("punct", ";", "Expected ';' after struct field declaration.");
-          fields.push({
-            type: "field",
-            name: String(fieldNameToken.value || "__error_field"),
-            valueType: normalizeTypeName(fieldType.typeName || "int"),
-            line: fieldNameToken.line || current().line,
-            column: fieldNameToken.column || current().column
-          });
         }
         consume("punct", "}", "Expected '}' after struct body.");
-        consume("punct", ";", "Expected ';' after struct declaration.");
+        if (consumeSemicolon) consume("punct", ";", "Expected ';' after struct declaration.");
+        if (native) {
+          const layout = layoutRecord(fields, structToken.value === "union", resolveConstantType, completeRecordLayouts, true);
+          if (layout) completeRecordLayouts.set(normalizeTypeName(structName), layout);
+        }
         return {
           type: "struct_decl",
+          isUnion: structToken.value === "union",
           name: structName,
           fields,
           forward: false,
@@ -716,39 +962,26 @@
         const aliasedType = parseTypeSpecifier({ allowVoid: false, allowConst: true });
         let aliasToken = null;
         let valueType = normalizeTypeName(aliasedType.typeName || "int");
-        if (check("punct", "(") && peekToken(1)?.type === "punct" && peekToken(1)?.value === "*") {
-          consume("punct", "(", "Expected '(' to start function pointer typedef.");
-          consume("punct", "*", "Expected '*' in function pointer typedef.");
-          aliasToken = consume("identifier", null, "Expected typedef alias name.");
-          consume("punct", ")", "Expected ')' after function pointer typedef name.");
-          consume("punct", "(", "Expected '(' after function pointer typedef name.");
-          const params = parseParameters();
-          consume("punct", ")", "Expected ')' after function pointer typedef parameters.");
-          valueType = functionPointerTypeName(
-            aliasedType.typeName || "int",
-            params.map((param) => (param.declarationKind === "array"
-              ? pointerTypeName(param.valueType || "int", 1)
-              : normalizeTypeName(param.valueType || "int")))
-          );
+        if (check("punct", "(") && peekToken(1)?.value === "*") {
+          const pointer = parseGroupedPointer(aliasedType, false);
+          aliasToken = pointer.nameToken;
+          valueType = pointer.valueType;
+          if (pointer.arraySpec) diagnostics.push(createDiagnostic("Typedefs for array types are unsupported.", aliasToken, "parse"));
         } else {
           aliasToken = consume("identifier", null, "Expected typedef alias name.");
           if (check("punct", "(")) {
             consume("punct", "(", "Expected '(' after typedef function alias.");
-            const params = parseParameters();
-            consume("punct", ")", "Expected ')' after typedef function parameters.");
-            valueType = functionPointerTypeName(
-              aliasedType.typeName || "int",
-              params.map((param) => (param.declarationKind === "array"
-                ? pointerTypeName(param.valueType || "int", 1)
-                : normalizeTypeName(param.valueType || "int")))
-            );
+            valueType = parseCallbackSignature(aliasedType.typeName);
             const functionAliasName = String(aliasToken?.value || "").trim();
-            if (functionAliasName) functionTypedefNames.add(functionAliasName);
+            if (functionAliasName) functionTypedefNames.add(native ? normalizeTypeName(functionAliasName) : functionAliasName);
           }
         }
         consume("punct", ";", "Expected ';' after typedef declaration.");
         const aliasName = String(aliasToken?.value || "").trim();
-        if (aliasName) typedefNames.add(aliasName);
+        if (aliasName) {
+          typedefNames.add(aliasName);
+          if (native) constantTypedefTypes.set(normalizeTypeName(aliasName), resolveConstantType(valueType));
+        }
         return {
           type: "typedef_decl",
           alias: aliasName || "__error_typedef",
@@ -758,21 +991,74 @@
         };
       }
 
+      function parseCallbackSignature(returnType) {
+        const { params, isVariadic } = withParserNesting("callback", () => withOrdinaryScope(parseParameters));
+        consume("punct", ")", "Expected ')' after callback parameters.");
+        const types = params.map(param => param.declarationKind === "array" ? pointerTypeName(param.valueType) : param.valueType);
+        return functionPointerTypeName(returnType, types, isVariadic);
+      }
+
+      function startsGroupedPointer() {
+        return native && check("punct", "(") && peekToken(1)?.value === "*";
+      }
+
+      function parseGroupedPointer(typeSpec, allowUnnamed) {
+        advance(); // (
+        advance(); // *
+        const isConst = native && match("keyword", "const");
+        const nameToken = allowUnnamed && check("punct", ")") ? null
+          : consume("identifier", null, "Expected pointer name.");
+        const arraySpec = native && parseArrayLengthSpec(typeSpec.typeToken, nameToken?.value, { elementType: "void*" });
+        consume("punct", ")", "Expected ')' after pointer declarator.");
+        if (native && check("punct", "[")) {
+          const target = parseArrayLengthSpec(typeSpec.typeToken, nameToken?.value, { elementType: typeSpec.typeName, allowOmittedLeading: false });
+          if (resolveConstantType(typeSpec.typeName) === "void") diagnostics.push(createDiagnostic("An array cannot have void elements.", typeSpec.typeToken, "parse"));
+          return { nameToken, isConst, valueType: arrayPointerTypeName(typeSpec.typeName, target.arrayShape), arraySpec };
+        }
+        consume("punct", "(", "Expected '(' before callback parameters.");
+        return { nameToken, isConst, valueType: parseCallbackSignature(typeSpec.typeName), arraySpec };
+      }
+
       function parseParameters() {
         const params = [];
-        if (check("punct", ")")) return params;
+        let isVariadic = false;
         if (check("keyword", "void") && peekToken(1)?.type === "punct" && peekToken(1)?.value === ")") {
           advance();
-          return params;
         }
         while (!atEnd() && !check("punct", ")")) {
+          if (match("punct", "...")) {
+            isVariadic = true;
+            if (!native) diagnostics.push(createDiagnostic("Variadic functions require the C1-NATIVE profile.", previous(), "parse"));
+            if (!params.length) diagnostics.push(createDiagnostic("A variadic function requires at least one fixed parameter.", previous(), "parse"));
+            break;
+          }
           const paramTypeSpec = parseTypeSpecifier({ allowVoid: false, allowConst: true });
-          const nameToken = consume("identifier", null, "Expected parameter name.");
+          // C11 6.7.6.3p8: both R cb(P) and R (*cb)(P) pass a function pointer.
+          let valueType = paramTypeSpec.typeName;
+          let isConst = paramTypeSpec.isConst;
+          let nameToken;
+          let groupedArray;
+          if (startsGroupedPointer()) {
+            ({ nameToken, isConst, valueType, arraySpec: groupedArray } = parseGroupedPointer(paramTypeSpec, true));
+          } else {
+            const unnamed = native && (check("punct", ",") || check("punct", ")") || check("punct", "(") || check("punct", "["));
+            nameToken = unnamed ? null : consume("identifier", null, "Expected parameter name.");
+            if (native && match("punct", "(")) {
+              isConst = false;
+              valueType = parseCallbackSignature(valueType);
+            }
+          }
           const paramName = String(nameToken?.value || "__error_param");
-          const arraySpec = parseArrayLengthSpec(paramTypeSpec?.typeToken || nameToken, paramName, {
+          const arraySpec = valueType !== paramTypeSpec.typeName ? groupedArray : parseArrayLengthSpec(paramTypeSpec?.typeToken || nameToken, paramName, {
+            elementType: valueType,
             allowOmittedLeading: true,
             allowOmittedInner: false
           });
+          if (native && resolveConstantType(valueType) === "void") {
+            if (!nameToken && !arraySpec && !params.length && !isConst && !paramTypeSpec.isVolatile && check("punct", ")")) break;
+            diagnostics.push(createDiagnostic("A void parameter must be the only parameter and have no name.", paramTypeSpec.typeToken, "parse"));
+          }
+          noteOrdinaryName(nameToken);
           const declarationKind = arraySpec ? "array" : "scalar";
           let arrayShape = arraySpec ? normalizeArrayShape(arraySpec.arrayShape, [1]) : [1];
           if (arraySpec) {
@@ -787,23 +1073,33 @@
           }
           params.push({
             type: "param",
+            unnamed: !nameToken,
             name: nameToken?.value || "__error_param",
-            valueType: paramTypeSpec.typeName,
-            isConst: paramTypeSpec.isConst === true,
+            valueType,
+            isConst: isConst === true,
             declarationKind,
             arrayShape,
             line: nameToken?.line || current().line,
             column: nameToken?.column || current().column
           });
           if (!match("punct", ",")) break;
+          if (native && check("punct", ")")) diagnostics.push(createDiagnostic("Expected a parameter or '...' after ','.", current(), "parse"));
         }
-        return params;
+        return { params, isVariadic };
       }
 
       function parseBlock() {
+        return withOrdinaryScope(parseBlockBody);
+      }
+
+      function parseBlockBody() {
         const startToken = consume("punct", "{", "Expected '{' to start block.");
         const statements = [];
         while (!atEnd() && !check("punct", "}")) {
+          if (check("keyword", "_Static_assert")) {
+            parseStaticAssertion();
+            continue;
+          }
           const startPos = position;
           const stmt = parseStatement();
           // A declaration list is a parser convenience, not a scope: its declarations
@@ -835,10 +1131,15 @@
           position -= 1;
           return parseBlock();
         }
-        if ((check("keyword") && isDeclarationTypeName(current().value))
-          || (check("identifier") && typedefNames.has(String(current().value || "").trim()))
-          || check("keyword", "const")) {
+        if (native && (isRecordKeyword(current()) || check("keyword", "enum"))) {
           const typeSpec = parseTypeSpecifier({ allowVoid: false, allowConst: true });
+          if (match("punct", ";")) return { type: "empty" };
+          return parseDeclaration(typeSpec);
+        }
+        if ((check("keyword") && (isDeclarationTypeName(current().value) || (native && INTEGER_SPECIFIERS.has(current().value))))
+          || (check("identifier") && isVisibleTypedef(String(current().value || "").trim()))
+          || isTypeQualifier() || (native && check("keyword", "static"))) {
+          const typeSpec = parseTypeSpecifier({ allowVoid: false, allowConst: true, blockScope: true });
           return parseDeclaration(typeSpec);
         }
         if (match("keyword", "assert")) return parseAssert(previous());
@@ -886,6 +1187,31 @@
         return { type: "expr_stmt", expression: expr, line: expr?.line || current().line, column: expr?.column || current().column };
       }
 
+      // C11 6.7.10: a declaration checked during translation, with no MIPS output.
+      function parseStaticAssertion() {
+        const followsLabel = previous().type === "punct" && previous().value === ":";
+        const token = advance();
+        if (followsLabel) {
+          diagnostics.push(createDiagnostic("A label must precede a statement; put the static assertion in a block.", token, "parse"));
+        }
+        consume("punct", "(", "Expected '(' after '_Static_assert'.");
+        const condition = parseConditional();
+        consume("punct", ",", "Expected a diagnostic string after the static assertion condition.");
+        const message = check("string") ? parsePrimary().value : null;
+        if (message === null) {
+          diagnostics.push(createDiagnostic("A static assertion requires a string literal.", current(), "parse"));
+        }
+        consume("punct", ")", "Expected ')' after the static assertion message.");
+        consume("punct", ";", "Expected ';' after the static assertion.");
+        const value = evaluateIntegerConstant(condition);
+        if (!Number.isFinite(value)) {
+          diagnostics.push(createDiagnostic("A static assertion requires an integer constant expression.", token, "parse"));
+        } else if (value === 0 && message !== null) {
+          diagnostics.push(createDiagnostic("Static assertion failed: " + message, token, "parse"));
+        }
+        return { type: "static_assert", line: token.line, column: token.column };
+      }
+
       function parseAssert(keywordToken) {
         consume("punct", "(", "Expected '(' after 'assert'.");
         const expression = parseExpression();
@@ -926,6 +1252,95 @@
         };
       }
 
+      const fitsSignedWord = value => Number.isInteger(value) && value >= -0x80000000 && value <= 0x7fffffff;
+
+      // Supported subset of C11 integer constant expressions (§6.6): arithmetic
+      // with literals, visible enumerators and sizeof of built-in object types.
+      function evaluateIntegerConstant(expr) {
+        return foldIntegerConstant(expr, 0, true)?.value ?? NaN;
+      }
+
+      function foldIntegerConstant(expr, depth, evaluated) {
+        if (!expr || depth >= MAX_PARSER_NESTING) return null;
+        const fold = (child, live = evaluated) => foldIntegerConstant(child, depth + 1, live);
+        const result = (type, value) => ({ type, value: type.startsWith("unsigned") ? value >>> 0 : value });
+        if (expr.type === "literal") {
+          const type = expr.literalType || "int";
+          if (nativeIntegerBytes(type) === 8) return null;
+          if (!fitsSignedWord(expr.value) && !(type.startsWith("unsigned") && expr.value <= 0xffffffff)) return null;
+          return result(type, expr.value);
+        }
+        if (expr.type === "sizeof") return expr.builtinBytes ? result("unsigned int", expr.builtinBytes) : null;
+        if (expr.type === "cast") {
+          const type = expr.constantTargetType;
+          const inner = fold(expr.expression);
+          if (!inner || nativeIntegerBytes(type) === 8 || (!nativeIntegerBytes(type) && type !== "bool")) return null;
+          return result(type, normalizeNativeInteger(inner.value, type));
+        }
+        if (expr.type === "ternary") {
+          const cond = fold(expr.condition);
+          if (!cond) return null;
+          const yes = fold(expr.whenTrue, evaluated && cond.value !== 0);
+          const no = fold(expr.whenFalse, evaluated && cond.value === 0);
+          return yes && no ? result(usualIntegerType(yes.type, no.type), cond.value ? yes.value : no.value) : null;
+        }
+        if (expr.type === "unary") {
+          const inner = fold(expr.argument);
+          if (!inner) return null;
+          const type = promotedIntegerType(inner.type), value = inner.value;
+          if (expr.operator === "!") return result("int", Number(value === 0));
+          if (expr.operator === "+") return result(type, value);
+          if (expr.operator === "~") return result(type, ~value);
+          if (expr.operator !== "-" || (evaluated && !type.startsWith("unsigned") && !fitsSignedWord(-value))) return null;
+          return result(type, evaluated ? -value : 0);
+        }
+        if (expr.type !== "binary") return null;
+        const a = fold(expr.left);
+        if (!a) return null;
+        const skip = (expr.operator === "&&" && !a.value) || (expr.operator === "||" && a.value);
+        const b = fold(expr.right, evaluated && !skip);
+        if (!b) return null;
+        const type = integerOperationType(expr.operator, a.type, b.type);
+        const unsigned = type.startsWith("unsigned");
+        const left = unsigned ? a.value >>> 0 : a.value;
+        const right = unsigned && expr.operator !== "<<" && expr.operator !== ">>" ? b.value >>> 0 : b.value;
+        let value;
+        switch (expr.operator) {
+          case "+": value = left + right; break;
+          case "-": value = left - right; break;
+          case "*": value = unsigned ? Math.imul(left, right) : left * right; break;
+          case "/": case "%":
+            if (evaluated && (right === 0 || (left === -0x80000000 && right === -1))) return null;
+            value = expr.operator === "/" ? Math.trunc(left / right) : left % right;
+            break;
+          case "<<": case ">>":
+            if (evaluated && (right < 0 || right >= 32 || (expr.operator === "<<" && left < 0))) return null;
+            if (expr.operator === "<<") value = unsigned ? left << right : left * (2 ** right);
+            else value = unsigned ? left >>> right : left >> right;
+            break;
+          case "&": value = left & right; break;
+          case "|": value = left | right; break;
+          case "^": value = left ^ right; break;
+          case "<": return result("int", Number(left < right));
+          case "<=": return result("int", Number(left <= right));
+          case ">": return result("int", Number(left > right));
+          case ">=": return result("int", Number(left >= right));
+          case "==": return result("int", Number(left === right));
+          case "!=": return result("int", Number(left !== right));
+          case "&&": return result("int", Number(!!left && !!right));
+          case "||": return result("int", Number(!!left || !!right));
+          default: return null;
+        }
+        if (evaluated && !unsigned && !fitsSignedWord(value)) return null;
+        return result(type, evaluated ? value : 0);
+      }
+
+      function isBareArrayExtent() {
+        const next = peekToken(1);
+        return next.type === "punct" && next.value === "]"
+          && (check("number") || (check("identifier") && isVisibleEnumerator(current().value)));
+      }
+
       function parseArrayLengthSpec(typeToken, ownerName, options = {}) {
         if (!match("punct", "[")) return null;
         const allowOmittedLeading = options.allowOmittedLeading !== false;
@@ -942,10 +1357,21 @@
               diagnostics.push(createDiagnostic(translateText("Array '{value}' requires explicit length for dimension {index}.", { value: ownerName || "value", index: dimensionIndex + 1 }), typeToken, "parse"));
             }
             lengthValue = 0;
+          } else if (native && !isBareArrayExtent()) {
+            const extentStart = current();
+            const value = evaluateIntegerConstant(parseExpression());
+            if (!Number.isFinite(value)) {
+              diagnostics.push(createDiagnostic("Expected a supported integer constant expression for the array length.", extentStart, "parse"));
+            } else if (value <= 0) {
+              diagnostics.push(createDiagnostic(translateText("Array '{value}' must have a positive length in dimension {index}.", { value: ownerName || "value", index: dimensionIndex + 1 }), extentStart, "parse"));
+            } else {
+              lengthValue = value;
+            }
+            consume("punct", "]", "Expected ']' after array length.");
           } else {
-            if (check("identifier") && enumConstants.has(String(current().value || "").trim())) {
+            if (check("identifier") && isVisibleEnumerator(current().value)) {
               const enumToken = advance();
-              const enumValue = enumConstants.get(String(enumToken.value || "").trim()) | 0;
+              const enumValue = enumeratorValue(enumToken.value) | 0;
               if (enumValue <= 0) {
                 diagnostics.push(createDiagnostic(translateText("Array '{value}' must have a positive length in dimension {index}.", { value: ownerName || "value", index: dimensionIndex + 1 }), enumToken, "parse"));
               } else {
@@ -959,15 +1385,16 @@
             }
             const lengthToken = consume("number", null, "Expected constant array length inside '[...]'.");
             if (lengthToken && typeof lengthToken.value === "string") {
-              const converted = convertIntegerLiteral(lengthToken.value);
+              const converted = convertIntegerLiteral(lengthToken.value, native);
               if (!converted.ok) {
                 diagnostics.push(createDiagnostic(converted.reason, lengthToken, "parse"));
               }
-              const parsed = converted.ok ? converted.value : Number.NaN;
+              const parsed = converted.ok && converted.highWord === undefined ? converted.value
+                : converted.ok && converted.highWord === 0 ? converted.value >>> 0 : Number.NaN;
               if (!Number.isFinite(parsed) || parsed <= 0) {
                 diagnostics.push(createDiagnostic(translateText("Array '{value}' must have a positive length in dimension {index}.", { value: ownerName || "value", index: dimensionIndex + 1 }), lengthToken, "parse"));
               } else {
-                lengthValue = parsed | 0;
+                lengthValue = parsed;
               }
             }
             consume("punct", "]", "Expected ']' after array length.");
@@ -978,11 +1405,20 @@
           if (!match("punct", "[")) break;
         }
 
+        if (native && !checkArrayLayout(arrayShape, options.elementType, typeToken)) arrayShape.fill(1);
         return {
           arrayShape,
           line: typeToken?.line || current().line,
           column: typeToken?.column || current().column
         };
+      }
+
+      function checkArrayLayout(shape, elementType, token) {
+        const elementBytes = objectLayout(resolveConstantType(elementType), completeRecordLayouts, native).sizeBytes;
+        const bytes = shape.reduce((size, extent) => size * (extent || 1), elementBytes);
+        if (bytes <= MAX_O32_BYTES) return true;
+        diagnostics.push(createDiagnostic("Computed array dimensions exceed the supported o32 layout size.", token, "parse"));
+        return false;
       }
 
       function parseArrayInitializer(typeToken) {
@@ -993,8 +1429,24 @@
         const opener = consume("punct", "{", "Expected '{' to start array initializer.");
         const elements = [];
         while (!atEnd() && !check("punct", "}")) {
-          if (check("punct", "{")) elements.push(parseArrayInitializer(typeToken));
-          else elements.push(parseExpression());
+          let designator = null;
+          if (native && (check("punct", "[") || check("punct", "."))) {
+            const token = advance();
+            designator = { type: "designated_initializer", line: token.line, column: token.column };
+            if (token.value === ".") {
+              designator.field = consume("identifier", null, "Expected member name after '.'.")?.value || "";
+            } else {
+              const index = evaluateIntegerConstant(parseExpression());
+              if (!Number.isSafeInteger(index) || index < 0) {
+                diagnostics.push(createDiagnostic("Array designator requires a nonnegative integer constant expression.", token, "parse"));
+              }
+              designator.index = Number.isSafeInteger(index) && index >= 0 ? index : 0;
+              consume("punct", "]", "Expected ']' after the array designator.");
+            }
+            consume("punct", "=", "Expected '=' after the initializer designator.");
+          }
+          const expression = check("punct", "{") ? parseArrayInitializer(typeToken) : parseExpression();
+          elements.push(designator ? { ...designator, expression } : expression);
           if (!match("punct", ",")) break;
         }
         consume("punct", "}", "Expected '}' to close array initializer.");
@@ -1007,17 +1459,42 @@
       }
 
       function parseDeclarationFromHeader(typeSpec, nameToken, requireSemicolon = true, isGlobal = false) {
+        if (typeSpec?.isInline) diagnostics.push(createDiagnostic("The inline specifier requires a function declaration.", nameToken, "parse"));
         const name = nameToken?.value || (isGlobal ? "__error_global" : "__error_local");
         const declaredType = normalizeTypeName(typeSpec?.typeName || "int");
         const typeToken = typeSpec?.typeToken || current();
-        const arraySpec = parseArrayLengthSpec(typeToken, name, {
+        const arraySpec = typeSpec.groupedArray || parseArrayLengthSpec(typeToken, name, {
+          elementType: declaredType,
           allowOmittedLeading: true,
           allowOmittedInner: false
         });
+        noteOrdinaryName(nameToken);
+        return finishObjectDeclaration(typeSpec, nameToken, arraySpec, name, requireSemicolon, isGlobal);
+      }
+
+      function finishObjectDeclaration(typeSpec, nameToken, arraySpec, name, requireSemicolon, isGlobal, compound = false) {
+        const declaredType = normalizeTypeName(typeSpec?.typeName || "int");
+        const typeToken = typeSpec?.typeToken || current();
         let initializer = null;
-        if (match("punct", "=")) {
-          if (arraySpec && check("punct", "{")) initializer = parseArrayInitializer(typeToken);
-          else initializer = parseExpression();
+        const nativeCharArray = native && arraySpec?.arrayShape.length === 1
+          && nativeIntegerBytes(resolveConstantType(declaredType)) === 1;
+        if (compound || match("punct", "=")) {
+          if ((arraySpec || (native && isLargeStructTypeName(resolveConstantType(declaredType)))) && check("punct", "{")) {
+            initializer = parseArrayInitializer(typeToken);
+          } else if (native && check("punct", "{")) {
+            // C11 §6.7.9p11: the enclosed expression has ordinary scalar initialization semantics.
+            const list = parseArrayInitializer(typeToken);
+            if (list.elements.length === 1 && list.elements[0].type !== "array_initializer" && list.elements[0].type !== "designated_initializer") {
+              initializer = list.elements[0];
+            } else {
+              diagnostics.push(createDiagnostic("A scalar brace initializer must contain one expression.", list, "parse"));
+            }
+          } else initializer = parseExpression();
+        }
+        // C11 §6.7.9 permits one optional pair of braces around the literal.
+        if (nativeCharArray && initializer?.type === "array_initializer"
+          && initializer.elements.length === 1 && initializer.elements[0].type === "string_literal") {
+          initializer = initializer.elements[0];
         }
         let arrayShape = arraySpec ? normalizeArrayShape(arraySpec.arrayShape, [1]) : [1];
         if (arraySpec) {
@@ -1030,17 +1507,24 @@
           }
           if (!Number.isFinite(arrayShape[0]) || arrayShape[0] <= 0) {
             if (initializer?.type === "array_initializer") {
-              const { used } = layoutArrayInitializer(initializer, arrayShape);
+              const aggregateElements = native && isLargeStructTypeName(resolveConstantType(declaredType));
+              const { used, designatorError } = layoutArrayInitializer(initializer, arrayShape, aggregateElements);
               const innerStride = arrayShapeProduct(arrayShape, 1) || 1;
               const inferredLeading = Math.ceil(used / innerStride);
-              if (inferredLeading <= 0) {
+              if (designatorError) {
+                diagnostics.push(createDiagnostic(designatorError.message, designatorError.node, "parse"));
+                arrayShape[0] = 1;
+              } else if (inferredLeading <= 0) {
                 diagnostics.push(createDiagnostic(translateText("Array '{name}' with omitted leading dimension requires initializer elements.", { name }), initializer, "parse"));
                 arrayShape[0] = 1;
               } else {
                 arrayShape[0] = inferredLeading | 0;
+                if (native) checkArrayLayout(arrayShape, declaredType, initializer);
               }
-            } else if (declaredType === "char" && initializer?.type === "string_literal") {
+            } else if ((declaredType === "char" || nativeCharArray) && initializer?.type === "string_literal") {
               arrayShape[0] = Math.max(1, stringToByteList(initializer.value || "").length) | 0;
+            } else if (native && isGlobal && typeSpec.storageClass === "extern" && !initializer) {
+              arrayShape[0] = 0;
             } else {
               diagnostics.push(createDiagnostic(translateText("Array '{name}' with omitted leading dimension requires a brace initializer list.", { name }), nameToken || typeToken, "parse"));
               arrayShape[0] = 1;
@@ -1049,10 +1533,12 @@
         }
         if (requireSemicolon) consume("punct", ";", "Expected ';' after variable declaration.");
         return {
-          type: "declaration",
+          type: compound ? "array_literal" : "declaration",
           storage: isGlobal ? "global" : "local",
           valueType: declaredType,
           isConst: typeSpec?.isConst === true,
+          isVolatile: typeSpec?.isVolatile === true,
+          storageClass: typeSpec?.storageClass || "",
           declarationKind: arraySpec ? "array" : "scalar",
           arrayShape,
           arrayLength: arrayShape[0] || 1,
@@ -1064,10 +1550,24 @@
       }
 
       function parseDeclarationFromKeyword(typeSpec, requireSemicolon = true) {
-        const nameToken = consume("identifier", null, "Expected variable name after type specifier.");
+        return parseDeclarationList(typeSpec, null, requireSemicolon, false);
+      }
+
+      function parseDeclarationList(typeSpec, nameToken, requireSemicolon, isGlobal) {
+        function parseDeclarator(spec, existingName) {
+          if (!existingName && startsGroupedPointer()) {
+            const pointer = parseGroupedPointer(spec, false);
+            if (check("punct", "[")) {
+              diagnostics.push(createDiagnostic("A function cannot return an array.", current(), "parse"));
+            }
+            return parseDeclarationFromHeader({ ...spec, typeName: pointer.valueType, isConst: pointer.isConst, groupedArray: pointer.arraySpec }, pointer.nameToken, false, isGlobal);
+          }
+          const name = existingName || consume("identifier", null, "Expected variable name after type specifier.");
+          return parseDeclarationFromHeader(spec, name, false, isGlobal);
+        }
         // C allows one type specifier to introduce several declarators. The first one
         // is parsed without the terminator so the list can be continued.
-        const first = parseDeclarationFromHeader(typeSpec, nameToken, false, false);
+        const first = parseDeclarator(typeSpec, nameToken);
         const declarations = [first];
         while (check("punct", ",")) {
           advance();
@@ -1075,15 +1575,14 @@
           // 'int* p, q' only p is a pointer, so each declarator counts its own.
           let pointerDepth = 0;
           while (match("punct", "*")) pointerDepth += 1;
-          const nextName = consume("identifier", null, "Expected variable name after ',' in declaration.");
-          if (!nextName) break;
           const base = typeSpec?.baseTypeName || normalizeTypeName(typeSpec?.typeName || "int");
+          const depth = native && functionTypedefNames.has(base) ? Math.max(0, pointerDepth - 1) : pointerDepth;
           const declaratorSpec = {
             ...typeSpec,
             pointerDepth,
-            typeName: pointerDepth > 0 ? pointerTypeName(base, pointerDepth) : base
+            typeName: depth > 0 ? pointerTypeName(base, depth) : base
           };
-          declarations.push(parseDeclarationFromHeader(declaratorSpec, nextName, false, false));
+          declarations.push(parseDeclarator(declaratorSpec, null));
         }
         if (requireSemicolon) consume("punct", ";", "Expected ';' after variable declaration.");
         if (declarations.length === 1) return first;
@@ -1101,7 +1600,7 @@
 
       function parseReturn(keywordToken) {
         let expression = null;
-        if (!check("punct", ";")) expression = parseExpression();
+        if (!check("punct", ";")) expression = parseFullExpression();
         consume("punct", ";", "Expected ';' after return statement.");
         return {
           type: "return",
@@ -1113,7 +1612,7 @@
 
       function parseIf(keywordToken) {
         consume("punct", "(", "Expected '(' after 'if'.");
-        const condition = parseExpression();
+        const condition = parseFullExpression();
         consume("punct", ")", "Expected ')' after if condition.");
         const thenBranch = parseStatement();
         const elseBranch = match("keyword", "else") ? parseStatement() : null;
@@ -1128,6 +1627,10 @@
       }
 
       function parseSwitch(keywordToken) {
+        return withOrdinaryScope(() => parseSwitchBody(keywordToken));
+      }
+
+      function parseSwitchBody(keywordToken) {
         consume("punct", "(", "Expected '(' after 'switch'.");
         const discriminant = parseCommaExpression();
         consume("punct", ")", "Expected ')' after switch discriminant.");
@@ -1135,11 +1638,17 @@
         const sections = [];
         let current_section = null;
         while (!atEnd() && !check("punct", "}")) {
+          if (check("keyword", "_Static_assert")) {
+            parseStaticAssertion();
+            continue;
+          }
           if (match("keyword", "case")) {
             const caseToken = previous();
             const test = parseExpression();
+            const folded = evaluateIntegerConstant(test);
             consume("punct", ":", "Expected ':' after a case label.");
-            current_section = { test, isDefault: false, statements: [], line: caseToken.line, column: caseToken.column };
+            const constantValue = Number.isFinite(folded) ? folded | 0 : null;
+            current_section = { test, constantValue, isDefault: false, statements: [], line: caseToken.line, column: caseToken.column };
             sections.push(current_section);
             continue;
           }
@@ -1187,11 +1696,18 @@
         return expr;
       }
 
+      // WG14 N1570 §6.5.17: a full expression can include comma operators.
+      // Keep parseExpression at assignment precedence in comma-separated lists,
+      // and retain the historical grammar of the C0 profiles.
+      function parseFullExpression() {
+        return native ? parseCommaExpression() : parseExpression();
+      }
+
       function parseDoWhile(keywordToken) {
         const body = parseStatement();
         consume("keyword", "while", "Expected 'while' after the body of 'do'.");
         consume("punct", "(", "Expected '(' after 'while'.");
-        const condition = parseExpression();
+        const condition = parseFullExpression();
         consume("punct", ")", "Expected ')' after do-while condition.");
         consume("punct", ";", "Expected ';' after do-while statement.");
         return {
@@ -1205,7 +1721,7 @@
 
       function parseWhile(keywordToken) {
         consume("punct", "(", "Expected '(' after 'while'.");
-        const condition = parseExpression();
+        const condition = parseFullExpression();
         consume("punct", ")", "Expected ')' after while condition.");
         const body = parseStatement();
         return {
@@ -1222,11 +1738,16 @@
       }
 
       function parseFor(keywordToken) {
+        return withOrdinaryScope(() => parseForBody(keywordToken));
+      }
+
+      function parseForBody(keywordToken) {
         consume("punct", "(", "Expected '(' after 'for'.");
         let init = null;
         if (!check("punct", ";")) {
-          if ((check("keyword") && isDeclarationTypeName(current().value))
-            || check("keyword", "const")) {
+          if ((check("keyword") && (isDeclarationTypeName(current().value) || (native && INTEGER_SPECIFIERS.has(current().value))))
+            || isTypeQualifier()
+            || (native && check("identifier") && isVisibleTypedef(current().value))) {
             const typeSpec = parseTypeSpecifier({ allowVoid: false, allowConst: true });
             init = parseForInitDeclaration(typeSpec);
           } else {
@@ -1236,7 +1757,7 @@
         consume("punct", ";", "Expected ';' after for-init clause.");
 
         let condition = null;
-        if (!check("punct", ";")) condition = parseExpression();
+        if (!check("punct", ";")) condition = parseFullExpression();
         consume("punct", ";", "Expected ';' after for-condition clause.");
 
         let update = null;
@@ -1308,7 +1829,7 @@
         const condition = parseLogicalOr();
         if (!match("punct", "?")) return condition;
         const questionToken = previous();
-        const whenTrue = parseExpression();
+        const whenTrue = parseFullExpression();
         consume("punct", ":", "Expected ':' in conditional expression.");
         const whenFalse = parseConditional();
         return {
@@ -1432,24 +1953,30 @@
         let token = peekToken(offset);
         if (!token) return false;
 
-        if (token.type === "keyword" && token.value === "const") {
+        while (isTypeQualifier(token)) {
           offset += 1;
           token = peekToken(offset);
           if (!token) return false;
+          if (!native) break;
         }
 
-        if (token.type === "keyword" && token.value === "struct") {
+        if (isRecordKeyword(token)) {
           const structNameToken = peekToken(offset + 1);
           if (!structNameToken || structNameToken.type !== "identifier") return false;
           offset += 2;
-        } else if (token.type === "identifier" && typedefNames.has(String(token.value || "").trim())) {
+        } else if (token.type === "identifier" && isVisibleTypedef(String(token.value || "").trim())) {
           offset += 1;
+        } else if (native && token.type === "keyword" && INTEGER_SPECIFIERS.has(token.value)) {
+          do {
+            token = peekToken(++offset);
+          } while (token.type === "keyword" && (INTEGER_SPECIFIERS.has(token.value) || token.value === "const" || token.value === "volatile"));
         } else if (isTypeToken(token, false)) {
           offset += 1;
         } else {
           return false;
         }
 
+        while (native && isTypeQualifier(peekToken(offset))) offset++;
         while (true) {
           const pointerToken = peekToken(offset);
           if (!pointerToken || pointerToken.type !== "punct" || pointerToken.value !== "*") break;
@@ -1457,11 +1984,24 @@
         }
 
         const closingToken = peekToken(offset);
-        return Boolean(closingToken && closingToken.type === "punct" && closingToken.value === ")");
+        return Boolean(closingToken && closingToken.type === "punct"
+          && (closingToken.value === ")" || (native && closingToken.value === "[")));
       }
 
       function parseUnary() {
         return withParserNesting("unary", parseUnaryBody);
+      }
+
+      function literalAfterType(typeSpec, token, arraySpec) {
+        if (arraySpec && check("punct", "{")) {
+          const literal = finishObjectDeclaration(typeSpec, token, arraySpec, "compound literal", false, false, true);
+          return parsePostfixExpression(literal);
+        }
+        if (!native || !isLargeStructTypeName(resolveConstantType(typeSpec.typeName)) || !check("punct", "{")) return null;
+        return parsePostfixExpression({
+          type: "struct_literal", valueType: typeSpec.typeName, isConst: typeSpec.isConst === true,
+          initializer: parseArrayInitializer(token), line: token.line, column: token.column
+        });
       }
 
       function parseUnaryBody() {
@@ -1469,29 +2009,58 @@
           const keywordToken = advance();
           let operand = null;
           let typeSpec = null;
+          let typeShape = null;
           if (check("punct", "(")) {
             const save = position;
             advance();
-            const typeStart = isTypeToken(current(), false)
-              || check("keyword", "struct")
-              || (check("identifier") && typedefNames.has(String(current().value || "").trim()));
+            let typeOffset = 0;
+            while (native && isTypeQualifier(peekToken(typeOffset))) typeOffset++;
+            const base = peekToken(typeOffset);
+            const hasVoid = native && base.type === "keyword" && base.value === "void";
+            const typeStart = typeOffset > 0 || hasVoid || isTypeToken(current(), false) || isRecordKeyword(current());
             if (typeStart) {
-              typeSpec = parseTypeSpecifier({ allowVoid: false });
+              typeSpec = parseTypeSpecifier({ allowVoid: hasVoid });
+              if (native && typeSpec.typeName === "void") {
+                diagnostics.push(createDiagnostic("Cannot apply 'sizeof' to incomplete type 'void'.", typeSpec.typeToken, "parse"));
+              }
+              const arraySpec = native && parseArrayLengthSpec(typeSpec.typeToken, "type name", { elementType: typeSpec.typeName });
               consume("punct", ")", "Expected ')' after the type in 'sizeof'.");
+              operand = literalAfterType(typeSpec, keywordToken, arraySpec);
+              if (operand) typeSpec = null;
+              else if (arraySpec) {
+                typeShape = arraySpec.arrayShape;
+                if (!typeShape[0]) diagnostics.push(createDiagnostic("sizeof requires a complete array type.", keywordToken, "parse"));
+              }
             } else {
               position = save;
             }
           }
-          if (!typeSpec) operand = parseUnary();
+          if (!typeSpec && !operand) operand = parseUnary();
+          const sizeSpec = typeSpec || (operand?.type === "array_literal" && { typeName: operand.valueType });
+          const measured = sizeSpec && resolveConstantType(sizeSpec.typeName);
+          let builtinBytes = 0;
+          if (enclosingFunction && operand?.type === "identifier" && operand.name === "__func__") {
+            builtinBytes = enclosingFunction.name.length + 1;
+          }
+          if (native && measured && sizeSpec.typeToken?.value !== "enum") {
+            if (isLargeStructTypeName(measured)) {
+              const record = completeRecordLayouts.get(measured.slice(measured.indexOf(" ") + 1));
+              if (!record) diagnostics.push(createDiagnostic("sizeof requires a complete aggregate type.", keywordToken, "parse"));
+              else builtinBytes = record.sizeBytes;
+            } else builtinBytes = builtinSizeofBytes(measured);
+            if (typeShape || operand?.type === "array_literal") builtinBytes *= arrayShapeProduct(typeShape || operand.arrayShape);
+          }
           return {
             type: "sizeof",
             typeName: typeSpec ? typeSpec.typeName : null,
+            typeShape,
+            builtinBytes,
             operand,
             line: keywordToken.line,
             column: keywordToken.column
           };
         }
-        if (check("punct", "+") && !check("punct", "++")) {
+        if (!native && check("punct", "+") && !check("punct", "++")) {
           advance();
           return parseUnary();
         }
@@ -1510,28 +2079,57 @@
         if (looksLikeCastExpression()) {
           const openToken = consume("punct", "(", "Expected '(' before cast type.");
           const typeSpec = parseTypeSpecifier({ allowVoid: false, allowConst: true });
+          const arraySpec = native && parseArrayLengthSpec(typeSpec.typeToken, "compound literal", { elementType: typeSpec.typeName });
           consume("punct", ")", "Expected ')' after cast type.");
+          const literal = literalAfterType(typeSpec, openToken, arraySpec);
+          if (literal) return literal;
+          if (arraySpec) diagnostics.push(createDiagnostic("An array compound literal requires a brace initializer.", openToken, "parse"));
           const expression = parseUnary();
           return {
             type: "cast",
             targetType: normalizeTypeName(typeSpec?.typeName || "int"),
+            constantTargetType: native ? resolveConstantType(typeSpec.typeName) : null,
             expression,
             line: openToken?.line || current().line,
             column: openToken?.column || current().column
           };
         }
-          if (match("punct", "!") || match("punct", "-") || match("punct", "+") || match("punct", "~") || match("punct", "*") || match("punct", "&")) {
-            const operator = previous();
-            const argument = parseUnary();
-            return { type: "unary", operator: operator.value, argument, line: operator.line, column: operator.column };
+        if (match("punct", "!") || match("punct", "-") || match("punct", "+") || match("punct", "~") || match("punct", "*") || match("punct", "&")) {
+          const operator = previous();
+          // Preserve the previously accepted spelling of INT_MIN.
+          if (native && operator.value === "-" && check("number", "2147483648")) {
+            advance();
+            return { type: "literal", value: -0x80000000, literalType: "int", line: operator.line, column: operator.column };
           }
+          const argument = parseUnary();
+          return { type: "unary", operator: operator.value, argument, line: operator.line, column: operator.column };
+        }
         return parsePrimary();
+      }
+
+      function parseStdargBuiltin(callee) {
+        // va_arg's second operand is a type name. The other builtins take expressions.
+        const kind = callee.name.slice("__builtin_".length);
+        const expr = { type: kind, list: parseExpression(), line: callee.line, column: callee.column };
+        if (kind !== "va_end") {
+          consume("punct", ",", "Expected ',' between stdarg operands.");
+          if (kind === "va_arg") {
+            expr.valueType = parseTypeSpecifier({ allowVoid: true, allowConst: true }).typeName;
+          } else if (kind === "va_start") expr.last = parseExpression();
+          else expr.source = parseExpression();
+        }
+        consume("punct", ")", "Expected ')' after stdarg operands.");
+        return expr;
       }
 
       function parsePostfixExpression(baseExpr) {
         let expr = baseExpr;
         while (!atEnd()) {
           if (match("punct", "(")) {
+            if (native && expr.type === "identifier" && STDARG_BUILTINS.has(expr.name)) {
+              expr = parseStdargBuiltin(expr);
+              continue;
+            }
             const args = [];
             if (!check("punct", ")")) {
               while (!atEnd()) {
@@ -1559,7 +2157,7 @@
             continue;
           }
           if (match("punct", "[")) {
-            const indexExpr = parseExpression();
+            const indexExpr = parseFullExpression();
             consume("punct", "]", "Expected ']' after index expression.");
             expr = {
               type: "index",
@@ -1640,11 +2238,11 @@
             column: keyword.column || current().column
           };
         }
-        if (check("identifier") && enumConstants.has(String(current().value || "").trim())) {
+        if (check("identifier") && isVisibleEnumerator(String(current().value || "").trim())) {
           const token = advance();
           return {
             type: "literal",
-            value: enumConstants.get(String(token.value || "").trim()) | 0,
+            value: enumeratorValue(token.value) | 0,
             literalType: "int",
             literalRadix: 10,
             line: token.line,
@@ -1654,12 +2252,12 @@
         if (match("number")) {
           const token = previous();
           const rawValue = String(token.value || "");
-          const converted = convertIntegerLiteral(rawValue);
+          const converted = convertIntegerLiteral(rawValue, native);
           const literalValue = converted.value;
           if (!converted.ok) {
             diagnostics.push(createDiagnostic(converted.reason, token, "parse"));
           }
-          if (converted.ok && Number.isFinite(literalValue)) {
+          if (!native && converted.ok && Number.isFinite(literalValue)) {
             const maxC0Literal = 0x80000000;
             if (literalValue < 0 || literalValue > maxC0Literal) {
               diagnostics.push(createDiagnostic(
@@ -1672,7 +2270,8 @@
           return {
             type: "literal",
             value: Number.isFinite(literalValue) ? literalValue : 0,
-            literalType: "int",
+            literalType: converted.literalType || "int",
+            highWord: converted.highWord,
             literalRadix: converted.radix,
             line: token.line,
             column: token.column
@@ -1684,17 +2283,25 @@
           return {
             type: "literal",
             value: Number.isFinite(literalValue) ? (literalValue | 0) : 0,
-            literalType: "char",
+            literalType: native ? "int" : "char",
             line: token.line,
             column: token.column
           };
         }
         if (match("string")) {
           const token = previous();
-          return { type: "string_literal", value: String(token.value || ""), line: token.line, column: token.column };
+          let value = String(token.value || "");
+          if (native && check("string")) {
+            // WG14 N1570 §6.4.5: join the contents after decoding each token's escapes.
+            const parts = [value];
+            while (match("string")) parts.push(previous().value);
+            value = parts.join("");
+          }
+          return { type: "string_literal", value, line: token.line, column: token.column };
         }
         if (match("identifier")) {
           const nameToken = previous();
+          if (enclosingFunction && nameToken.value === "__func__") enclosingFunction.usesName = true;
           return parsePostfixExpression({ type: "identifier", name: nameToken.value, line: nameToken.line, column: nameToken.column });
         }
         if (match("punct", "(")) {
@@ -1711,6 +2318,16 @@
 
       return {
         parseProgram,
+        evaluateIntegerConstant,
+        parsePreprocessingConstant() {
+          try {
+            const expression = parseConditional();
+            return !atEnd() || diagnostics.length ? NaN : evaluateIntegerConstant(expression);
+          } catch (error) {
+            if (error !== PARSER_NESTING_LIMIT) throw error;
+            return NaN;
+          }
+        },
         diagnostics,
         warnings
       };

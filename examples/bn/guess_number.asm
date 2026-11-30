@@ -3,11 +3,11 @@
 #$s0 syscalls জুড়ে গোপন রাখে; $s1 লুপ পুনরাবৃত্তি জুড়ে প্রচেষ্টা গণনা করে।
 
 .data
-title:      .asciiz "\n=== Guess the Number ===\n"
-prompt:     .asciiz "Enter your guess (1..100): "
-lowMsg:     .asciiz "Too low!\n"
-highMsg:    .asciiz "Too high!\n"
-winMsg:     .asciiz "Correct! Number of attempts: "
+title:      .asciiz "\n=== sankhyati anumana karuna ===\n"
+prompt:     .asciiz "apanara anumana likhuna (1..100): "
+lowMsg:     .asciiz "khuba chota!\n"
+highMsg:    .asciiz "khuba bara!\n"
+winMsg:     .asciiz "thika! cestara sankhya: "
 newline:    .asciiz "\n"
 
 .text
