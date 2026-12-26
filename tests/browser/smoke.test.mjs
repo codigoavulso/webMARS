@@ -477,7 +477,7 @@ for (const [label, root, packaged] of [
   });
 }
 
-test("release: 20 cache-disabled reloads all reach a usable app", { timeout: 60_000 }, async t => {
+test("release: 20 cold and 100 warm reloads all reach a usable app", { timeout: 90_000 }, async t => {
   const { origin, context, page } = await openLocalSmoke(t, packageRoot, "en-US");
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -494,5 +494,13 @@ test("release: 20 cache-disabled reloads all reach a usable app", { timeout: 60_
       `startup failed after cache-disabled reload ${reload + 1}`);
   }
 
-  assert.deepEqual(errors, [], "cache-disabled reloads must not produce browser errors");
+  await protocol.send("Network.setCacheDisabled", { cacheDisabled: false });
+  for (let reload = 0; reload < 100; reload += 1) {
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => window.__webMarsUiUsable === true, null, { timeout: 10_000 });
+    assert.equal(await page.evaluate(() => window.__webMarsStartupFailed === true), false,
+      `startup failed after warm reload ${reload + 1}`);
+  }
+
+  assert.deepEqual(errors, [], "repeated reloads must not produce browser errors");
 });
