@@ -23,11 +23,12 @@ const compiler = "./" + startupStages.compiler.bundle;
 const activeCatalog = "./assets/js/i18n/pt.js";
 const englishCatalog = "./assets/js/i18n/en.js";
 
-function loaderHarness({ packaged = true, language = "pt", fail = [], held = [], fetchPackage } = {}) {
+function loaderHarness({ packaged = true, language = "pt", fail = [], held = [], fetchPackage, startupFailed = false } = {}) {
   const scripts = [], preloads = [], events = [], pending = [];
   const listeners = new Map(), timers = new Map();
   const window = {
     navigator: { languages: [language] },
+    __webMarsStartupFailed: startupFailed,
     console: { error() {} },
     CustomEvent: class { constructor(type, { detail } = {}) { this.type = type; this.detail = detail; } },
     WebMarsAppVersion: { withVersion: path => `${path}?b=demo-build` },
@@ -98,6 +99,14 @@ function loaderHarness({ packaged = true, language = "pt", fail = [], held = [],
     fail(src) { pending.find(item => item.src === src).node.onerror(); }
   };
 }
+
+test("a late startup bundle cannot initialize after the splash has failed", async () => {
+  const h = loaderHarness({ startupFailed: true });
+  await settleLoader();
+  assert.deepEqual(h.scripts, []);
+  assert.equal(h.window.__marsWebAppBootstrapped, undefined);
+  assert.deepEqual(h.events, []);
+});
 
 test("packaged startup preloads the shared UI while downloading the active catalog, executing the catalog first", async () => {
   const h = loaderHarness({ held: [engine, activeCatalog, ui] });

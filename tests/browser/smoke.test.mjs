@@ -348,6 +348,58 @@ for (const [label, root, packaged] of [
     }
   });
 
+  if (!packaged) test(`${label}: a stalled startup module import ends with a working retry`, { timeout: 25_000 }, async t => {
+    const { origin, page } = await openLocalSmoke(t, root, "en-US");
+    const startupPath = "/assets/js/startup.mjs";
+    const startupDownload = deferred();
+    await page.clock.install();
+    await page.route(`**${startupPath}*`, async route => {
+      await startupDownload.promise;
+      await route.continue().catch(() => {});
+    });
+    try {
+      const requested = page.waitForRequest(request => new URL(request.url()).pathname === startupPath);
+      await page.goto(origin, { waitUntil: "commit" });
+      await requested;
+      await page.clock.runFor(30_100);
+      await page.waitForFunction(() => window.__webMarsStartupFailed === true);
+      assert.match(await page.locator("#webmars-loader-text").textContent(), /startup\.mjs/);
+      assert.equal(await page.locator("#webmars-loader-retry").isVisible(), true);
+      startupDownload.resolve();
+      await page.waitForTimeout(100);
+      assert.equal(await page.evaluate(() => window.__marsWebAppBootstrapped === true), false,
+        "a late module response must not start the app behind the failure screen");
+    } finally {
+      startupDownload.resolve();
+    }
+  });
+
+  test(`${label}: a stalled app bundle ends with a working retry`, { timeout: 25_000 }, async t => {
+    const { origin, page } = await openLocalSmoke(t, root, "en-US");
+    const appPath = "/assets/js/app.bundle.js";
+    const appDownload = deferred();
+    await page.clock.install();
+    await page.route(`**${appPath}*`, async route => {
+      await appDownload.promise;
+      await route.continue().catch(() => {});
+    });
+    try {
+      const requested = page.waitForRequest(request => new URL(request.url()).pathname === appPath);
+      await page.goto(origin, { waitUntil: "commit" });
+      await requested;
+      await page.clock.runFor(30_100);
+      await page.waitForFunction(() => window.__webMarsStartupFailed === true);
+      assert.match(await page.locator("#webmars-loader-text").textContent(), /Failed to load application modules/);
+      assert.equal(await page.locator("#webmars-loader-retry").isVisible(), true);
+      appDownload.resolve();
+      await page.waitForTimeout(100);
+      assert.equal(await page.evaluate(() => window.__marsWebAppBootstrapped === true), false,
+        "a late app bundle response must not start the app behind the failure screen");
+    } finally {
+      appDownload.resolve();
+    }
+  });
+
   test(`${label}: changing language preserves a separate open form`, { timeout: 25_000 }, async t => {
     const { origin, page, reads } = await openLocalSmoke(t, root, "en-US");
     await page.goto(origin);

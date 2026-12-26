@@ -253,7 +253,7 @@ export function reportStartupFailure(scope, document, failedModule) {
 }
 
 export async function startWebMars(scope, document) {
-  if (scope.__marsWebAppBootstrapped || scope.WebMarsModules?.startup) return;
+  if (scope.__marsWebAppBootstrapped || scope.__webMarsStartupFailed === true || scope.WebMarsModules?.startup) return;
   const packaged = document.querySelector('meta[name="webmars-startup-packages"]')?.content === "1";
   const stagePaths = stage => packaged ? [stage.bundle] : stage.sources;
   const loadScript = path => loadClassicScript(scope, document, path);

@@ -959,3 +959,51 @@ test("fatal module failures remain visible with a working reload button", async 
   retry.click();
   assert.equal(reloads, 1);
 });
+
+test("a stalled application bundle reaches a visible failure instead of leaving the splash spinning", async () => {
+  const html = await readFile(resolve(projectRoot, "index.html"), "utf8");
+  const bootstrap = html.match(/\(function bootstrapWebMars\(\) \{[\s\S]*?\}\)\(\);/)[0];
+  class Element {
+    children = []; textContent = ""; style = {}; removed = false;
+    classList = { add() {} };
+    appendChild(child) { this.children.push(child); }
+    addEventListener(name, callback) { this[name] = callback; }
+    remove() { this.removed = true; }
+  }
+  const loader = new Element();
+  const elements = new Map([["webmars-loader", loader], ["webmars-loader-title", new Element()], ["webmars-loader-text", new Element()]]);
+  const listeners = new Map(), timers = new Map(), scripts = [];
+  let nextTimer = 0;
+  let reloads = 0;
+  const window = {
+    performance: { now: () => 123 },
+    CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
+    console: { error() {} },
+    addEventListener(name, callback) { listeners.set(name, callback); },
+    dispatchEvent(event) { listeners.get(event.type)?.(event); },
+    setTimeout(callback, delay) { const id = ++nextTimer; timers.set(id, { callback, delay }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    location: { reload() { reloads++; } }
+  };
+  const body = new Element();
+  body.appendChild = script => scripts.push(script);
+  const document = {
+    getElementById(id) { return elements.get(id) || loader.children.find(child => child.id === id); },
+    createElement: () => new Element(), body, querySelector: () => new Element()
+  };
+  const context = vm.createContext({ window, document, HTMLElement: Element, CustomEvent: window.CustomEvent });
+  vm.runInContext(bootstrap, context);
+  assert.equal(scripts.length, 1);
+  assert.equal(scripts[0].src, "./assets/js/app.bundle.js");
+  const bundleDeadline = [...timers.values()].find(timer => timer.delay === 30_000);
+  assert.ok(bundleDeadline, "application bundle has a bounded network wait");
+  bundleDeadline.callback();
+  assert.equal(window.__webMarsStartupFailed, true);
+  assert.match(elements.get("webmars-loader-text").textContent, /Failed to load application modules/);
+  assert.equal(scripts[0].removed, true);
+  assert.equal(timers.size, 0);
+  const retry = document.getElementById("webmars-loader-retry");
+  assert.ok(retry);
+  retry.click();
+  assert.equal(reloads, 1);
+});

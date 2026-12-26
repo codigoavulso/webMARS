@@ -71,12 +71,12 @@
   <meta name="twitter:image" content="https://webmars.nfiles.top/assets/images/screenshot-main.png">
 
   <link rel="icon" id="webmars-favicon" href="data:," />
-  <link rel="stylesheet" href="./assets/css/styles.css?v=0.8.4&amp;b=202612.26.2029" />
-  <script src="./webmars-config.js?b=202612.26.2029"></script>
-  <script defer src="./assets/js/usage-metrics.js?b=202612.26.2029"></script>
-  <script defer src="./assets/js/active-heartbeat.js?b=202612.26.2029"></script>
-  <script src="./assets/js/app-version.js?v=0.8.4&amp;b=202612.26.2029"></script>
-  <script src="./assets/js/build-update.js?b=202612.26.2029"></script>
+  <link rel="stylesheet" href="./assets/css/styles.css?v=0.8.4&amp;b=202612.26.2056" />
+  <script src="./webmars-config.js?b=202612.26.2056"></script>
+  <script defer src="./assets/js/usage-metrics.js?b=202612.26.2056"></script>
+  <script defer src="./assets/js/active-heartbeat.js?b=202612.26.2056"></script>
+  <script src="./assets/js/app-version.js?v=0.8.4&amp;b=202612.26.2056"></script>
+  <script src="./assets/js/build-update.js?b=202612.26.2056"></script>
   <script>
     /*
      * Pick the theme before first paint so the splash and the interface never
@@ -190,6 +190,7 @@
       const APP_BUNDLE_SRC = window.WebMarsAppVersion?.withVersion?.("./assets/js/app.bundle.js")
         || "./assets/js/app.bundle.js";
       const SLOW_START_MS = 4000;
+      const APP_BUNDLE_TIMEOUT_MS = 30_000;
       const loader = document.getElementById("webmars-loader");
       const loaderTitle = document.getElementById("webmars-loader-title");
       const loaderText = document.getElementById("webmars-loader-text");
@@ -197,6 +198,7 @@
       let loaderHidden = false;
       let loaderFailed = false;
       let splashTimer = null;
+      let appBundleTimer = null;
       let runtimeReady = false;
       let scriptsReady = false;
 
@@ -229,9 +231,22 @@
         }
         loaderFailed = true;
         if (splashTimer !== null) { window.clearTimeout(splashTimer); splashTimer = null; }
+        if (appBundleTimer !== null) { window.clearTimeout(appBundleTimer); appBundleTimer = null; }
         setLoaderTitle(title || "Startup error");
         setLoaderText(message || "webMARS failed to start. Check browser console for details.");
         showLoaderRetry();
+      }
+
+      function settleAppBundle(script, failed) {
+        if (appBundleTimer !== null) {
+          window.clearTimeout(appBundleTimer);
+          appBundleTimer = null;
+        }
+        script.onload = null;
+        script.onerror = null;
+        if (!failed) return;
+        script.remove?.();
+        showLoaderFailure("Load error", "Failed to load application modules. Check browser console for details.");
       }
 
       function hideLoader() {
@@ -256,9 +271,22 @@
         const script = document.createElement("script");
         script.src = APP_BUNDLE_SRC;
         script.async = false;
-        script.onerror = () => {
-          showLoaderFailure("Load error", "Failed to load application modules. Check browser console for details.");
+        let settled = false;
+        script.onload = () => {
+          if (settled) return;
+          settled = true;
+          settleAppBundle(script, false);
         };
+        script.onerror = () => {
+          if (settled) return;
+          settled = true;
+          settleAppBundle(script, true);
+        };
+        appBundleTimer = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          settleAppBundle(script, true);
+        }, APP_BUNDLE_TIMEOUT_MS);
         document.body.appendChild(script);
       }
 
