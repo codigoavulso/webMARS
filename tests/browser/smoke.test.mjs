@@ -213,7 +213,11 @@ for (const [label, root, packaged] of [
     const { origin, context, page, reads } = await openLocalSmoke(t, root);
     const errors = [];
     const assets = [];
+    const startupRequests = [];
     page.on("pageerror", error => errors.push(error.message));
+    page.on("request", request => {
+      if (new URL(request.url()).origin === origin) startupRequests.push(new URL(request.url()).pathname);
+    });
     page.on("response", response => {
       const url = new URL(response.url());
       if (url.origin === origin) assets.push({ path: url.pathname, status: response.status(), encoding: response.headers()["content-encoding"] });
@@ -224,6 +228,12 @@ for (const [label, root, packaged] of [
       const meta = name => page.locator(`meta[name="${name}"]`).getAttribute("content");
       assert.equal(await meta("webmars-build-id"), build?.id || "");
       assert.equal(await meta("webmars-startup-packages"), packaged ? "1" : "");
+      if (packaged) {
+        const moduleRequest = startupRequests.indexOf("/assets/js/startup.mjs");
+        const bundleRequest = startupRequests.indexOf("/assets/js/app.bundle.js");
+        assert(moduleRequest >= 0 && bundleRequest >= 0 && moduleRequest < bundleRequest,
+          "the startup module should preload before app.bundle.js imports it");
+      }
       assert.equal(await page.locator("html").getAttribute("lang"), "pt");
       const stylesheet = assets.find(asset => asset.path === "/assets/css/styles.css");
       assert.equal(stylesheet?.status, 200);
@@ -466,3 +476,23 @@ for (const [label, root, packaged] of [
     }
   });
 }
+
+test("release: 20 cache-disabled reloads all reach a usable app", { timeout: 60_000 }, async t => {
+  const { origin, context, page } = await openLocalSmoke(t, packageRoot, "en-US");
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const protocol = await context.newCDPSession(page);
+  await protocol.send("Network.enable");
+  await protocol.send("Network.setCacheDisabled", { cacheDisabled: true });
+  await page.goto(origin, { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => window.__webMarsUiUsable === true, null, { timeout: 10_000 });
+
+  for (let reload = 0; reload < 20; reload += 1) {
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => window.__webMarsUiUsable === true, null, { timeout: 10_000 });
+    assert.equal(await page.evaluate(() => window.__webMarsStartupFailed === true), false,
+      `startup failed after cache-disabled reload ${reload + 1}`);
+  }
+
+  assert.deepEqual(errors, [], "cache-disabled reloads must not produce browser errors");
+});
