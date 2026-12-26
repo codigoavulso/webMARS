@@ -8,7 +8,14 @@
 </head>
 <body>
   <h1>Changelog</h1>
-  <p class="lead">webMARS 0.8.3</p>
+  <p class="lead">webMARS 0.8.4</p>
+
+  <h2>0.8.4 &mdash; Faster startup</h2>
+  <ul>
+    <li>The editor and active language start loading earlier. Return visits reuse cached startup assets, and administrative statistics load only when opened.</li>
+    <li>Slow startup scripts time out sooner, and a missing active-language catalog is reported in the console.</li>
+    <li>The Nginx release template now sets transport security, content type, referrer and frame headers.</li>
+  </ul>
 
   <h2>0.8.3 &mdash; webMARS</h2>
   <ul>

@@ -1,8 +1,19 @@
 # webMARS portability matrix
 
-**webMARS 0.8.3.** Maintained by hand, per release. Unlike the generated
+**webMARS 0.8.4.** Maintained by hand, per release. Unlike the generated
 reports in [evidence.md](evidence.md), this one records what a person actually
 ran, so it cannot be produced by a script.
+
+For 0.8.4, Chromium on Windows passed all 62 browser scenarios against both
+the source checkout and the packaged release. This includes cold startup with
+a stalled language catalog, return startup, MIPS stepping and backstep,
+on-demand Mini-C, and the stacked Arabic layout. The startup path also passed
+100 warm reloads and 20 cache-cleared slow-network cold reloads. The complete
+Node suite passed 1,211 tests with 24 environment-dependent skips and no
+failures. The MARS 4.5 differential run matched 8 programs byte-for-byte, had
+3 declared differences and no unexplained differences. Accessibility checks
+measured 26 contrast pairs with no failures; eight fixed-height text elements
+remain warnings for visual review.
 
 For 0.8.2, Chromium on Windows passed 31 scenarios against the checkout and
 31 against the release package. The scenarios include restoring a project

@@ -90,7 +90,9 @@ const APP_VERSION_PATH = "assets/js/app-version.js";
 const BUILD_MANIFEST = "build.json";
 const BUILD_ID_PATTERN = /^[a-f0-9]{64}$/;
 const BUILD_ID_META = '<meta name="webmars-build-id" content="">';
+const RELEASE_VERSION_META = '<meta name="webmars-version" content="">';
 const STARTUP_PACKAGES_META = '<meta name="webmars-startup-packages" content="">';
+const STARTUP_LANGUAGES_META = '<meta name="webmars-startup-languages" content="">';
 const BUILD_STAMP = /\bAPP_BUILD\s*=\s*"(\d{6}\.\d{2}\.\d{4})"/;
 const APP_ASSET_STAMPS = /(\b(?:href|src)="\.\/(?:webmars-config\.js|assets\/[^"]*?)(?:\?|&amp;)b=)(?:\d{6}\.\d{2}\.\d{4}|\d{12})(?=")/g;
 const CHECKSUM_MANIFEST = "SHA256SUMS";
@@ -396,11 +398,17 @@ async function writeReleaseFiles(files, targetRoot) {
   }
 }
 
-function renderReleaseIndex(index, id, startupPackaged = false) {
+function renderReleaseIndex(index, id, startupPackaged = false, startupLanguages = "", startupVersion = "") {
   assert(index.includes(BUILD_ID_META), "index.html must declare the empty webmars-build-id meta tag.");
   if (startupPackaged) {
+    assert(index.includes(RELEASE_VERSION_META), "index.html must declare the empty webmars-version meta tag.");
     assert(index.includes(STARTUP_PACKAGES_META), "index.html must declare the empty webmars-startup-packages meta tag.");
+    assert(index.includes(STARTUP_LANGUAGES_META), "index.html must declare the empty webmars-startup-languages meta tag.");
+    assert(typeof startupVersion === "string" && startupVersion.length > 0, "The release version is required for startup preloads.");
+    assert(/^[a-z]{2}(?: [a-z]{2})*$/.test(startupLanguages), "The startup preload language list is invalid.");
+    index = index.replace(RELEASE_VERSION_META, `<meta name="webmars-version" content="${startupVersion}">`);
     index = index.replace(STARTUP_PACKAGES_META, '<meta name="webmars-startup-packages" content="1">');
+    index = index.replace(STARTUP_LANGUAGES_META, `<meta name="webmars-startup-languages" content="${startupLanguages}">`);
   }
   return index.replace(BUILD_ID_META, `<meta name="webmars-build-id" content="${id}">`)
     .replace(APP_ASSET_STAMPS, (_, prefix) => prefix + id);
@@ -425,8 +433,24 @@ function stampReleaseFiles(files, startupPackaged = false) {
   const id = payload.digest("hex");
   const build = files.get(APP_VERSION_PATH).toString("utf8").match(BUILD_STAMP)?.[1];
   assert(build, `${APP_VERSION_PATH} must declare a fixed YYYYMM.DD.hhmm build.`);
+  const version = files.get(APP_VERSION_PATH).toString("utf8").match(/\bAPP_VERSION\s*=\s*"([^"]+)"/)?.[1];
+  assert(version, `${APP_VERSION_PATH} must declare a fixed application version.`);
+  let startupLanguages = "";
+  if (startupPackaged) {
+    const languageManifest = JSON.parse(files.get("assets/js/i18n/languages.json").toString("utf8"));
+    assert(Array.isArray(languageManifest.languages) && languageManifest.languages.length > 0,
+      "The startup language manifest must contain language files.");
+    const codes = languageManifest.languages.map((file) => {
+      assert(typeof file === "string" && /^[a-z]{2}\.js$/.test(file), `Invalid startup language file: ${file}`);
+      return file.slice(0, -3);
+    });
+    assert(new Set(codes).size === codes.length, "The startup language manifest contains duplicate languages.");
+    startupLanguages = codes.join(" ");
+  }
   const releaseBuild = { id, build };
-  files.set("index.html", Buffer.from(renderReleaseIndex(files.get("index.html").toString("utf8"), id, startupPackaged)));
+  files.set("index.html", Buffer.from(renderReleaseIndex(
+    files.get("index.html").toString("utf8"), id, startupPackaged, startupLanguages, version
+  )));
   if (files.has("manual/index.html")) {
     files.set("manual/index.html", Buffer.from(renderReleaseManual(files.get("manual/index.html").toString("utf8"), id)));
   }
@@ -827,6 +851,16 @@ async function validateIsolatedRelease(targetRoot, files) {
   for (const requiredFile of requiredFiles) requireExactFile(fileSet, requiredFile, "release validator");
 
   await validateJsonFiles(targetRoot, generatedFiles);
+  const languageManifest = await readReleaseJson(targetRoot, "assets/js/i18n/languages.json");
+  const startupLanguages = languageManifest.languages.map((file) => file.slice(0, -3)).join(" ");
+  const releaseIndex = await readFile(join(targetRoot, "index.html"), "utf8");
+  const releaseVersion = files.get(APP_VERSION_PATH).toString("utf8").match(/\bAPP_VERSION\s*=\s*"([^"]+)"/)?.[1];
+  assert(releaseIndex.includes(`<meta name="webmars-version" content="${releaseVersion}">`),
+    "Packaged startup preload version must match the shipped application version.");
+  assert(releaseIndex.includes('<meta name="webmars-startup-packages" content="1">'),
+    "Packaged index.html must enable startup packages.");
+  assert(releaseIndex.includes(`<meta name="webmars-startup-languages" content="${startupLanguages}">`),
+    "Packaged startup preload languages must match the shipped language manifest.");
   validateJavaScriptFiles(targetRoot, generatedFiles);
   await validateDocumentReferences(targetRoot, generatedFiles);
   await validateManifestReferences(targetRoot, generatedFiles);

@@ -8,7 +8,14 @@
 </head>
 <body>
   <h1>Änderungsprotokoll</h1>
-  <p class="lead">webMARS 0.8.3</p>
+  <p class="lead">webMARS 0.8.4</p>
+
+  <h2>0.8.4 &mdash; Schnellerer Start</h2>
+  <ul>
+    <li>Der Editor und die aktive Sprache werden früher geladen. Bei erneuten Besuchen werden zwischengespeicherte Startressourcen wiederverwendet und Verwaltungsstatistiken werden nur beim Öffnen geladen.</li>
+    <li>Bei langsamen Startskripten kommt es früher zu einer Zeitüberschreitung und in der Konsole wird ein fehlender Aktivsprachenkatalog gemeldet.</li>
+    <li>Die Nginx-Release-Vorlage legt jetzt Transportsicherheit, Inhaltstyp, Referrer und Frame-Header fest.</li>
+  </ul>
 
   <h2>0.8.3 &mdash; webMARS</h2>
   <ul>

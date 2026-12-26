@@ -12,7 +12,52 @@
   <meta name="author" content="codigoavulso">
   <meta name="webmars-surface" content="app">
   <meta name="webmars-build-id" content="">
+  <meta name="webmars-version" content="">
   <meta name="webmars-startup-packages" content="">
+  <meta name="webmars-startup-languages" content="">
+  <script>
+    (function preloadWebMarsStartup() {
+      if (document.querySelector('meta[name="webmars-startup-packages"]')?.content !== "1") return;
+      const releaseId = document.querySelector('meta[name="webmars-build-id"]')?.content || "";
+      const releaseVersion = document.querySelector('meta[name="webmars-version"]')?.content || "";
+      if (!/^[a-f0-9]{64}$/.test(releaseId) || !releaseVersion) return;
+
+      const supportedLanguages = new Set(
+        (document.querySelector('meta[name="webmars-startup-languages"]')?.content || "")
+          .split(/\s+/).filter(Boolean)
+      );
+      const normalizeLanguage = (candidate) => {
+        const base = String(candidate || "").trim().toLowerCase().replaceAll("_", "-").split("-")[0];
+        const language = base === "in" ? "id" : base;
+        return supportedLanguages.has(language) ? language : "";
+      };
+      let language = "";
+      try {
+        language = normalizeLanguage(localStorage.getItem("webmars-language-v1"));
+      } catch {
+        // Continue with the browser language when storage is unavailable.
+      }
+      if (!language) {
+        const candidates = [
+          ...(Array.isArray(navigator.languages) ? navigator.languages : []),
+          navigator.language
+        ];
+        language = candidates.map(normalizeLanguage).find(Boolean) || "en";
+      }
+
+      const versioned = (path) => `${path}?v=${encodeURIComponent(releaseVersion)}&b=${releaseId}`;
+      const preload = (path) => {
+        const link = document.createElement("link");
+        link.rel = "preload";
+        link.as = "script";
+        link.href = versioned(path);
+        document.head.appendChild(link);
+      };
+      preload("./assets/js/app-modules/startup-engine.js");
+      preload("./assets/js/app-modules/startup-ui.js");
+      preload("./assets/js/i18n/" + language + ".js");
+    })();
+  </script>
   <link rel="canonical" href="https://webmars.nfiles.top/">
   <meta property="og:title" content="webMARS - MIPS Simulator in the Browser">
   <meta property="og:description" content="Run MIPS assembly code directly in your browser with a MARS-style IDE.">
@@ -26,12 +71,12 @@
   <meta name="twitter:image" content="https://webmars.nfiles.top/assets/images/screenshot-main.png">
 
   <link rel="icon" id="webmars-favicon" href="data:," />
-  <link rel="stylesheet" href="./assets/css/styles.css?v=0.8.3&amp;b=202611.29.1114" />
-  <script src="./webmars-config.js?b=202611.29.1114"></script>
-  <script defer src="./assets/js/usage-metrics.js?b=202611.29.1114"></script>
-  <script defer src="./assets/js/active-heartbeat.js?b=202611.29.1114"></script>
-  <script src="./assets/js/app-version.js?v=0.8.3&amp;b=202611.29.1114"></script>
-  <script src="./assets/js/build-update.js?b=202611.29.1114"></script>
+  <link rel="stylesheet" href="./assets/css/styles.css?v=0.8.4&amp;b=202612.26.2029" />
+  <script src="./webmars-config.js?b=202612.26.2029"></script>
+  <script defer src="./assets/js/usage-metrics.js?b=202612.26.2029"></script>
+  <script defer src="./assets/js/active-heartbeat.js?b=202612.26.2029"></script>
+  <script src="./assets/js/app-version.js?v=0.8.4&amp;b=202612.26.2029"></script>
+  <script src="./assets/js/build-update.js?b=202612.26.2029"></script>
   <script>
     /*
      * Pick the theme before first paint so the splash and the interface never

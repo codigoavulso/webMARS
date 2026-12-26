@@ -8,6 +8,7 @@ const startupModulePath = "assets/js/startup.mjs";
 
 const startupPaths = new Set([
   loaderPath, resourcePackagePath, ...Object.values(startupStages).map(stage => stage.bundle),
+  "assets/js/app-modules/19-usage-statistics.js",
   "assets/css/styles.css", "assets/js/app-version.js", "assets/js/build-update.js",
   "assets/js/usage-metrics.js", "assets/js/active-heartbeat.js", "webmars-config.js"
 ]);

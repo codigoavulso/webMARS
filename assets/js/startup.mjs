@@ -42,7 +42,6 @@ export const startupStages = {
       modules + "19-public-library.js",
       modules + "19-public-projects.js",
       modules + "19-example-catalog.js",
-      modules + "19-usage-statistics.js",
       modules + "19-project-workspace.js",
       modules + "19-project-files.js",
       modules + "19-project-storage.js",
@@ -77,7 +76,7 @@ const MAX_STARTUP_PACKAGE_CHUNKS = 65_536;
 const RESOURCE_PACKAGE_TIMEOUT_MS = 5_000;
 const LANGUAGE_STARTUP_TIMEOUT_MS = 5_000;
 const PROJECT_RECOVERY_TIMEOUT_MS = 2_500;
-const SCRIPT_LOAD_TIMEOUT_MS = 120_000;
+const SCRIPT_LOAD_TIMEOUT_MS = 30_000;
 
 export async function readBoundedStartupJson(response, maximumBytes = MAX_STARTUP_PACKAGE_BYTES) {
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1) {
@@ -204,13 +203,19 @@ function loadClassicScript(scope, document, path) {
 }
 
 async function waitForActiveLanguage(scope, i18n, language) {
+  const timedOut = Symbol("language-startup-timeout");
   let timer;
   try {
     const deadline = new Promise(resolve => {
-      timer = scope.setTimeout(resolve, LANGUAGE_STARTUP_TIMEOUT_MS);
+      timer = scope.setTimeout(() => resolve(timedOut), LANGUAGE_STARTUP_TIMEOUT_MS);
     });
     // A late catalog can still be registered and repaint the usable UI.
-    await Promise.race([i18n.ensureLanguage(language), deadline]);
+    const result = await Promise.race([i18n.ensureLanguage(language), deadline]);
+    if (result === timedOut) {
+      scope.console?.warn?.("[mars-web] Active language catalog did not load before the startup deadline.");
+      return false;
+    }
+    return result === true;
   } finally {
     if (timer !== undefined) scope.clearTimeout(timer);
   }
@@ -274,7 +279,7 @@ export async function startWebMars(scope, document) {
     getCompiler: () => registry.miniCCompiler,
     loadError: () => new Error(scope.WebMarsI18n?.t?.("Failed to load file.") || "Failed to load file.")
   });
-  registry.startup = { uiUsable, resources, loadCompiler };
+  registry.startup = { uiUsable, resources, loadCompiler, loadScript };
 
   try {
     dispatch(scope, "webmars:startup-stage", { stage: "engine" });
@@ -287,17 +292,20 @@ export async function startWebMars(scope, document) {
     const i18n = scope.WebMarsI18n;
     if (!packaged) await loadScript(englishCatalogPath);
     const language = i18n.getLanguage();
-    if (!i18n.hasLanguage(language)) {
-      if (packaged) {
-        // Download in parallel while keeping execution out of the catalog's queue.
-        const preload = document.createElement("link");
-        preload.rel = "preload";
-        preload.as = "script";
-        preload.href = scriptUrl(scope, startupStages.interface.bundle);
-        document.head.appendChild(preload);
-      }
-      await waitForActiveLanguage(scope, i18n, language);
+    const hasLanguage = i18n.hasLanguage(language);
+    if (packaged && !hasLanguage) {
+      // The release shell preloads this bundle in the head. This fallback
+      // covers direct loader use when the active catalog still needs loading.
+      const preload = document.createElement("link");
+      preload.rel = "preload";
+      preload.as = "script";
+      preload.href = scriptUrl(scope, startupStages.interface.bundle);
+      document.head.appendChild(preload);
     }
+    if (!hasLanguage) await waitForActiveLanguage(scope, i18n, language);
+    // The runtime consumes this recovery result synchronously while seeding
+    // project state. The head preloads let its bundle download in parallel
+    // without starting writable state from an unverified empty catalogue.
     if (repository) registry.startup.projectLibraryRecovery = recovery ? await recovery : { hadValidLocal: true };
     for (const path of stagePaths(startupStages.interface)) await loadScript(path);
   } catch (error) {
