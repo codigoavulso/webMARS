@@ -231,8 +231,8 @@ for (const [label, root, packaged] of [
       if (packaged) {
         const moduleRequest = startupRequests.indexOf("/assets/js/startup.mjs");
         const bundleRequest = startupRequests.indexOf("/assets/js/app.bundle.js");
-        assert(moduleRequest >= 0 && bundleRequest >= 0 && moduleRequest < bundleRequest,
-          "the startup module should preload before app.bundle.js imports it");
+        assert.equal(moduleRequest, -1, "the packaged bundle already contains the startup module");
+        assert(bundleRequest >= 0, "the packaged startup bundle is requested");
       }
       assert.equal(await page.locator("html").getAttribute("lang"), "pt");
       const stylesheet = assets.find(asset => asset.path === "/assets/css/styles.css");
