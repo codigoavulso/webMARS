@@ -12,7 +12,8 @@ warm reloads against the packaged release.
 Mobile layouts retain keyboard focus and scrolling when the virtual keyboard
 opens. Short project panels keep the first local file row and project actions
 reachable at 320 × 300 pixels. Messages and Run I/O colors remain consistent
-when the pane moves between the main view and Execute.
+when the pane moves between the main view and Execute. Translated menus and
+submenus scroll within the space above a bottom-docked mobile toolbar.
 
 The Nginx release template now includes HSTS, `nosniff`, a strict-origin
 referrer policy and a same-origin frame policy.

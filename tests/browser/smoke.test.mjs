@@ -716,6 +716,23 @@ for (const [label, root, packaged] of [
       || bottomMenuLayout.popupRight > bottomMenuLayout.width || bottomMenuLayout.popupBottom > bottomMenuLayout.height) {
       failures.push({ menuPosition: "bottom", layout: bottomMenuLayout });
     }
+    const bottomSubmenuTrigger = page.locator(".menu-popup:not(.menu-sub-popup) .menu-row[aria-haspopup=menu]").first();
+    if (await bottomSubmenuTrigger.count()) {
+      await bottomSubmenuTrigger.click();
+      await page.waitForFunction(() => [...document.querySelectorAll(".menu-popup.menu-sub-popup")]
+        .some(menu => !menu.classList.contains("hidden")));
+      const bottomSubmenuLayout = await page.evaluate(() => {
+        const anchor = document.querySelector('.menu-item[data-menu="File"]').getBoundingClientRect();
+        const popup = [...document.querySelectorAll(".menu-popup.menu-sub-popup")]
+          .find(menu => !menu.classList.contains("hidden")).getBoundingClientRect();
+        return { anchorTop: anchor.top, popupBottom: popup.bottom, popupTop: popup.top,
+          popupLeft: popup.left, popupRight: popup.right, width: window.innerWidth, height: window.innerHeight };
+      });
+      if (bottomSubmenuLayout.popupBottom > bottomSubmenuLayout.anchorTop + 1 || bottomSubmenuLayout.popupTop < 0
+        || bottomSubmenuLayout.popupRight > bottomSubmenuLayout.width || bottomSubmenuLayout.popupBottom > bottomSubmenuLayout.height) {
+        failures.push({ menuPosition: "bottom submenu", layout: bottomSubmenuLayout });
+      }
+    }
     await page.keyboard.press("Escape");
     assert.deepEqual(failures, [], `translated mobile menu labels and touch targets should fit: ${JSON.stringify(failures)}`);
   });

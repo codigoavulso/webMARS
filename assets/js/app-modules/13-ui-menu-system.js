@@ -286,6 +286,12 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
           row.setAttribute("aria-expanded", "true");
           renderRows(childPopup, submenuItems, state);
           const rowRect = row.getBoundingClientRect();
+            const menuAnchor = refs.root.querySelector(".menu-item.active");
+            const menuAnchorTop = menuAnchor?.getBoundingClientRect().top ?? rowRect.top;
+            const availableHeight = isMenuDockedBottom()
+              ? menuAnchorTop - 8
+              : window.innerHeight - 8;
+            childPopup.style.maxHeight = `${Math.max(0, Math.floor(availableHeight))}px`;
           const rtl = document.documentElement.dir === "rtl";
           childPopup.style.left = `${Math.round(rowRect.right - 2)}px`;
           childPopup.style.top = `${Math.round(rowRect.top)}px`;
@@ -359,6 +365,10 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
     renderRows(popup, items, state);
 
     const rect = anchor.getBoundingClientRect();
+    const availableHeight = isMenuDockedBottom()
+      ? rect.top - 8
+      : window.innerHeight - rect.bottom - 8;
+    popup.style.maxHeight = `${Math.max(0, Math.floor(availableHeight))}px`;
     popup.style.left = `${Math.round(rect.left)}px`;
     popup.style.top = `${Math.round(rect.bottom + 2)}px`;
     popup.classList.remove("hidden");
