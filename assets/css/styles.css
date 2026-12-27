@@ -1434,7 +1434,7 @@ textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 20px;
+  min-height: 20px;
   padding: 0 5px 0 6px;
   background: linear-gradient(180deg, var(--titlebar-hi) 0%, var(--titlebar-lo) 100%);
   border-bottom: 1px solid transparent;
@@ -1468,7 +1468,7 @@ textarea {
 
 .win-btn {
   min-width: 14px;
-  height: 14px;
+  min-height: 14px;
   border: 1px solid var(--line-strong);
   background: linear-gradient(180deg, var(--btn-hi) 0%, var(--btn-lo) 100%);
   color: var(--titlebar-text);
@@ -1495,7 +1495,7 @@ textarea {
 
 .tool-window .window-titlebar {
   --window-titlebar-separator: var(--flat-line);
-  height: 22px;
+  min-height: 22px;
   padding: 0 6px;
   background: linear-gradient(180deg, var(--flat-title-hi) 0%, var(--flat-title-lo) 100%);
   color: var(--flat-text);
@@ -1512,7 +1512,7 @@ textarea {
 
 .tool-window .win-btn {
   min-width: 16px;
-  height: 16px;
+  min-height: 16px;
   border-color: var(--flat-line-dim);
   background: linear-gradient(180deg, var(--flat-hi) 0%, var(--flat-lo) 100%);
   color: var(--flat-text);
@@ -1765,7 +1765,7 @@ textarea {
 }
 
 .desktop:not(.desktop-stacked) .window-minimized {
-  height: 20px !important;
+  height: auto !important;
   min-height: 20px !important;
   resize: none;
 }
@@ -1946,7 +1946,7 @@ textarea {
   background: linear-gradient(180deg, var(--surface-inset) 0%, var(--surface-strong) 50%, var(--surface-inset) 100%);
 }
 .execute-subwindow-title {
-  height: 18px;
+  min-height: 18px;
   display: flex;
   align-items: center;
   padding: 0 6px;
@@ -2239,7 +2239,6 @@ textarea {
   padding: 4px 6px;
   border: 1px solid var(--line);
   background: var(--surface);
-  color: var(--text);
   resize: none;
   overflow: auto;
   white-space: pre;
@@ -2293,7 +2292,7 @@ textarea {
 }
 
 .interaction-dialog .window-titlebar {
-  height: 29px;
+  min-height: 29px;
   gap: 8px;
   padding-inline: 10px 6px;
 }
@@ -2307,8 +2306,8 @@ textarea {
 }
 
 .interaction-dialog .win-btn-close {
-  width: 22px;
-  height: 22px;
+  width: 28px;
+  min-height: 28px;
 }
 
 .interaction-dialog .dialog-window-content {
@@ -3025,11 +3024,8 @@ textarea {
     align-items: center;
     gap: 3px;
     padding: 3px 4px;
-    height: 42px;
     min-height: 42px;
-    max-height: 42px;
     overflow-x: auto;
-    overflow-y: hidden;
     scrollbar-width: none;
     border-radius: 0;
     box-shadow: none;
@@ -3065,13 +3061,10 @@ textarea {
     display: none;
     /* One shared height, so switching mode does not shift the panel edge. */
     box-sizing: border-box;
-    height: 42px;
     min-height: 42px;
-    max-height: 42px;
     flex-wrap: nowrap;
     align-items: center;
     overflow-x: auto;
-    overflow-y: hidden;
     scrollbar-width: none;
   }
 
@@ -3090,7 +3083,6 @@ textarea {
     gap: 3px;
     padding: 3px 4px;
     overflow-x: auto;
-    overflow-y: hidden;
     scrollbar-width: none;
     border-radius: 0;
     box-shadow: none;
@@ -3288,6 +3280,31 @@ textarea {
     color: var(--text-on-accent);
   }
 
+  .desktop-stacked .data-nav :is(button, select) {
+    min-height: 28px;
+  }
+
+  .desktop-stacked .data-nav > label {
+    min-height: 28px;
+  }
+
+  .desktop-stacked #window-messages .messages-clear-btn,
+  .desktop-stacked #window-messages .run-io-input-bar > :is(input, button) {
+    min-height: 28px;
+  }
+
+  .desktop-stacked #window-registers .cop0-flag {
+    min-width: 28px;
+    min-height: 28px;
+    justify-content: center;
+  }
+
+  .desktop-stacked #window-registers .cop0-flag input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    flex: 0 0 18px;
+  }
+
   .desktop.desktop-stacked .desktop-window.window-closable .window-controls [data-win-action="close"] {
     display: inline-flex !important;
     align-items: center;
@@ -3464,12 +3481,10 @@ textarea {
   }
 
   .desktop.desktop-stacked .desktop-window:not(.tool-window).window-minimized {
-    height: 28px !important;
     min-height: 28px !important;
   }
 
   .desktop.desktop-stacked .desktop-window.tool-window:not(.dialog-window).window-minimized {
-    height: 31px !important;
     min-height: 31px !important;
   }
 
@@ -3479,6 +3494,7 @@ textarea {
     right: 0 !important;
     width: auto !important;
     min-width: 0;
+    min-height: 0 !important;
     max-width: 100%;
     border-radius: 0;
     box-shadow: none;
@@ -3486,14 +3502,14 @@ textarea {
 
   .desktop.desktop-stacked .desktop-window:not(.tool-window) .window-titlebar {
     cursor: default;
-    height: 26px;
+    min-height: 26px;
     font-size: 12px;
     padding: 0 7px 0 8px;
   }
 
   .desktop.desktop-stacked .desktop-window.tool-window:not(.dialog-window) .window-titlebar {
     cursor: default;
-    height: 29px;
+    min-height: 29px;
     font-size: 12px;
     padding: 0 7px 0 8px;
   }
@@ -3504,14 +3520,19 @@ textarea {
 
   .desktop.desktop-stacked .desktop-window .win-btn {
     min-width: 20px;
-    height: 20px;
+    min-height: 20px;
     font-size: 12px;
     padding: 0 3px;
   }
 
   .desktop.desktop-stacked .desktop-window.tool-window:not(.dialog-window) .win-btn {
-    min-width: 21px;
-    height: 21px;
+    min-width: 28px;
+    min-height: 28px;
+  }
+
+  .desktop.desktop-stacked .desktop-window.interaction-dialog .win-btn-close {
+    min-width: 28px;
+    min-height: 28px;
   }
 
   .desktop.desktop-stacked .desktop-window:not(.tool-window) .window-content {
@@ -3540,9 +3561,23 @@ textarea {
     min-width: 0;
   }
 
+  .desktop.desktop-stacked .desktop-window.tool-window:not(.dialog-window) :is(
+    button:not(.win-btn), select,
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    input[type="range"], textarea
+  ) {
+    min-height: 28px;
+  }
+
+  .desktop.desktop-stacked .desktop-window.tool-window:not(.dialog-window) label:has(input[type="checkbox"], input[type="radio"]) {
+    display: inline-flex;
+    align-items: center;
+    min-height: 28px;
+  }
+
   .desktop.desktop-stacked .desktop-window.mobile-panel-window .window-titlebar {
     cursor: default;
-    height: 29px;
+    min-height: 29px;
     font-size: 12px;
     padding: 0 7px 0 8px;
   }
@@ -3553,6 +3588,11 @@ textarea {
 
   .desktop.desktop-stacked .interaction-dialog .dialog-body {
     padding: 10px;
+  }
+
+  .desktop.desktop-stacked .interaction-dialog .dialog-form-check {
+    min-height: 28px;
+    align-items: center;
   }
 
   .desktop.desktop-stacked .interaction-dialog :is(.dialog-actions, .dialog-entry) {

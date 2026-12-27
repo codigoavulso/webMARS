@@ -335,6 +335,20 @@
       #${MANAGER_ID} .pm-error { padding:12px 16px; color:var(--error); }
       @container (max-width:760px) { #${MANAGER_ID} .pm-content { grid-template-columns:160px minmax(0,1fr); } }
       @container (max-width:520px) { #${MANAGER_ID} .pm-content { grid-template-columns:minmax(0,1fr); grid-template-rows:auto auto minmax(0,1fr) auto auto; } #${MANAGER_ID} .pm-locations { grid-column:1; grid-row:2; display:flex; overflow:auto; padding:3px; border-right:0; border-bottom:1px solid var(--line-soft); } #${MANAGER_ID} .pm-location { width:auto; min-width:max-content; padding:6px; } #${MANAGER_ID} .pm-list, #${MANAGER_ID} .pm-file-area, #${MANAGER_ID} .pm-remote-host { grid-column:1; grid-row:3; } #${MANAGER_ID} .pm-inspector { grid-column:1; grid-row:4; } #${MANAGER_ID} .pm-status { grid-row:5; } }
+      @media (max-width:799px) and (max-height:360px) {
+        .desktop-stacked #window-main:has(#main-panel-project.active) > .window-titlebar { display:none !important; }
+        .desktop-stacked #window-main .mode-tabs { min-height:28px; height:28px; }
+        #${MANAGER_ID}[data-location="local"] .pm-toolbar { display:none; }
+        #${MANAGER_ID}[data-location="local"] #project-tree-main .fm-body { padding:0; }
+        #${MANAGER_ID}[data-location="local"] #project-tree-main > .fm-toolbar { gap:3px; padding:2px 3px; }
+        #${MANAGER_ID}[data-location="local"] #project-tree-main > .fm-toolbar :is([data-fm-up], .fm-crumb, .fm-search, .fm-btn) { min-height:28px; }
+        #${MANAGER_ID}[data-location="local"] #project-tree-main .fm-status { display:flex; flex-wrap:nowrap; align-items:center; min-width:0; padding:2px 4px; }
+        #${MANAGER_ID}[data-location="local"] #project-tree-main .fm-status > [data-fm-status-cells],
+        #${MANAGER_ID}[data-location="local"] #project-tree-main .pm-refresh,
+        #${MANAGER_ID}[data-location="local"] #project-tree-main .pm-export { display:none !important; }
+        #${MANAGER_ID}[data-location="local"] #project-tree-main .pm-status-actions { flex-wrap:nowrap; justify-content:flex-end; gap:4px; }
+        #${MANAGER_ID}[data-location="local"] #project-tree-main .pm-status-actions button { min-height:28px; }
+      }
     `;
     document.head.append(style);
   }
@@ -552,6 +566,7 @@
         qs(".pm-filter-toggle").setAttribute("aria-expanded", "false");
       }
       const local = state.location === "local";
+      win.dataset.location = state.location;
       applyLocationVisibility();
       qs(".pm-list").hidden = true;
       qs(".pm-inspector").hidden = true;

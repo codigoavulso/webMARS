@@ -254,6 +254,7 @@
       display: inline-flex;
       align-items: center;
       gap: 4px;
+      min-width: 24px;
       max-width: 190px;
       border: 1px solid transparent;
       border-radius: 3px;
@@ -820,6 +821,7 @@
       }
 
       .fm-crumb {
+        min-width: 28px;
         min-height: 30px;
         font-size: 12px;
       }
@@ -878,6 +880,11 @@
       .fm-check input {
         width: 18px;
         height: 18px;
+      }
+
+      .fm-check {
+        width: 28px;
+        height: 28px;
       }
 
       .fm-toggle {
@@ -1338,7 +1345,7 @@
         : "<span class=\"fm-toggle spacer\" aria-hidden=\"true\"></span>";
 
       const checkMarkup = checkable
-        ? `<label class="fm-check" title="${esc(t("Select"))}"><input type="checkbox" data-fm-checkbox="1" data-tree-checkbox="1" data-tree-node-key="${esc(node.key)}" data-tree-node-type="${esc(node.type)}"${node.rootPath ? ` data-project-root="${esc(node.rootPath)}"` : ""}${node.path ? ` data-project-path="${esc(node.path)}"` : ""}${readOnly ? " data-tree-readonly=\"true\"" : ""}${checked ? " checked" : ""}${node.checkboxDisabled === true ? " disabled" : ""} tabindex="-1"></label>`
+          ? `<label class="fm-check" title="${esc(t("Select"))}"><input type="checkbox" aria-label="${esc(t("Select"))}" data-fm-checkbox="1" data-tree-checkbox="1" data-tree-node-key="${esc(node.key)}" data-tree-node-type="${esc(node.type)}"${node.rootPath ? ` data-project-root="${esc(node.rootPath)}"` : ""}${node.path ? ` data-project-path="${esc(node.path)}"` : ""}${readOnly ? " data-tree-readonly=\"true\"" : ""}${checked ? " checked" : ""}${node.checkboxDisabled === true ? " disabled" : ""} tabindex="-1"></label>`
         : "<span class=\"fm-check spacer\" aria-hidden=\"true\"></span>";
 
       const badgeClass = node.badge ? `fm-badge-${esc(node.badge)}` : "fm-badge-none";

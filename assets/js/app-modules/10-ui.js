@@ -272,7 +272,7 @@ function renderLayout(root) {
           <div class="window-content messages-pane">
             <div class="subtabs">
               <button class="subtab-btn active" type="button" data-panel="panel-mars-messages">Mars Messages</button>
-              <button class="subtab-btn" type="button" data-panel="panel-run-io">Run I/O</button>
+              <button class="subtab-btn" id="messages-run-io-tab" type="button" data-panel="panel-run-io">Run I/O</button>
             </div>
             <div id="panel-mars-messages" class="subtab-panel active messages-subtab-panel">
               <div class="messages-tab-shell">
@@ -288,7 +288,7 @@ function renderLayout(root) {
                   <button class="tool-btn messages-clear-btn" id="messages-clear-run" type="button" title="Clear the Run I/O area">Clear</button>
                 </div>
                 <div class="run-io-body">
-                  <textarea id="run-messages" class="message-body run" readonly spellcheck="false" wrap="off"></textarea>
+                  <textarea id="run-messages" class="message-body run" aria-labelledby="messages-run-io-tab" readonly spellcheck="false" wrap="off"></textarea>
                   <div class="run-io-input-bar">
                     <input id="run-input-field" class="run-io-input" type="text" inputmode="text" enterkeyhint="send" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Type input for syscall and press Enter">
                     <button id="run-input-send" class="tool-btn" type="button">Send</button>
@@ -343,14 +343,14 @@ function renderLayout(root) {
           </div>
           <div class="window-content mini-c-pane">
             <div class="subtabs">
-              <button class="subtab-btn active" type="button" data-panel="panel-mini-c-log">Compiler Log</button>
-              <button class="subtab-btn" type="button" data-panel="panel-mini-c-asm">Generated MIPS</button>
+              <button class="subtab-btn active" id="mini-c-log-tab" type="button" data-panel="panel-mini-c-log">Compiler Log</button>
+              <button class="subtab-btn" id="mini-c-asm-tab" type="button" data-panel="panel-mini-c-asm">Generated MIPS</button>
             </div>
             <div id="panel-mini-c-log" class="subtab-panel active mini-c-subtab-panel">
-              <textarea id="mini-c-log" class="mini-c-textarea" readonly spellcheck="false" wrap="off"></textarea>
+              <textarea id="mini-c-log" class="mini-c-textarea" aria-labelledby="mini-c-log-tab" readonly spellcheck="false" wrap="off"></textarea>
             </div>
             <div id="panel-mini-c-asm" class="subtab-panel mini-c-subtab-panel">
-              <textarea id="mini-c-asm" class="mini-c-textarea" readonly spellcheck="false" wrap="off"></textarea>
+              <textarea id="mini-c-asm" class="mini-c-textarea" aria-labelledby="mini-c-asm-tab" readonly spellcheck="false" wrap="off"></textarea>
             </div>
             <div class="mini-c-actions">
               <label class="mini-c-option"><input id="mini-c-dont-show-again" type="checkbox"> Don't show again</label>
@@ -512,6 +512,12 @@ function getLayoutConfig() {
 function createWindowManager(refs) {
   const desktop = refs.windows.desktop;
   const windows = new Map();
+  let lastFocusedElement = null;
+  document.addEventListener("focusin", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || target.closest(".dialog-window")) return;
+    lastFocusedElement = target;
+  }, true);
   const layoutConfig = getLayoutConfig();
   const NATIVE_Z_BASE = 80;
   const TOOL_Z_BASE = 920;
@@ -567,6 +573,8 @@ function createWindowManager(refs) {
   let desktopLayoutSaveTimer = null;
   let layoutMode = window.innerWidth < STACK_BREAKPOINT_PX ? "stacked" : "desktop";
   let mobileActivePanelId = "window-main";
+  const mobileDialogReturnPanels = new Map();
+  const mobileWindowReturnFocus = new Map();
   let mobileMode = "run";
   let visualViewportFrame = null;
   let visualViewportBaselineWidth = 0;
@@ -990,6 +998,7 @@ function createWindowManager(refs) {
 
       clampWindow(entry, true, false);
       updateNormalizedBounds(entry);
+      syncWindowControlLabels(entry);
     });
     rebalance("native");
     rebalance("tool");
@@ -1095,6 +1104,7 @@ function createWindowManager(refs) {
       entry.minimized = false;
       entry.element.classList.remove("window-minimized");
     }
+    syncWindowControlLabels(entry);
     entry.element.style.zIndex = `${nextZ(entry.kind)}`;
     // Stacked mode has no z-order to bring forward, so focusing a window means
     // making it the visible panel. Focus that nobody asked for skips that part:
@@ -1442,13 +1452,34 @@ function createWindowManager(refs) {
   // chrome costs two rows instead of three stacked ones.
   function applyMobileMode(mode) {
     mobileMode = MOBILE_MODES.includes(mode) ? mode : MOBILE_MODES[0];
+    window.dispatchEvent(new CustomEvent("webmars:mobile-mode-changed", { detail: { mode: mobileMode } }));
     if (refs.root) refs.root.dataset.mobileMode = mobileMode;
     refs.windows.modeBar?.querySelectorAll(".mobile-mode-btn").forEach((button) => {
       const active = button.dataset.mode === mobileMode;
       button.classList.toggle("active", active);
       button.setAttribute("aria-selected", active ? "true" : "false");
+      button.tabIndex = active ? 0 : -1;
     });
     refreshWindowLayout();
+  }
+
+  function handleHorizontalTabKeydown(event, getTabs, activate) {
+    const tabs = Array.from(getTabs() || []);
+    const currentIndex = tabs.indexOf(event.currentTarget);
+    if (currentIndex < 0 || !tabs.length) return;
+    const rtl = getComputedStyle(event.currentTarget).direction === "rtl";
+    let nextIndex = currentIndex;
+    if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = tabs.length - 1;
+    else if (event.key === (rtl ? "ArrowLeft" : "ArrowRight")) nextIndex = (currentIndex + 1) % tabs.length;
+    else if (event.key === (rtl ? "ArrowRight" : "ArrowLeft")) nextIndex = (currentIndex + tabs.length - 1) % tabs.length;
+    else return;
+
+    event.preventDefault();
+    const next = tabs[nextIndex];
+    next.focus();
+    activate(next, nextIndex);
+    if (next.isConnected) next.focus();
   }
 
   function setupMobileModeBar() {
@@ -1457,6 +1488,9 @@ function createWindowManager(refs) {
     bar.querySelectorAll(".mobile-mode-btn").forEach((button) => {
       button.setAttribute("role", "tab");
       button.addEventListener("click", () => applyMobileMode(button.dataset.mode));
+      button.addEventListener("keydown", (event) => {
+        handleHorizontalTabKeydown(event, () => bar.querySelectorAll(".mobile-mode-btn"), (next) => applyMobileMode(next.dataset.mode));
+      });
     });
 
     // Double-tapping View toggles full screen. The runtime owns the Fullscreen
@@ -1481,11 +1515,24 @@ function createWindowManager(refs) {
     if (!isStackedMode() || !entry || isHiddenEntry(entry)) return false;
     if (entry.kind !== "native" && !isStackedToolEntry(entry)) return false;
     if (mobileActivePanelId === entry.id) return true;
+    if (entry.element.classList.contains("dialog-window") && !mobileDialogReturnPanels.has(entry.id)) {
+      mobileDialogReturnPanels.set(entry.id, mobileActivePanelId);
+    }
     mobileActivePanelId = entry.id;
     // Redraw now. Setting the id alone left the window open but behind the
     // previous panel until some unrelated refresh happened to run, which is
     // why opening a tool looked like it did nothing.
     refreshWindowLayout();
+    return true;
+  }
+
+  function restoreMobilePanelAfterDialog(entry) {
+    if (!isStackedMode() || !entry?.element?.classList.contains("dialog-window") || mobileActivePanelId !== entry.id) return false;
+    const returnPanelId = mobileDialogReturnPanels.get(entry.id);
+    mobileDialogReturnPanels.delete(entry.id);
+    const returnPanel = windows.get(returnPanelId);
+    if (returnPanel && returnPanel !== entry && !isHiddenEntry(returnPanel)) mobileActivePanelId = returnPanel.id;
+    else mobileActivePanelId = "window-main";
     return true;
   }
 
@@ -1522,6 +1569,7 @@ function createWindowManager(refs) {
       tab.dataset.closable = isClosable ? "true" : "false";
       tab.setAttribute("role", "tab");
       tab.setAttribute("aria-selected", entry.id === activeId ? "true" : "false");
+      tab.tabIndex = entry.id === activeId ? 0 : -1;
       // The glyph carries the meaning visually; the name stays as the
       // accessible name and as the tooltip.
       tab.setAttribute("aria-label", label);
@@ -1541,7 +1589,18 @@ function createWindowManager(refs) {
         tab.appendChild(text);
       }
 
-      tab.addEventListener("click", () => setMobilePanel(entry.id));
+      tab.addEventListener("click", () => {
+        setMobilePanel(entry.id);
+        const selectedTab = Array.from(host.querySelectorAll('[role="tab"]'))
+          .find((candidate) => candidate.dataset.panel === entry.id);
+        selectedTab?.focus({ preventScroll: true });
+      });
+      tab.addEventListener("keydown", (event) => {
+        handleHorizontalTabKeydown(event, () => host.querySelectorAll('[role="tab"]'), (next, nextIndex) => {
+          setMobilePanel(next.dataset.panel);
+          host.querySelectorAll('[role="tab"]')[nextIndex]?.focus();
+        });
+      });
       tab.addEventListener("contextmenu", (event) => {
         const contextMenu = window.WebMarsFileManager;
         const items = [{ id: "show", label: translateText("Show") }];
@@ -1578,7 +1637,9 @@ function createWindowManager(refs) {
     });
     windows.forEach((entry) => {
       if (entries.includes(entry)) return;
-      entry.element.classList.remove("mobile-panel-hidden");
+      // A pane lent to Execute is deliberately absent from the tab list. Keep
+      // its now-empty native window hidden instead of exposing an empty panel.
+      entry.element.classList.toggle("mobile-panel-hidden", entry.element.classList.contains("pane-on-loan"));
     });
     desktop.style.height = "";
   }
@@ -2233,6 +2294,7 @@ function createWindowManager(refs) {
     }
     entry.element.classList.add("window-minimized");
     entry.element.classList.remove("window-maximized");
+    syncWindowControlLabels(entry);
     scheduleSharedSplitterRefresh();
     if (!isStackedMode()) scheduleDesktopLayoutSave(100);
   }
@@ -2465,6 +2527,7 @@ function createWindowManager(refs) {
   }
 
   function bindControls(entry) {
+    syncWindowControlLabels(entry);
     entry.element.querySelectorAll("[data-win-action]").forEach((button) => {
       button.addEventListener("click", (event) => {
         event.preventDefault();
@@ -2474,6 +2537,20 @@ function createWindowManager(refs) {
         if (action === "max") toggleMaximize(entry.id);
         if (action === "close") hide(entry.id);
       });
+    });
+  }
+
+  function syncWindowControlLabels(entry) {
+    if (!entry?.element) return;
+    const maximized = entry.maximized || entry.stackedMaximized;
+    entry.element.querySelectorAll("[data-win-action]").forEach((button) => {
+      const action = button.dataset.winAction;
+      const label = action === "min"
+        ? (entry.minimized ? "Restore" : "Minimize")
+        : action === "max"
+          ? (maximized ? "Restore" : "Maximize")
+          : action === "close" ? "Close" : "";
+      if (label) button.setAttribute("aria-label", translateText(label));
     });
   }
 
@@ -2612,6 +2689,10 @@ function createWindowManager(refs) {
     if (!entry) return false;
     if (entry.kind === "native") return false;
 
+    restoreMobilePanelAfterDialog(entry);
+    mobileDialogReturnPanels.delete(entry.id);
+    mobileWindowReturnFocus.delete(entry.id);
+
     if (dragging?.entry === entry) stopDragging();
     if (resizing?.entry === entry) stopResizing();
     if (sharedDragging && (sharedDragging.first === entry || sharedDragging.second === entry)) {
@@ -2637,6 +2718,11 @@ function createWindowManager(refs) {
     const resolvedId = resolveWindowId(windowId);
     const entry = windows.get(resolvedId);
     if (!entry) return;
+    const activeElement = document.activeElement;
+    if (isStackedMode() && activeElement instanceof HTMLElement
+      && !entry.element.contains(activeElement) && activeElement.getClientRects().length > 0) {
+      mobileWindowReturnFocus.set(entry.id, activeElement);
+    }
     entry.element.classList.remove("window-hidden");
     if (entry.minimized) {
       entry.minimized = false;
@@ -2663,8 +2749,33 @@ function createWindowManager(refs) {
     const resolvedId = resolveWindowId(windowId);
     const entry = windows.get(resolvedId);
     if (!entry) return;
+    const returnFocus = mobileWindowReturnFocus.get(entry.id);
+    mobileWindowReturnFocus.delete(entry.id);
+    const wasActiveStackedPanel = isStackedMode() && mobileActivePanelId === entry.id;
+    restoreMobilePanelAfterDialog(entry);
+    if (!isStackedMode() && entry.element.classList.contains("dialog-window")) mobileDialogReturnPanels.delete(entry.id);
     entry.element.classList.add("window-hidden");
+    if (wasActiveStackedPanel) {
+      if (mobileActivePanelId === entry.id) {
+        const nextPanel = getMobilePanelEntries()[0];
+        mobileActivePanelId = nextPanel?.id || "";
+      }
+      refreshWindowLayout();
+      const selectedTab = Array.from(refs.windows.panelTabs?.querySelectorAll('[role="tab"]') || [])
+        .find((tab) => tab.dataset.panel === mobileActivePanelId);
+      const modeTab = refs.windows.modeBar?.querySelector('.mobile-mode-btn[aria-selected="true"]');
+      const focusTarget = returnFocus?.isConnected && returnFocus.getClientRects().length > 0
+        ? returnFocus
+        : (selectedTab?.getClientRects().length > 0 ? selectedTab : modeTab);
+      focusTarget?.focus({ preventScroll: true });
+      return;
+    }
     scheduleSharedSplitterRefresh();
+    if (isStackedMode() && entry.element.contains(document.activeElement)) {
+      const modeTab = refs.windows.modeBar?.querySelector('.mobile-mode-btn[aria-selected="true"]');
+      const focusTarget = returnFocus?.isConnected && returnFocus.getClientRects().length > 0 ? returnFocus : modeTab;
+      focusTarget?.focus({ preventScroll: true });
+    }
     if (!isStackedMode()) scheduleDesktopLayoutSave(120);
   }
 
@@ -2813,6 +2924,7 @@ function createWindowManager(refs) {
 
     clampWindow(entry, true, false);
     updateNormalizedBounds(entry);
+    syncWindowControlLabels(entry);
     if (!options.skipLayoutRefresh) scheduleSharedSplitterRefresh();
     if (!isStackedMode() && !options.skipDesktopPersist) scheduleDesktopLayoutSave(80);
   }
@@ -3037,7 +3149,16 @@ function createWindowManager(refs) {
     const wasStacked = isStackedMode();
     if (!wasStacked && nextLayoutMode !== "desktop") {
       const focusedPanel = document.activeElement?.closest(".mobile-panel-window:not(.window-hidden)");
-      if (focusedPanel && windows.has(focusedPanel.id)) mobileActivePanelId = focusedPanel.id;
+      const openDialog = [...windows.values()]
+        .filter((entry) => entry.element.classList.contains("dialog-window") && !isHiddenEntry(entry))
+        .sort((a, b) => Number.parseInt(a.element.style.zIndex || "0", 10) - Number.parseInt(b.element.style.zIndex || "0", 10))
+        .at(-1);
+      if (openDialog) {
+        const returnPanelId = focusedPanel && focusedPanel.id !== openDialog.id ? focusedPanel.id : mobileActivePanelId;
+        if (!mobileDialogReturnPanels.has(openDialog.id)) mobileDialogReturnPanels.set(openDialog.id, returnPanelId);
+        mobileActivePanelId = openDialog.id;
+      }
+      else if (focusedPanel && windows.has(focusedPanel.id)) mobileActivePanelId = focusedPanel.id;
       captureDesktopLayoutSnapshot();
       syncStackedHeightsFromCurrentLayout();
       windows.forEach((entry) => {
@@ -3115,6 +3236,12 @@ function createWindowManager(refs) {
     resizeWindow,
     toggleMinimize,
     toggleMaximize,
+    getLastFocusedElement() {
+      return lastFocusedElement;
+    },
+    refreshControlLabels() {
+      windows.forEach(syncWindowControlLabels);
+    },
     exportSessionWindowState,
     applySessionWindowState,
     exportSavedLayoutState,
@@ -3192,6 +3319,7 @@ function createDialogSystem(windowManager, desktop, options = {}) {
 
   const queue = [];
   let active = null;
+  let returnFocusTarget = null;
   const fieldIdPrefix = `dialog-field-${windowId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   const dialogTitleId = `${fieldIdPrefix}-title`;
   titleNode.id = dialogTitleId;
@@ -3547,8 +3675,49 @@ function createDialogSystem(windowManager, desktop, options = {}) {
   function dequeueNext() {
     if (active || !queue.length) return;
     active = queue.shift();
+    if (!returnFocusTarget && !win.contains(document.activeElement)) {
+      const current = document.activeElement;
+      returnFocusTarget = current instanceof HTMLElement && current !== document.body
+        ? current
+        : windowManager.getLastFocusedElement?.() || null;
+    }
     win.classList.remove("dialog-user-sized");
     applyActiveDialog();
+  }
+
+  function restoreFocusAfterDialogQueue() {
+    const target = returnFocusTarget;
+    returnFocusTarget = null;
+    if (!(target instanceof HTMLElement) || !target.isConnected || target === document.body) return;
+    const restore = (framesLeft) => {
+      const current = document.activeElement;
+      if (!win.contains(current) && current !== document.body && current !== document.documentElement) return;
+      if (!target.isConnected) return;
+      const isAvailable = (element) => element instanceof HTMLElement
+        && element.isConnected
+        && !element.matches(":disabled,[hidden]")
+        && element.getClientRects().length > 0;
+      let candidate = isAvailable(target) ? target : null;
+      if (!candidate && target.id === "btn-go") {
+        const executeMode = document.querySelector("#mode-execute");
+        if (isAvailable(executeMode)) candidate = executeMode;
+      }
+      if (!candidate) {
+        const scope = target.closest(".toolbar") || target.closest(".desktop-window") || document;
+        candidate = Array.from(scope.querySelectorAll('button:not(:disabled):not([hidden]),input:not(:disabled):not([hidden]),select:not(:disabled):not([hidden]),textarea:not(:disabled):not([hidden]),[tabindex]:not([tabindex="-1"])'))
+          .find((element) => isAvailable(element) && !element.closest(".dialog-window")) || null;
+      }
+      if (!candidate) {
+        const fallback = document.querySelector("#mode-execute");
+        if (isAvailable(fallback)) candidate = fallback;
+      }
+      if (candidate) {
+        candidate.focus({ preventScroll: true });
+        return;
+      }
+      if (framesLeft > 0) window.requestAnimationFrame(() => restore(framesLeft - 1));
+    };
+    queueMicrotask(() => restore(4));
   }
 
   function resolveActive(result) {
@@ -3729,6 +3898,7 @@ function createDialogSystem(windowManager, desktop, options = {}) {
       } else {
         win.remove();
       }
+      if (!active) restoreFocusAfterDialogQueue();
     },
     refreshTranslations() {
       refreshDialogTranslations();
@@ -4212,6 +4382,13 @@ function scrollElementWithinContainer(target, container, options = {}) {
   bottomSwitch?.querySelectorAll(".execute-bottom-btn").forEach((button) => {
     button.setAttribute("role", "tab");
     button.addEventListener("click", () => setBottomPane(button.dataset.bottom));
+  });
+
+  window.addEventListener("webmars:mobile-mode-changed", (event) => {
+    // Execute can temporarily host the Messages pane in its lower half. If
+    // the user leaves that mobile mode, return the pane before hiding the
+    // Execute switcher or the Messages tab would disappear with it.
+    if (event.detail?.mode !== "run" && bottomPane === "messages") setBottomPane("data");
   });
 
   let lastDataColumns = getDataColumns();
@@ -4708,6 +4885,7 @@ function createMessagesPane(refs, limit) {
       ? translateText(" ({prompt})", { prompt: pendingPrompt })
       : "";
     refs.messages.runInput.placeholder = `${translateText("Type input for syscall and press Enter")}${suffix}`;
+    refs.messages.runInput.setAttribute?.("aria-label", translateText("Type input for syscall and press Enter"));
   };
 
   const getRecentRunLines = (count = 4) => {

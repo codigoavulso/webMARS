@@ -4,10 +4,11 @@
 reports in [evidence.md](evidence.md), this one records what a person actually
 ran, so it cannot be produced by a script.
 
-For 0.8.4, Chromium on Windows passed all 66 Playwright tests across the source
+For 0.8.4, Chromium on Windows passed all 106 Playwright tests across the source
 checkout and packaged release. This includes cold startup with a stalled
 language catalog, return startup, MIPS stepping and backstep, on-demand Mini-C,
-and the stacked Arabic layout. The release smoke test passed 20 cache-disabled
+the stacked Arabic layout, and mobile project, editor, Execute, and Messages
+panels at short viewport heights. The release smoke test passed 20 cache-disabled
 reloads and 100 warm reloads. The complete Node suite passed 1,213 of 1,237
 tests, with 24 environment-dependent skips and no failures. The MARS 4.5
 differential run matched 8 programs byte-for-byte, had 3 declared differences

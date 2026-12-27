@@ -7824,6 +7824,7 @@ document.addEventListener("load", (event) => {
 
 getI18nApi()?.subscribe?.(() => {
   refs.refreshTranslations?.();
+  windowManager.refreshControlLabels?.();
   messagesPane.refreshTranslations?.();
   editor.refreshStatus?.();
   transientDialogSystems.forEach((dialog) => dialog.refreshTranslations?.());
@@ -8128,7 +8129,7 @@ window.addEventListener("keydown", async (event) => {
   if (event.key === "F11") { event.preventDefault(); void commands.stop(); }
   if (event.key === "F12") { event.preventDefault(); void commands.reset(); }
   if (event.key === "Escape") {
-    menuSystem.hide();
+    if (!event.defaultPrevented) menuSystem.hide();
   }
 });
 

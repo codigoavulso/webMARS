@@ -453,13 +453,15 @@ test("mobile titlebars show only close for closable windows", async () => {
   assert.match(css, /\.window-closable \.window-controls \[data-win-action="close"\] \{[\s\S]*?display: inline-flex !important;/);
 });
 
-test("mobile bars stay one row high and scroll horizontally", async () => {
+test("mobile bars keep a compact minimum and grow when text needs more room", async () => {
   const css = await readFile(stylesPath, "utf8");
 
-  assert.match(css, /\.mobile-modes \{\s+display: flex;\s+flex-wrap: nowrap;[\s\S]*?height: 42px;[\s\S]*?overflow-x: auto;/);
-  assert.match(css, /\[data-mobile-mode\] \.menu-bar,[\s\S]*?height: 42px;[\s\S]*?max-height: 42px;[\s\S]*?flex-wrap: nowrap;[\s\S]*?overflow-x: auto;/);
-  assert.match(css, /\.menu-bar \{\s+display: flex;\s+flex-wrap: nowrap;[\s\S]*?overflow-x: auto;\s+overflow-y: hidden;/);
-  assert.match(css, /\.toolbar \{\s+display: flex;\s+flex-wrap: nowrap;[\s\S]*?overflow-x: auto;\s+overflow-y: hidden;/);
+  assert.match(css, /\.mobile-modes \{[\s\S]*?min-height: 42px;[\s\S]*?overflow-x: auto;/);
+  assert.doesNotMatch(css, /\.mobile-modes \{[^}]*\s(?:height|max-height): 42px;/);
+  assert.match(css, /\[data-mobile-mode\] \.menu-bar,[\s\S]*?min-height: 42px;[\s\S]*?flex-wrap: nowrap;[\s\S]*?overflow-x: auto;/);
+  assert.doesNotMatch(css, /\[data-mobile-mode\] \.menu-bar,[^}]*\s(?:height|max-height): 42px;/);
+  assert.match(css, /\.menu-bar \{\s+display: flex;\s+flex-wrap: nowrap;[\s\S]*?overflow-x: auto;/);
+  assert.match(css, /\.toolbar \{\s+display: flex;\s+flex-wrap: nowrap;[\s\S]*?overflow-x: auto;/);
   assert.match(css, /\.menu-bar \.menu-item \{[\s\S]*?flex: 0 0 auto;[\s\S]*?white-space: nowrap;/);
   assert.match(css, /\.mobile-modes::-webkit-scrollbar,[\s\S]*?\.panel-tabs::-webkit-scrollbar \{\s+display: none;/);
 });

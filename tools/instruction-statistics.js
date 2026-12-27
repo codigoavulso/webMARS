@@ -70,23 +70,23 @@
       const shell = ctx.createToolWindowShell("instruction-statistics", "Instruction Statistics", 580, 320, `
         <div class="istats-tool">
           <div class="istats-grid">
-            <label>Total:</label>
-            <input data-is="total" readonly>
+            <label for="is-total">Total:</label>
+            <input id="is-total" data-is="total" readonly>
             <div></div>
-            <label>ALU:</label>
-            <input data-is="alu" readonly>
+            <label for="is-alu">ALU:</label>
+            <input id="is-alu" data-is="alu" readonly>
             <div class="istats-bar"><div class="istats-fill" data-is-fill="alu"></div><span data-is-pct="alu">0%</span></div>
-            <label>Jump:</label>
-            <input data-is="jump" readonly>
+            <label for="is-jump">Jump:</label>
+            <input id="is-jump" data-is="jump" readonly>
             <div class="istats-bar"><div class="istats-fill" data-is-fill="jump"></div><span data-is-pct="jump">0%</span></div>
-            <label>Branch:</label>
-            <input data-is="branch" readonly>
+            <label for="is-branch">Branch:</label>
+            <input id="is-branch" data-is="branch" readonly>
             <div class="istats-bar"><div class="istats-fill" data-is-fill="branch"></div><span data-is-pct="branch">0%</span></div>
-            <label>Memory:</label>
-            <input data-is="memory" readonly>
+            <label for="is-memory">Memory:</label>
+            <input id="is-memory" data-is="memory" readonly>
             <div class="istats-bar"><div class="istats-fill" data-is-fill="memory"></div><span data-is-pct="memory">0%</span></div>
-            <label>Other:</label>
-            <input data-is="other" readonly>
+            <label for="is-other">Other:</label>
+            <input id="is-other" data-is="other" readonly>
             <div class="istats-bar"><div class="istats-fill" data-is-fill="other"></div><span data-is-pct="other">0%</span></div>
           </div>
           <div class="istats-footer">

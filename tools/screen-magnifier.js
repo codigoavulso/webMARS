@@ -20,6 +20,17 @@
       .smag-footer { margin-top:auto; display:flex; align-items:center; justify-content:space-between; gap:8px; }
       .smag-footer .ctrl { flex:1; text-align:center; font-weight:700; color:var(--text); }
       .smag-footer .tool-btn { min-width:120px; }
+      .desktop-stacked .smag-tool { gap:5px; padding:5px; }
+      .desktop-stacked .smag-top { flex-wrap:wrap; gap:5px; }
+      .desktop-stacked .smag-top > button { flex:1 1 105px; min-width:0; }
+      .desktop-stacked .smag-top > label { flex:1 1 105px; min-width:0; display:flex; flex-direction:column; gap:2px; }
+      .desktop-stacked .smag-top select { min-width:0; max-width:100%; }
+      .desktop-stacked .smag-settings { flex-wrap:wrap; gap:4px 10px; }
+      .desktop-stacked .smag-settings label { display:inline-flex; align-items:center; min-height:28px; }
+      .desktop-stacked .smag-view { min-height:80px; }
+      .desktop-stacked .smag-footer { flex-wrap:wrap; justify-content:stretch; gap:5px; }
+      .desktop-stacked .smag-footer .ctrl { display:none; }
+      .desktop-stacked .smag-footer .tool-btn { flex:1 1 100px; min-width:0; }
     `;
     document.head.appendChild(style);
   }

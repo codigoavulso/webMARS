@@ -48,6 +48,8 @@ test("no checked accessibility criterion regresses", async () => {
   const result = await audit();
   const detail = result.failures.map((entry) => `${entry.criterion}: ${entry.detail}`).join("\n");
   assert.equal(result.failures.length, 0, `accessibility failures:\n${detail}`);
+  const resizeWarnings = result.warnings.filter((entry) => entry.criterion === "1.4.4");
+  assert.equal(resizeWarnings.length, 0, `text resizing warnings:\n${resizeWarnings.map((entry) => entry.detail).join("\n")}`);
   assert.ok(result.measurements.length >= 20, "both themes must be measured");
 });
 

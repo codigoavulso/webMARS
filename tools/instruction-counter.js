@@ -59,15 +59,15 @@
         <div class="icount-tool">
           <h2 class="icount-title">Counting the number of instructions executed</h2>
           <div class="icount-grid">
-            <label>Instructions so far:</label><input data-ic="total" readonly>
+            <label for="ic-total">Instructions so far:</label><input id="ic-total" data-ic="total" readonly>
             <div></div><div></div>
-            <label>R-type:</label><input data-ic="r" readonly>
+            <label for="ic-r">R-type:</label><input id="ic-r" data-ic="r" readonly>
             <div class="icount-bar"><div class="icount-fill" data-ic-fill="r"></div><span data-ic-pct="r">0%</span></div>
             <div></div>
-            <label>I-type:</label><input data-ic="i" readonly>
+            <label for="ic-i">I-type:</label><input id="ic-i" data-ic="i" readonly>
             <div class="icount-bar"><div class="icount-fill" data-ic-fill="i"></div><span data-ic-pct="i">0%</span></div>
             <div></div>
-            <label>J-type:</label><input data-ic="j" readonly>
+            <label for="ic-j">J-type:</label><input id="ic-j" data-ic="j" readonly>
             <div class="icount-bar"><div class="icount-fill" data-ic-fill="j"></div><span data-ic-pct="j">0%</span></div>
             <div></div>
           </div>

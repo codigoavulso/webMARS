@@ -120,8 +120,8 @@
               <div class="sc-card">
                 <h4>Timer</h4>
                 <div class="sc-field">
-                  <label>Period</label>
-                  <input type="number" min="1" max="4294967295" step="1" value="1000" data-sc="period">
+                  <label for="system-clock-period">Period</label>
+                  <input id="system-clock-period" type="number" min="1" max="4294967295" step="1" value="1000" data-sc="period">
                   <span data-sc="period-unit">instructions</span>
                 </div>
                 <label class="sc-check"><input type="checkbox" data-sc="enable"><span>Enabled (control bit 0)</span></label>

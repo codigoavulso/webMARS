@@ -82,8 +82,10 @@
       .register-watch-log table { border-collapse:collapse; width:100%; font:11px Consolas,monospace; }
       .register-watch-log th,.register-watch-log td { border:1px solid var(--line); padding:3px 6px; text-align:right; }
       .register-watch-log th { position:sticky; top:0; background:var(--table-head); }
-      .desktop-stacked .register-watch-toolbar { flex-wrap:nowrap; overflow-x:auto; }
-      .desktop-stacked .register-watch-toolbar > * { flex:0 0 auto; }
+      .desktop-stacked .register-watch-toolbar { flex-wrap:wrap; overflow:visible; }
+      .desktop-stacked .register-watch-toolbar > label { flex:1 1 100%; min-width:0; }
+      .desktop-stacked .register-watch-toolbar > label select { min-width:0; max-width:100%; }
+      .desktop-stacked .register-watch-toolbar > button { flex:1 1 100px; min-width:0; }
     `;
     document.head.appendChild(style);
   }

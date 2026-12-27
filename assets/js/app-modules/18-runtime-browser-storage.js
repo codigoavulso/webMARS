@@ -242,6 +242,20 @@ function ensureBrowserStorageManagerStyles() {
       margin-left: auto;
       color: var(--text-muted);
     }
+
+    @media (max-width: 799px) {
+      #window-browser-storage .win-btn-close,
+      #window-browser-storage .fm-btn,
+      #window-browser-storage .fm-crumb,
+      #window-browser-storage [data-fm-up],
+      #window-browser-storage .fm-field input {
+        min-height: 28px;
+      }
+
+      #window-browser-storage .win-btn-close {
+        min-width: 28px;
+      }
+    }
   `;
   document.head.appendChild(style);
 }

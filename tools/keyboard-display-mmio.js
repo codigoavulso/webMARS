@@ -185,9 +185,9 @@
           <h2 class="mars-tool-heading">Keyboard and Display MMIO Simulator</h2>
           <div class="mars-tool-split-vertical kd-split" data-kd="split">
             <section class="mars-tool-panel">
-              <div class="mars-tool-panel-title" data-kd="displaytitle"></div>
+              <div class="mars-tool-panel-title" id="kd-display-title" data-kd="displaytitle"></div>
               <div class="mars-tool-panel-body kd-panel-body">
-                <textarea class="kd-display" data-kd="display" spellcheck="false" readonly wrap="off"></textarea>
+                <textarea class="kd-display" data-kd="display" aria-labelledby="kd-display-title" spellcheck="false" readonly wrap="off"></textarea>
                 <div class="kd-options">
                   <button class="tool-btn" data-kd="font" type="button">Font</button>
                   <label class="kd-check"><input type="checkbox" data-kd="dad" checked> DAD</label>
@@ -197,8 +197,8 @@
                     <option value="normal">Normal random delay around slider value</option>
                   </select>
                   <div class="kd-delay-group">
-                    <label data-kd="delaylabel">Delay length: 5 instruction executions</label>
-                    <input type="range" min="0" max="50" step="1" value="5" data-kd="delay">
+                    <label data-kd="delaylabel" id="kd-delay-label">Delay length: 5 instruction executions</label>
+                    <input type="range" min="0" max="50" step="1" value="5" data-kd="delay" aria-labelledby="kd-delay-label">
                   </div>
                 </div>
               </div>
@@ -207,7 +207,7 @@
             <section class="mars-tool-panel">
               <div class="mars-tool-panel-title" data-kd="keyboardtitle"></div>
               <div class="mars-tool-panel-body kd-panel-body">
-        <textarea class="kd-keyboard" data-kd="keyboard" spellcheck="false" wrap="off" inputmode="text" enterkeyhint="send" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="Type here to send keyboard MMIO input"></textarea>
+        <textarea class="kd-keyboard" data-kd="keyboard" aria-label="Type here to send keyboard MMIO input" spellcheck="false" wrap="off" inputmode="text" enterkeyhint="send" autocomplete="off" autocapitalize="off" autocorrect="off" placeholder="Type here to send keyboard MMIO input"></textarea>
               </div>
             </section>
           </div>

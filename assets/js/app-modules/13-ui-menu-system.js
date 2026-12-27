@@ -225,9 +225,21 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
   }
 
   function run(command) {
+    const activeElement = document.activeElement;
+    const menuHadFocus = [popup, submenuPopup, submenuPopupLevel2].some((menu) => menu.contains(activeElement));
+    const returnFocusTarget = refs.root.querySelector(".menu-item.active");
     if (typeof command === "function") command();
     else if (typeof handlers[command] === "function") handlers[command]();
     hide();
+    // Commands that open a dialog or move focus elsewhere own that new focus.
+    // For ordinary actions, the focused menu row is removed by hide(), so
+    // return keyboard users to the menu button that opened the popup.
+    const focusAfterCommand = document.activeElement;
+    if (menuHadFocus
+      && (focusAfterCommand === document.body || focusAfterCommand === document.documentElement || !focusAfterCommand?.isConnected)
+      && returnFocusTarget?.isConnected) {
+      returnFocusTarget.focus({ preventScroll: true });
+    }
   }
 
   function renderRows(target, items, state) {
@@ -244,6 +256,7 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
 
       const row = document.createElement("button");
       row.type = "button";
+      row.tabIndex = -1;
       const hasSubmenu = Array.isArray(item.submenu) && item.submenu.length > 0;
       row.className = `menu-row${hasSubmenu ? " has-submenu" : ""}`;
       row.setAttribute("role", typeof item.check === "function" ? "menuitemcheckbox" : "menuitem");
@@ -273,6 +286,7 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
           row.setAttribute("aria-expanded", "true");
           renderRows(childPopup, submenuItems, state);
           const rowRect = row.getBoundingClientRect();
+          const rtl = document.documentElement.dir === "rtl";
           childPopup.style.left = `${Math.round(rowRect.right - 2)}px`;
           childPopup.style.top = `${Math.round(rowRect.top)}px`;
           childPopup.classList.remove("hidden");
@@ -283,7 +297,16 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
             subRect = childPopup.getBoundingClientRect();
           }
 
-          if (subRect.right > window.innerWidth - 4) {
+          if (rtl) {
+            const preferredLeft = Math.round(rowRect.left - subRect.width + 2);
+            if (preferredLeft >= 4) {
+              childPopup.style.left = `${preferredLeft}px`;
+              subRect = childPopup.getBoundingClientRect();
+            } else if (subRect.right > window.innerWidth - 4) {
+              childPopup.style.left = "4px";
+              subRect = childPopup.getBoundingClientRect();
+            }
+          } else if (subRect.right > window.innerWidth - 4) {
             childPopup.style.left = `${Math.max(4, Math.round(rowRect.left - subRect.width + 2))}px`;
             subRect = childPopup.getBoundingClientRect();
           }
@@ -308,7 +331,8 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
           if (event.detail === 0) childPopup.querySelector(".menu-row:not(:disabled)")?.focus();
         });
         row.addEventListener("keydown", (event) => {
-          if (event.key !== "ArrowRight") return;
+          const openKey = document.documentElement.dir === "rtl" ? "ArrowLeft" : "ArrowRight";
+          if (event.key !== openKey) return;
           event.preventDefault();
           openSubmenu();
           childPopup.querySelector(".menu-row:not(:disabled)")?.focus();
@@ -414,6 +438,26 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
 
   for (const menu of [popup, submenuPopup, submenuPopupLevel2]) {
     menu.addEventListener("keydown", (event) => {
+      if (event.key === "Tab") {
+        event.preventDefault();
+        const anchor = refs.root.querySelector(".menu-item.active");
+        hide();
+        if (!(anchor instanceof HTMLElement)) return;
+        const focusableSelector = 'a[href],area[href],button,input:not([type="hidden"]),select,textarea,iframe,[tabindex]';
+        const focusable = Array.from(document.querySelectorAll(focusableSelector)).filter((element) => (
+          element instanceof HTMLElement
+          && element.tabIndex >= 0
+          && !element.matches(":disabled,[hidden]")
+          && !element.closest(".menu-popup,[inert],[aria-hidden=\"true\"]")
+          && element.getClientRects().length > 0
+        ));
+        const anchorIndex = focusable.indexOf(anchor);
+        if (anchorIndex < 0 || !focusable.length) return;
+        const direction = event.shiftKey ? -1 : 1;
+        const nextIndex = (anchorIndex + direction + focusable.length) % focusable.length;
+        focusable[nextIndex]?.focus({ preventScroll: true });
+        return;
+      }
       const rows = [...menu.querySelectorAll(".menu-row:not(:disabled)")];
       const current = rows.indexOf(document.activeElement);
       if (current < 0) return;
@@ -432,7 +476,7 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
         if (menu === popup) hideSubmenu();
         else if (menu === submenuPopup) hideDeepSubmenu();
         rows[next].focus();
-      } else if (event.key === "ArrowLeft" && menu !== popup) {
+      } else if (event.key === (document.documentElement.dir === "rtl" ? "ArrowRight" : "ArrowLeft") && menu !== popup) {
         event.preventDefault();
         const parent = menu === submenuPopupLevel2 ? submenuPopup : popup;
         const anchor = parent.querySelector('[aria-expanded="true"]');
@@ -441,6 +485,18 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
         anchor?.focus();
       } else if (event.key === "Escape") {
         event.preventDefault();
+        if (menu === submenuPopupLevel2) {
+          const anchor = submenuPopup.querySelector('[aria-expanded="true"]');
+          hideDeepSubmenu();
+          anchor?.focus();
+          return;
+        }
+        if (menu === submenuPopup) {
+          const anchor = popup.querySelector('[aria-expanded="true"]');
+          hideSubmenu();
+          anchor?.focus();
+          return;
+        }
         const anchor = refs.root.querySelector(".menu-item.active");
         hide();
         anchor?.focus();
@@ -475,7 +531,7 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
   });
 
   window.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") hide();
+    if (event.key === "Escape" && !event.defaultPrevented) hide();
   });
 
   return { hide };

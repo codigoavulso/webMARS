@@ -196,7 +196,7 @@
               <div class="bt-kb">
                 <strong>Keyboard MMIO</strong>
                 <div data-bt="mmio"></div>
-          <input data-bt="kb-input" inputmode="text" enterkeyhint="send" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Type to enqueue key codes">
+          <input data-bt="kb-input" aria-label="Type to enqueue key codes" inputmode="text" enterkeyhint="send" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Type to enqueue key codes">
               </div>
             </div>
             <div class="bt-canvas-wrap">

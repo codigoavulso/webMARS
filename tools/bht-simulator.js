@@ -40,12 +40,14 @@
       .desktop-stacked .bht-tool h2 { font-size:22px; line-height:1.1; }
       .desktop-stacked .bht-row {
         align-items:stretch;
+        flex-wrap:wrap;
         gap:5px;
-        overflow-x:auto;
+        overflow-x:hidden;
         padding-bottom:2px;
       }
       .desktop-stacked .bht-row label {
-        flex:1 0 112px;
+        flex:1 1 84px;
+        min-width:0;
         flex-direction:column;
         align-items:stretch;
         gap:2px;
@@ -158,12 +160,12 @@
           </div>
           <div class="bht-main">
             <div class="bht-info">
-              <label>Instruction</label>
-              <input data-bht="instruction" readonly>
-              <label>@ Address</label>
-              <input data-bht="address" readonly>
-              <label>-&gt; Index</label>
-              <input data-bht="index" readonly>
+              <label for="bht-instruction">Instruction</label>
+              <input id="bht-instruction" data-bht="instruction" readonly>
+              <label for="bht-address">@ Address</label>
+              <input id="bht-address" data-bht="address" readonly>
+              <label for="bht-index">-&gt; Index</label>
+              <input id="bht-index" data-bht="index" readonly>
             </div>
             <div class="bht-table-wrap">
               <table class="bht-table">
@@ -175,8 +177,8 @@
             </div>
           </div>
           <div class="bht-log-wrap">
-            <div class="title">Log</div>
-            <textarea class="bht-log" data-bht="log" readonly></textarea>
+            <label class="title" for="bht-log">Log</label>
+            <textarea class="bht-log" id="bht-log" data-bht="log" readonly></textarea>
           </div>
           <div class="bht-footer">
             <button class="tool-btn" data-bht="connect" type="button">Connect to MIPS</button>

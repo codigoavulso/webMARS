@@ -147,21 +147,21 @@
         <div class="float-tool">
           <h2>32-bit IEEE 754 Floating Point Representation</h2>
           <div class="float-hex-row">
-              <input class="float-hex" maxlength="8" data-fr="hex" inputmode="text" enterkeyhint="next" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" value="00000000">
-            <div class="float-note">&lt; Hexadecimal representation</div>
+              <input class="float-hex" aria-labelledby="float-hex-label" maxlength="8" data-fr="hex" inputmode="text" enterkeyhint="next" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" value="00000000">
+            <div class="float-note" id="float-hex-label">&lt; Hexadecimal representation</div>
           </div>
           <div class="float-bin-row">
-                  <input class="float-input sign" maxlength="1" data-fr="sign" inputmode="numeric" enterkeyhint="next" autocomplete="off" value="0">
-                  <input class="float-input" maxlength="8" data-fr="exp" inputmode="numeric" enterkeyhint="next" autocomplete="off" value="00000000">
-                  <input class="float-input" maxlength="23" data-fr="frac" inputmode="numeric" enterkeyhint="next" autocomplete="off" value="00000000000000000000000">
+                  <input class="float-input sign" aria-labelledby="float-sign-label" maxlength="1" data-fr="sign" inputmode="numeric" enterkeyhint="next" autocomplete="off" value="0">
+                  <input class="float-input" aria-labelledby="float-exponent-label" maxlength="8" data-fr="exp" inputmode="numeric" enterkeyhint="next" autocomplete="off" value="00000000">
+                  <input class="float-input" aria-labelledby="float-fraction-label" maxlength="23" data-fr="frac" inputmode="numeric" enterkeyhint="next" autocomplete="off" value="00000000000000000000000">
             <div class="float-note">&lt; Binary representation</div>
           </div>
           <div class="float-label-row">
-            <div>sign</div><div>exponent</div><div>fraction</div><div>&nbsp;</div>
+            <div id="float-sign-label">sign</div><div id="float-exponent-label">exponent</div><div id="float-fraction-label">fraction</div><div>&nbsp;</div>
           </div>
           <div class="float-dec-row">
             <div class="float-expansion" data-fr="expansion">-1<sup>0</sup> * 2<sup>-127</sup> * .00000000000000000000000 =</div>
-              <input class="float-dec" data-fr="dec" inputmode="decimal" enterkeyhint="done" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value="0.0">
+              <input class="float-dec" aria-label="decimal" data-fr="dec" inputmode="decimal" enterkeyhint="done" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value="0.0">
           </div>
           <div class="float-instructions" data-fr="instructions">Modify any value then press Enter to update all values.</div>
           <div class="float-attach">

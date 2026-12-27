@@ -293,7 +293,7 @@
                 </div>
                 <div class="mars-tool-row">
                   <span>Cache size (bytes)</span>
-                  <input data-cache="bytes" readonly>
+                  <input data-cache="bytes" aria-label="Cache size (bytes)" readonly>
                 </div>
               </div>
             </div>
@@ -302,9 +302,9 @@
             <div class="mars-tool-panel-title">Cache Performance</div>
             <div class="mars-tool-panel-body cache-performance">
               <div class="cache-counts">
-                <div class="mars-tool-row"><span>Memory Access Count</span><input data-cache="access" readonly></div>
-                <div class="mars-tool-row"><span>Cache Hit Count</span><input data-cache="hit" readonly></div>
-                <div class="mars-tool-row"><span>Cache Miss Count</span><input data-cache="miss" readonly></div>
+                <div class="mars-tool-row"><span>Memory Access Count</span><input data-cache="access" aria-label="Memory Access Count" readonly></div>
+                <div class="mars-tool-row"><span>Cache Hit Count</span><input data-cache="hit" aria-label="Cache Hit Count" readonly></div>
+                <div class="mars-tool-row"><span>Cache Miss Count</span><input data-cache="miss" aria-label="Cache Miss Count" readonly></div>
                 <div class="cache-progress-row">
                   <span>Cache Hit Rate</span>
                   <div class="cache-progress"><div class="fill" data-cache="ratefill"></div><span data-cache="rate">0%</span></div>
@@ -326,7 +326,7 @@
             <div class="mars-tool-panel-title">Runtime Log</div>
             <div class="mars-tool-panel-body cache-section-body">
               <label class="cache-enable"><input type="checkbox" data-cache="enabled"> Enabled</label>
-              <textarea class="cache-log" data-cache="log" readonly wrap="off"></textarea>
+              <textarea class="cache-log" data-cache="log" aria-label="Runtime Log" readonly wrap="off"></textarea>
             </div>
           </section>
           <div class="mars-tool-footer cache-footer">
