@@ -247,7 +247,7 @@ test("the standalone distribution contains metadata, configuration and accessibl
   assert.equal(version.webmars, lock.product.version);
   assert.equal(version.verificationStatus, lock.product.verificationStatus);
   assert.equal(version.verifiedCommit, lock.product.verifiedCommit);
-  assert.equal(version.reference.tools, 21);
+  assert.equal(version.reference.tools, 20);
 });
 
 test("light and dark Manual text tokens meet WCAG AA contrast on every paper surface", async () => {
