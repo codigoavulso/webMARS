@@ -820,8 +820,41 @@
     let myKeyPair = null;
     let peerPublicKey = null; // { publicKeyJwk, fingerprint }
     let pinLockOutgoing = false;
-    const unlockedMessageTexts = new Map(); // msgId -> decrypted text (in-memory only)
+    const PIN_REVEAL_DURATION_MS = 60 * 1000;
+    const unlockedMessageTexts = new Map(); // msgId -> { text, hideAtMs }
+    const unlockTimers = new Map(); // msgId -> timeoutId
     const decryptedCache = new Map(); // msgId -> { text, pinLocked, innerCipherBytes?, pinMeta? }
+
+    function relockMessage(msgId, shouldRender = true) {
+      const timerId = unlockTimers.get(msgId);
+      if (timerId !== undefined) {
+        scope.clearTimeout(timerId);
+        unlockTimers.delete(msgId);
+      }
+      if (unlockedMessageTexts.delete(msgId) && shouldRender) {
+        void renderThread();
+      }
+    }
+
+    function relockAllMessages(shouldRender = false) {
+      unlockTimers.forEach((timerId) => scope.clearTimeout(timerId));
+      unlockTimers.clear();
+      const hadUnlocked = unlockedMessageTexts.size > 0;
+      unlockedMessageTexts.clear();
+      if (hadUnlocked && shouldRender) void renderThread();
+    }
+
+    function revealPinMessageTemporarily(msgId, plaintext) {
+      relockMessage(msgId, false);
+      unlockedMessageTexts.set(msgId, {
+        text: plaintext,
+        hideAtMs: Date.now() + PIN_REVEAL_DURATION_MS
+      });
+      const timerId = scope.setTimeout(() => {
+        relockMessage(msgId, true);
+      }, PIN_REVEAL_DURATION_MS);
+      unlockTimers.set(msgId, timerId);
+    }
 
     function isWindowVisible() {
       return !win.classList.contains("window-hidden") && !win.classList.contains("window-minimized");
@@ -1043,8 +1076,13 @@
         return { text: String(msg.body || ""), e2ee: false, locked: false };
       }
       const me = typeof getCurrentUser === "function" ? getCurrentUser() : null;
-      if (unlockedMessageTexts.has(msg.id)) {
-        return { text: unlockedMessageTexts.get(msg.id), e2ee: true, locked: false, wasPinLocked: true };
+      const unlocked = unlockedMessageTexts.get(msg.id);
+      if (unlocked) {
+        if (Date.now() < unlocked.hideAtMs) {
+          const remainingSec = Math.max(1, Math.ceil((unlocked.hideAtMs - Date.now()) / 1000));
+          return { text: unlocked.text, e2ee: true, locked: false, wasPinLocked: true, remainingSec };
+        }
+        relockMessage(msg.id, false);
       }
       if (decryptedCache.has(msg.id)) {
         const cached = decryptedCache.get(msg.id);
@@ -1076,17 +1114,7 @@
         if (!res.pinLocked) {
           return { text: res.text, e2ee: true, locked: false };
         }
-        // Try auto-unlock with locally saved contact PIN if set.
-        const savedPin = await getContactPin(selectedPeer?.id);
-        if (savedPin && isValidPin(savedPin)) {
-          try {
-            const plain = await unlockPinPayload({ ...res, pin: savedPin });
-            unlockedMessageTexts.set(msg.id, plain);
-            return { text: plain, e2ee: true, locked: false, wasPinLocked: true };
-          } catch {
-            // Saved PIN changed or differs from the one used when sending.
-          }
-        }
+        // Always stay locked until the user explicitly enters the 4-digit PIN (never auto-reveal).
         return { text: "", e2ee: true, locked: true, pinData: res };
       } catch {
         return { text: t("Encrypted message (could not decrypt with this device key)."), e2ee: true, locked: false, undecryptable: true };
@@ -1182,7 +1210,10 @@
              </div>`
           : (view.text ? `<div class="chat-msg-body${view.undecryptable ? " chat-msg-muted" : ""}">${escapeHtml(view.text)}</div>` : "");
         const lockMarker = (view.e2ee || view.wasPinLocked)
-          ? `<span class="chat-msg-sec" title="${escapeHtml(view.wasPinLocked ? t("E2EE + PIN protected") : t("End-to-end encrypted"))}">${view.wasPinLocked ? "🔐" : "🔒"}</span>`
+          ? `<span class="chat-msg-sec" title="${escapeHtml(view.wasPinLocked ? t("E2EE + PIN protected") : t("End-to-end encrypted"))}">${view.wasPinLocked ? `🔓 ${view.remainingSec}s` : "🔒"}</span>`
+          : "";
+        const relockBtn = view.wasPinLocked
+          ? `<button type="button" class="chat-msg-action" data-action="relock-msg" data-msg-id="${escapeHtml(msg.id)}" title="${escapeHtml(t("Lock"))}" aria-label="${escapeHtml(t("Lock"))}">🔒</button>`
           : "";
         const copyBtn = (!view.locked && !view.undecryptable && view.text)
           ? `<button type="button" class="chat-msg-action" data-action="copy-msg" data-msg-id="${escapeHtml(msg.id)}" title="${escapeHtml(t("Copy"))}" aria-label="${escapeHtml(t("Copy"))}">${ICONS.copy}</button>`
@@ -1197,6 +1228,7 @@
                 ${lockMarker}
                 <span class="chat-msg-time">${escapeHtml(formatMessageTimestamp(msg.createdAt))}</span>
                 ${receipt ? `<span class="chat-msg-receipt" title="${escapeHtml(receiptTitle)}">${escapeHtml(receipt)}</span>` : ""}
+                ${relockBtn}
                 ${copyBtn}
                 <button type="button" class="chat-msg-delete" data-action="delete-msg" data-msg-id="${escapeHtml(msg.id)}" title="${escapeHtml(t("Delete message"))}" aria-label="${escapeHtml(t("Delete message"))}">×</button>
               </span>
@@ -1221,6 +1253,8 @@
             void handleDeleteMessage(msg);
           } else if (action === "unlock-pin") {
             void handleUnlockMessagePin(msg);
+          } else if (action === "relock-msg") {
+            relockMessage(msg.id, true);
           } else if (action === "copy-msg") {
             const view = resolved[threadMessages.indexOf(msg)];
             if (view?.text) {
@@ -1275,7 +1309,7 @@
       }
       try {
         const plain = await unlockPinPayload({ ...pinData, pin });
-        unlockedMessageTexts.set(msg.id, plain);
+        revealPinMessageTemporarily(msg.id, plain);
         setStatus("");
         await renderThread();
       } catch {
@@ -1440,6 +1474,7 @@
 
     async function selectPeer(peer) {
       if (!peer || !Number(peer.id)) return;
+      relockAllMessages(false);
       selectedPeer = { id: Number(peer.id), username: String(peer.username || "") };
       content.setAttribute("data-chat-pane", "thread");
       closePopovers();
@@ -1581,7 +1616,6 @@
           body: bodyPayload
         });
         const sent = response?.message;
-        const sentPlain = draft.body;
         composeInput.value = "";
         pendingAttachment = null;
         renderAttachmentChip();
@@ -1589,7 +1623,7 @@
         setStatus(t("Message sent."));
         announceActionStatus?.(t("Message sent."));
         if (sent) {
-          if (pinToUse && sent.id) unlockedMessageTexts.set(sent.id, sentPlain);
+          // PIN-protected messages always remain locked for both sender and recipient until unlocked with the PIN.
           if (!selectedPeer && response?.recipient) {
             selectedPeer = { id: Number(response.recipient.id), username: String(response.recipient.username || "") };
             content.setAttribute("data-chat-pane", "thread");
@@ -1795,10 +1829,15 @@
         void loadConversations({ silent: true });
         if (selectedPeer) void loadThread(selectedPeer.id, { silent: true });
       }, POLL_INTERVAL_MS);
+      let lastExpiryCheckMs = Date.now();
       expiryTimer = scope.setInterval(() => {
         if (!isWindowVisible()) return;
-        if (selectedPeer && threadMessages.length) void renderThread();
-      }, EXPIRY_TICK_MS);
+        const now = Date.now();
+        if (unlockedMessageTexts.size > 0 || (now - lastExpiryCheckMs) >= EXPIRY_TICK_MS) {
+          lastExpiryCheckMs = now;
+          if (selectedPeer && threadMessages.length) void renderThread();
+        }
+      }, 1000);
     }
 
     function stopTimers() {
@@ -1878,6 +1917,9 @@
         closePopovers();
       }
     });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible") relockAllMessages(true);
+    });
     composerForm.addEventListener("submit", (event) => { void handleSendMessage(event); });
     composeInput.addEventListener("input", updateCharCounter);
     composeInput.addEventListener("keydown", (event) => {
@@ -1936,7 +1978,7 @@
         myKeyPair = null;
         peerPublicKey = null;
         pinLockOutgoing = false;
-        unlockedMessageTexts.clear();
+        relockAllMessages(false);
         decryptedCache.clear();
         composeInput.value = "";
         recipientInput.value = "";
