@@ -15,11 +15,11 @@
       .xray-toolbar { display:flex; flex-wrap:wrap; gap:5px 7px; align-items:center; padding:4px 7px; border:1px solid var(--line); border-radius:4px; background:var(--surface-raised); }
       .xray-toolbar .tool-btn[data-xray="connect"].is-primary { background:var(--accent); border-color:var(--accent-strong); color:var(--text-on-accent,#fff); font-weight:700; }
       .xray-toolbar .xray-sep { width:1px; height:18px; background:var(--line); margin:0 1px; }
-      .xray-mode-seg { display:inline-flex; border:1px solid var(--line); border-radius:4px; overflow:hidden; background:var(--surface); }
-      .xray-mode-btn { border:0; background:transparent; padding:3px 8px; font:600 11px "Segoe UI", Tahoma, sans-serif; color:var(--text-muted); cursor:pointer; }
+      .xray-mode-seg { display:inline-flex; flex:0 0 auto; border:1px solid var(--line); border-radius:4px; overflow:hidden; background:var(--surface); }
+      .xray-mode-btn { flex:0 0 auto; border:0; background:transparent; padding:3px 8px; min-height:24px; min-width:24px; font:600 11px "Segoe UI", Tahoma, sans-serif; color:var(--text-muted); cursor:pointer; white-space:nowrap; }
       .xray-mode-btn[aria-pressed="true"] { background:var(--accent); color:var(--text-on-accent,#fff); }
-      .xray-opt { display:inline-flex; align-items:center; gap:4px; font-size:11px; font-weight:600; color:var(--text-muted); cursor:pointer; user-select:none; white-space:nowrap; }
-      .xray-opt input { margin:0; }
+      .xray-opt { display:inline-flex; flex:0 0 auto; align-items:center; gap:4px; min-height:24px; font-size:11px; font-weight:600; color:var(--text-muted); cursor:pointer; user-select:none; white-space:nowrap; }
+      .xray-opt input { margin:0; flex:0 0 auto; }
       .xray-spacer { flex:1 1 auto; }
       .xray-cycle-pill { font:700 11px Consolas, monospace; padding:2px 8px; border:1px solid var(--line); border-radius:3px; background:var(--surface); color:var(--accent-strong); white-space:nowrap; }
       .xray-stage-strip { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:4px; }
@@ -128,13 +128,20 @@
       .xray-tip-tag { font:700 9.5px Consolas, monospace; padding:1px 5px; border-radius:3px; background:var(--surface); border:1px solid var(--line); color:var(--text-muted); white-space:nowrap; }
       .xray-tip-meta { margin-top:5px; padding-top:4px; border-top:1px solid var(--line); font:10.5px/1.42 Consolas, monospace; white-space:pre-line; }
 
-      .desktop-stacked .xray-tool { gap:5px; padding:6px; }
-      .desktop-stacked .xray-toolbar { gap:4px; overflow-x:auto; flex-wrap:nowrap; }
-      .desktop-stacked .xray-toolbar .tool-btn { min-width:max-content; flex:1 0 auto; }
+      .desktop-stacked .xray-tool { gap:5px; padding:6px; overflow:auto; }
+      .desktop-stacked .xray-toolbar { gap:4px; flex-wrap:wrap; overflow-x:visible; }
+      .desktop-stacked .xray-toolbar .xray-sep,
+      .desktop-stacked .xray-toolbar .xray-spacer { display:none; }
+      .desktop-stacked .xray-toolbar .tool-btn { min-width:max-content; flex:0 0 auto; min-height:28px; }
+      .desktop-stacked .xray-mode-seg { flex:0 0 auto; max-width:100%; }
+      .desktop-stacked .xray-mode-btn { flex:0 0 auto; min-width:max-content; min-height:28px; padding:4px 8px; white-space:nowrap; }
+      .desktop-stacked .xray-opt { flex:0 0 auto; min-height:28px; padding:0 4px; max-width:100%; white-space:normal; }
+      .desktop-stacked .xray-opt input { flex:0 0 auto; width:16px; height:16px; min-width:16px; }
+      .desktop-stacked .xray-tab { min-height:28px; }
       .desktop-stacked .xray-main { display:grid; grid-template-columns:minmax(0, 1fr); grid-template-rows:auto minmax(160px, 1fr); gap:6px; }
       .desktop-stacked .xray-side { order:1; max-height:200px; }
       .desktop-stacked .xray-image-wrap { order:2; width:100%; min-height:160px; }
-      .desktop-stacked .xray-footer { gap:5px; overflow-x:auto; }
+      .desktop-stacked .xray-footer { gap:5px; flex-wrap:wrap; overflow-x:visible; }
       .desktop-stacked .xray-footer .ctrl { display:none; }
       .desktop-stacked .xray-footer .tool-btn { min-width:max-content; flex:1 0 auto; }
     `;
