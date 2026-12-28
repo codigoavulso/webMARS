@@ -294,9 +294,26 @@ function normalizeBitmapMmioConfig(config, memoryMap = DEFAULT_MEMORY_MAP) {
 }
 
 const strictMemoryRangesCache = new WeakMap();
+let lastStrictMemoryMap = null;
+let lastStrictMemoryEntry = null;
 
-function buildStrictMemoryRanges(memoryMap = DEFAULT_MEMORY_MAP) {
+function getStrictMemoryRangesEntry(memoryMap = DEFAULT_MEMORY_MAP) {
   const cacheKey = memoryMap && typeof memoryMap === "object" ? memoryMap : null;
+  if (
+    cacheKey !== null
+    && cacheKey === lastStrictMemoryMap
+    && lastStrictMemoryEntry !== null
+    && lastStrictMemoryEntry.textBase === cacheKey.textBase
+    && lastStrictMemoryEntry.dataSegmentBase === cacheKey.dataSegmentBase
+    && lastStrictMemoryEntry.dataBase === cacheKey.dataBase
+    && lastStrictMemoryEntry.kernelTextBase === cacheKey.kernelTextBase
+    && lastStrictMemoryEntry.kernelBase === cacheKey.kernelBase
+    && lastStrictMemoryEntry.kernelDataBase === cacheKey.kernelDataBase
+    && lastStrictMemoryEntry.mmioBase === cacheKey.mmioBase
+    && lastStrictMemoryEntry.stackBase === cacheKey.stackBase
+    && lastStrictMemoryEntry.stackPointer === cacheKey.stackPointer
+  ) return lastStrictMemoryEntry;
+
   const cached = cacheKey ? strictMemoryRangesCache.get(cacheKey) : null;
   if (
     cached
@@ -309,7 +326,11 @@ function buildStrictMemoryRanges(memoryMap = DEFAULT_MEMORY_MAP) {
     && cached.mmioBase === cacheKey.mmioBase
     && cached.stackBase === cacheKey.stackBase
     && cached.stackPointer === cacheKey.stackPointer
-  ) return cached.ranges;
+  ) {
+    lastStrictMemoryMap = cacheKey;
+    lastStrictMemoryEntry = cached;
+    return cached;
+  }
 
   const map = { ...DEFAULT_MEMORY_MAP, ...(memoryMap ?? {}) };
   const textStart = map.textBase >>> 0;
@@ -339,21 +360,32 @@ function buildStrictMemoryRanges(memoryMap = DEFAULT_MEMORY_MAP) {
       size: Math.min(STRICT_MARS_MMIO_BYTES, mmioEnd - mmioStart)
     }
   ];
+  const entry = {
+    textBase: cacheKey ? cacheKey.textBase : undefined,
+    dataSegmentBase: cacheKey ? cacheKey.dataSegmentBase : undefined,
+    dataBase: cacheKey ? cacheKey.dataBase : undefined,
+    kernelTextBase: cacheKey ? cacheKey.kernelTextBase : undefined,
+    kernelBase: cacheKey ? cacheKey.kernelBase : undefined,
+    kernelDataBase: cacheKey ? cacheKey.kernelDataBase : undefined,
+    mmioBase: cacheKey ? cacheKey.mmioBase : undefined,
+    stackBase: cacheKey ? cacheKey.stackBase : undefined,
+    stackPointer: cacheKey ? cacheKey.stackPointer : undefined,
+    textStart,
+    textEnd,
+    ktextStart: kernelTextStart,
+    ktextEnd: kernelTextEnd,
+    ranges
+  };
   if (cacheKey) {
-    strictMemoryRangesCache.set(cacheKey, {
-      textBase: cacheKey.textBase,
-      dataSegmentBase: cacheKey.dataSegmentBase,
-      dataBase: cacheKey.dataBase,
-      kernelTextBase: cacheKey.kernelTextBase,
-      kernelBase: cacheKey.kernelBase,
-      kernelDataBase: cacheKey.kernelDataBase,
-      mmioBase: cacheKey.mmioBase,
-      stackBase: cacheKey.stackBase,
-      stackPointer: cacheKey.stackPointer,
-      ranges
-    });
+    strictMemoryRangesCache.set(cacheKey, entry);
+    lastStrictMemoryMap = cacheKey;
+    lastStrictMemoryEntry = entry;
   }
-  return ranges;
+  return entry;
+}
+
+function buildStrictMemoryRanges(memoryMap = DEFAULT_MEMORY_MAP) {
+  return getStrictMemoryRangesEntry(memoryMap).ranges;
 }
 
 const textAddressCheckCache = new WeakMap();
@@ -375,15 +407,30 @@ function findFirstTextAddressInRange(memoryMap, address, byteLength) {
   const start = address >>> 0;
   const length = Number(byteLength);
   const end = start + length;
-  const firstPartEnd = Math.min(end, UINT32_ADDRESS_SPACE);
-  const wrappedEnd = end > UINT32_ADDRESS_SPACE ? end - UINT32_ADDRESS_SPACE : 0;
+  const entry = getStrictMemoryRangesEntry(memoryMap);
+  const textStart = entry.textStart;
+  const textEnd = entry.textEnd;
+  const ktextStart = entry.ktextStart;
+  const ktextEnd = entry.ktextEnd;
+  // Fast non-wrapping miss path (covers nearly every data/stack/heap store).
+  if (end <= UINT32_ADDRESS_SPACE) {
+    let firstAddress = null;
+    if (start < textEnd && end > textStart) {
+      firstAddress = start > textStart ? start : textStart;
+    }
+    if (start < ktextEnd && end > ktextStart) {
+      const candidate = start > ktextStart ? start : ktextStart;
+      if (firstAddress === null || candidate < firstAddress) firstAddress = candidate;
+    }
+    return firstAddress === null ? null : (firstAddress >>> 0);
+  }
+  const firstPartEnd = UINT32_ADDRESS_SPACE;
+  const wrappedEnd = end - UINT32_ADDRESS_SPACE;
   let firstOffset = Infinity;
   let firstAddress = null;
-
-  for (const range of buildStrictMemoryRanges(memoryMap)) {
-    if (range.segment !== "text" && range.segment !== "ktext") continue;
-    const rangeStart = range.start >>> 0;
-    const rangeEnd = rangeStart + range.size;
+  for (let i = 0; i < 2; i += 1) {
+    const rangeStart = i === 0 ? textStart : ktextStart;
+    const rangeEnd = i === 0 ? textEnd : ktextEnd;
     const candidate = Math.max(start, rangeStart);
     if (candidate < Math.min(firstPartEnd, rangeEnd)) {
       const offset = candidate - start;
@@ -392,7 +439,6 @@ function findFirstTextAddressInRange(memoryMap, address, byteLength) {
         firstAddress = candidate >>> 0;
       }
     }
-
     if (wrappedEnd > 0 && rangeStart < wrappedEnd && rangeEnd > 0) {
       const offset = UINT32_ADDRESS_SPACE - start + rangeStart;
       if (offset < firstOffset) {
@@ -542,7 +588,14 @@ const REGISTER_ALIASES = {
   lo: 33
 };
 
-const toHex = (value, size = 8) => `0x${(value >>> 0).toString(16).padStart(size, "0")}`;
+const HEX_BYTES = Array.from({ length: 256 }, (_unused, i) => i.toString(16).padStart(2, "0"));
+const toHex = (value, size = 8) => {
+  const v = value >>> 0;
+  if (size === 8) {
+    return `0x${HEX_BYTES[v >>> 24]}${HEX_BYTES[(v >>> 16) & 0xff]}${HEX_BYTES[(v >>> 8) & 0xff]}${HEX_BYTES[v & 0xff]}`;
+  }
+  return `0x${v.toString(16).padStart(size, "0")}`;
+};
 
 const clamp32 = (value) => value | 0;
 const mipsRuntimeState = coreModules.createMipsRuntimeState({
@@ -556,36 +609,32 @@ const mipsRuntimeState = coreModules.createMipsRuntimeState({
 const { normalizeStepCount } = mipsHistory;
 const signExtend16 = (value) => ((Number(value) || 0) << 16) >> 16;
 const zeroExtend16 = (value) => (Number(value) || 0) & 0xffff;
+const FPU_SCRATCH_BUFFER = new ArrayBuffer(8);
+const FPU_SCRATCH_VIEW = new DataView(FPU_SCRATCH_BUFFER);
+const IS_LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+const FPU_SCRATCH_F32 = IS_LITTLE_ENDIAN ? new Float32Array(FPU_SCRATCH_BUFFER) : null;
+const FPU_SCRATCH_F64 = IS_LITTLE_ENDIAN ? new Float64Array(FPU_SCRATCH_BUFFER) : null;
+const FPU_SCRATCH_I32 = IS_LITTLE_ENDIAN ? new Int32Array(FPU_SCRATCH_BUFFER) : null;
 const float32ToBits = (value) => {
-  const buffer = new ArrayBuffer(4);
-  const view = new DataView(buffer);
-  view.setFloat32(0, Number(value), false);
-  return view.getInt32(0, false);
+  FPU_SCRATCH_VIEW.setFloat32(0, Number(value), false);
+  return FPU_SCRATCH_VIEW.getInt32(0, false);
 };
 const bitsToFloat32 = (bits) => {
-  const buffer = new ArrayBuffer(4);
-  const view = new DataView(buffer);
-  view.setInt32(0, clamp32(bits), false);
-  return view.getFloat32(0, false);
+  FPU_SCRATCH_VIEW.setInt32(0, clamp32(bits), false);
+  return FPU_SCRATCH_VIEW.getFloat32(0, false);
 };
 const float64HighWord = (value) => {
-  const buffer = new ArrayBuffer(8);
-  const view = new DataView(buffer);
-  view.setFloat64(0, Number(value), false);
-  return view.getInt32(0, false);
+  FPU_SCRATCH_VIEW.setFloat64(0, Number(value), false);
+  return FPU_SCRATCH_VIEW.getInt32(0, false);
 };
 const float64LowWord = (value) => {
-  const buffer = new ArrayBuffer(8);
-  const view = new DataView(buffer);
-  view.setFloat64(0, Number(value), false);
-  return view.getInt32(4, false);
+  FPU_SCRATCH_VIEW.setFloat64(0, Number(value), false);
+  return FPU_SCRATCH_VIEW.getInt32(4, false);
 };
 const wordsToFloat64 = (highWord, lowWord) => {
-  const buffer = new ArrayBuffer(8);
-  const view = new DataView(buffer);
-  view.setInt32(0, clamp32(highWord), false);
-  view.setInt32(4, clamp32(lowWord), false);
-  return view.getFloat64(0, false);
+  FPU_SCRATCH_VIEW.setInt32(0, clamp32(highWord), false);
+  FPU_SCRATCH_VIEW.setInt32(4, clamp32(lowWord), false);
+  return FPU_SCRATCH_VIEW.getFloat64(0, false);
 };
 const composeWord = (b0, b1, b2, b3) => {
   return clamp32((((b3 & 0xff) << 24) | ((b2 & 0xff) << 16) | ((b1 & 0xff) << 8) | (b0 & 0xff)) >>> 0);
@@ -643,18 +692,12 @@ const subOverflow32 = (a, b) => {
   const diff = clamp32(lhs - rhs);
   return (lhs >= 0 && rhs < 0 && diff < 0) || (lhs < 0 && rhs >= 0 && diff >= 0);
 };
-const mulSignedLo32 = (a, b) => {
-  const product = BigInt(a | 0) * BigInt(b | 0);
-  return clamp32(Number(BigInt.asIntN(32, product)));
-};
+const mulSignedLo32 = (a, b) => Math.imul(a | 0, b | 0);
 const mulSignedHi32 = (a, b) => {
   const product = BigInt.asIntN(64, BigInt(a | 0) * BigInt(b | 0));
   return clamp32(Number(BigInt.asIntN(32, product >> 32n)));
 };
-const mulUnsignedLo32 = (a, b) => {
-  const product = BigInt(a >>> 0) * BigInt(b >>> 0);
-  return clamp32(Number(BigInt.asUintN(32, product)));
-};
+const mulUnsignedLo32 = (a, b) => Math.imul(a | 0, b | 0);
 const mulUnsignedHi32 = (a, b) => {
   const product = BigInt.asUintN(64, BigInt(a >>> 0) * BigInt(b >>> 0));
   return clamp32(Number(BigInt.asUintN(32, product >> 32n)));
@@ -982,6 +1025,831 @@ const dispatchMipsSyscall = mipsSyscalls.createMipsSyscallDispatcher({
   syscallException: EXCEPTION_CODES.SYSCALL
 });
 
+class CapturedMachineState {
+  constructor(engine, captureMemory) {
+    this.pc = engine.pc >>> 0;
+    this.steps = engine.steps;
+    this.halted = engine.halted;
+    this.captureResources = captureMemory;
+    this.fpuControlStatus = engine.fpuControlStatus | 0;
+    this.heapPointer = engine.heapPointer >>> 0;
+    this.reservedHeapMappedBytes = engine.reservedHeapMappedBytes;
+    this.delayedBranchTarget = engine.delayedBranchTarget == null ? null : (engine.delayedBranchTarget >>> 0);
+    this.delayedBranchAddress = engine.delayedBranchAddress == null ? null : (engine.delayedBranchAddress >>> 0);
+    this.llReservationAddress = engine.llReservationAddress == null ? null : (engine.llReservationAddress >>> 0);
+    this.lastMemoryWriteAddress = engine.lastMemoryWriteAddress == null ? null : (engine.lastMemoryWriteAddress >>> 0);
+    this.stdinClosed = engine.stdinClosed === true;
+    this.nextImageHandleId = engine.nextImageHandleId | 0;
+    // Config changes replace this object; retain its reference for per-step
+    // history and clone only if finalization observes a replacement.
+    this.bitmapMmioConfig = engine.bitmapMmioConfig;
+    this.pendingExternalInterrupt = engine.pendingExternalInterrupt | 0;
+    this.estimatedBytes = 128;
+    // Inline 1st GPR undo slot avoids allocating an array on most instructions.
+    this.r0i = -1;
+    this.r0v = 0;
+    this.r = null;
+    this.c0 = null;
+    // Inline 1st & 2nd COP1 undo slots avoid allocating arrays for .s/.d instructions.
+    this.f0i = -1;
+    this.f0v = 0;
+    this.f1i = -1;
+    this.f1v = 0;
+    this.c1 = null;
+    this.ff = null;
+    // Inline 1..4 contiguous memory byte undo slot avoids allocating BackstepMemoryJournal on sb/sh/sw.
+    this.m0a = 0;
+    this.m0n = 0;
+    this.m0b0 = 0;
+    this.m0b1 = 0;
+    this.m0b2 = 0;
+    this.m0b3 = 0;
+    this.memoryChanges = null;
+    this.m = null;
+    // Finalized snapshot delta slots (undefined = unchanged; null = actual nullable value).
+    this.p = 0;
+    this.s = 0;
+    this.h = undefined;
+    this.fc = undefined;
+    this.hp = undefined;
+    this.hm = undefined;
+    this.db = undefined;
+    this.da = undefined;
+    this.ll = undefined;
+    this.mw = undefined;
+    this.si = undefined;
+    this.xi = undefined;
+    this.ni = undefined;
+    this.of = null;
+    this.vf = null;
+    this.rs = null;
+    this.ar = null;
+    this.ih = null;
+    this.bc = undefined;
+    this.openFiles = null;
+    this.virtualFileSystem = null;
+    this.randomStreams = null;
+    this.argsRegistry = null;
+    this.imageHandles = null;
+    this.zeroTextWords = null;
+    this.isSimple = true;
+  }
+
+  resetSimple(pc, steps, prevLastMemWrite) {
+    this.pc = pc;
+    this.steps = steps;
+    this.p = pc;
+    this.s = steps;
+    this.lastMemoryWriteAddress = prevLastMemWrite;
+    this.r0i = -1;
+    this.r0v = 0;
+    this.r = null;
+    if (this.f0i >= 0) {
+      this.f0i = -1;
+      this.f0v = 0;
+      this.f1i = -1;
+      this.f1v = 0;
+      this.c1 = null;
+    }
+    this.m0n = 0;
+    this.m = null;
+    this.memoryChanges = null;
+    this.h = undefined;
+    this.hm = undefined;
+    this.ll = undefined;
+    this.mw = undefined;
+    this.bc = undefined;
+    this.estimatedBytes = 128;
+  }
+
+  toDeltaObject() {
+    const out = {
+      p: this.p >>> 0,
+      s: this.s,
+      estimatedBytes: this.estimatedBytes
+    };
+    if (this.h !== undefined) out.h = this.h;
+    if (this.r0i >= 0) {
+      if (Array.isArray(this.r) && this.r.length > 0) {
+        out.r = [this.r0i | 0, this.r0v | 0, ...this.r];
+      } else {
+        out.r = [this.r0i | 0, this.r0v | 0];
+      }
+    } else if (Array.isArray(this.r)) {
+      out.r = this.r;
+    }
+    if (Array.isArray(this.c0)) out.c0 = this.c0;
+    if (this.f0i >= 0 || this.f1i >= 0) {
+      const c1Out = [];
+      if (this.f0i >= 0) c1Out.push(this.f0i | 0, this.f0v | 0);
+      if (this.f1i >= 0) c1Out.push(this.f1i | 0, this.f1v | 0);
+      if (Array.isArray(this.c1) && this.c1.length > 0) {
+        for (let i = 0; i < this.c1.length; i += 1) c1Out.push(this.c1[i]);
+      }
+      out.c1 = c1Out;
+    } else if (Array.isArray(this.c1)) {
+      out.c1 = this.c1;
+    }
+    if (Array.isArray(this.ff)) out.ff = this.ff;
+    if (this.fc !== undefined) out.fc = this.fc;
+    if (this.hp !== undefined) out.hp = this.hp;
+    if (this.hm !== undefined) out.hm = this.hm;
+    if (this.db !== undefined) out.db = this.db;
+    if (this.da !== undefined) out.da = this.da;
+    if (this.ll !== undefined) out.ll = this.ll;
+    if (this.mw !== undefined) out.mw = this.mw;
+    if (this.si !== undefined) out.si = this.si;
+    if (this.xi !== undefined) out.xi = this.xi;
+    if (this.ni !== undefined) out.ni = this.ni;
+    if (this.of instanceof Map) out.of = this.of;
+    if (this.vf instanceof Map) out.vf = this.vf;
+    if (this.rs instanceof Map) out.rs = this.rs;
+    if (Number.isSafeInteger(this.ar)) out.ar = this.ar;
+    if (this.ih instanceof Map) out.ih = this.ih;
+    if (this.bc !== undefined) out.bc = this.bc;
+    if (this.zeroTextWords instanceof Map) out.zeroTextWords = this.zeroTextWords;
+    if (this.m0n > 0) {
+      const bytes = new Uint8Array(this.m0n);
+      if (this.m0n >= 1) bytes[0] = this.m0b0;
+      if (this.m0n >= 2) bytes[1] = this.m0b1;
+      if (this.m0n >= 3) bytes[2] = this.m0b2;
+      if (this.m0n >= 4) bytes[3] = this.m0b3;
+      out.m = [this.m0a >>> 0, bytes];
+    } else if (Array.isArray(this.m)) {
+      out.m = this.m;
+    }
+    return out;
+  }
+}
+
+function recordMemoryByteIntoJournal(journal, addr, previousByte) {
+  if (journal instanceof CapturedMachineState && journal.captureResources === true && journal.memoryChanges === null) {
+    const n = journal.m0n;
+    if (n === 0) {
+      journal.m0a = addr;
+      journal.m0b0 = previousByte;
+      journal.m0n = 1;
+      journal.estimatedBytes += 16;
+      return;
+    }
+    if (((addr - journal.m0a) >>> 0) < n) return;
+    if (n < 4 && addr === ((journal.m0a + n) >>> 0)) {
+      if (n === 1) journal.m0b1 = previousByte;
+      else if (n === 2) journal.m0b2 = previousByte;
+      else journal.m0b3 = previousByte;
+      journal.m0n = n + 1;
+      journal.estimatedBytes += 1;
+      return;
+    }
+    const base = journal.m0a >>> 0;
+    journal.m0n = 0;
+    if (n >= 1) mipsHistory.recordMemoryByte(journal, base, journal.m0b0);
+    if (n >= 2) mipsHistory.recordMemoryByte(journal, (base + 1) >>> 0, journal.m0b1);
+    if (n >= 3) mipsHistory.recordMemoryByte(journal, (base + 2) >>> 0, journal.m0b2);
+    if (n >= 4) mipsHistory.recordMemoryByte(journal, (base + 3) >>> 0, journal.m0b3);
+  }
+  mipsHistory.recordMemoryByte(journal, addr, previousByte);
+}
+
+function recordWordDeltaToJournal(journal, addr, oldWord, newWord) {
+  const diff = (oldWord ^ newWord) >>> 0;
+  if (diff === 0) return;
+  if (journal.m0n === 0 && journal.memoryChanges === null) {
+    const mask = ((diff & 0xff) ? 1 : 0)
+      | ((diff & 0xff00) ? 2 : 0)
+      | ((diff & 0xff0000) ? 4 : 0)
+      | ((diff & 0xff000000) ? 8 : 0);
+    let startOff = 0;
+    let len = 0;
+    if (mask === 1) { startOff = 0; len = 1; }
+    else if (mask === 2) { startOff = 1; len = 1; }
+    else if (mask === 4) { startOff = 2; len = 1; }
+    else if (mask === 8) { startOff = 3; len = 1; }
+    else if (mask === 3) { startOff = 0; len = 2; }
+    else if (mask === 6) { startOff = 1; len = 2; }
+    else if (mask === 12) { startOff = 2; len = 2; }
+    else if (mask === 7) { startOff = 0; len = 3; }
+    else if (mask === 14) { startOff = 1; len = 3; }
+    else if (mask === 15) { startOff = 0; len = 4; }
+    if (len > 0) {
+      journal.m0a = (addr + startOff) >>> 0;
+      journal.m0n = len;
+      journal.m0b0 = (oldWord >>> (startOff * 8)) & 0xff;
+      if (len >= 2) journal.m0b1 = (oldWord >>> ((startOff + 1) * 8)) & 0xff;
+      if (len >= 3) journal.m0b2 = (oldWord >>> ((startOff + 2) * 8)) & 0xff;
+      if (len === 4) journal.m0b3 = (oldWord >>> 24) & 0xff;
+      journal.estimatedBytes += 15 + len;
+      return;
+    }
+  }
+  if (diff & 0xff) recordMemoryByteIntoJournal(journal, addr, oldWord & 0xff);
+  if (diff & 0xff00) recordMemoryByteIntoJournal(journal, (addr + 1) >>> 0, (oldWord >>> 8) & 0xff);
+  if (diff & 0xff0000) recordMemoryByteIntoJournal(journal, (addr + 2) >>> 0, (oldWord >>> 16) & 0xff);
+  if (diff & 0xff000000) recordMemoryByteIntoJournal(journal, (addr + 3) >>> 0, (oldWord >>> 24) & 0xff);
+}
+
+function recordCompiledCop1Undo(prevState, index, oldBits, cop1) {
+  if (prevState.f0i < 0) {
+    prevState.f0i = index;
+    prevState.f0v = oldBits;
+    prevState.estimatedBytes += 16;
+  } else if (prevState.f0i === index) {
+    return;
+  } else if (prevState.f1i < 0) {
+    prevState.f1i = index;
+    prevState.f1v = oldBits;
+    prevState.estimatedBytes += 16;
+  } else if (prevState.f1i !== index) {
+    mipsHistory.recordIndexedUndo(prevState, "c1", cop1, index);
+    prevState.isSimple = false;
+  }
+}
+
+function writeCompiledCop1(cop1, prevState, index, value) {
+  const next = value | 0;
+  const prev = cop1[index] | 0;
+  if (prev === next) return;
+  if (prevState !== null) recordCompiledCop1Undo(prevState, index, prev, cop1);
+  cop1[index] = next;
+}
+
+function execCompiledFpuOp(opId, dst, srcB, srcC, regs, cop1, f32, f64, fpuFlags, prevState) {
+  switch (opId) {
+    case OP_MFC1:
+      writeCompiledReg(regs, prevState, dst, cop1[srcB]);
+      return;
+    case OP_MTC1:
+      writeCompiledCop1(cop1, prevState, srcB, regs[dst]);
+      return;
+    case OP_ADD_S:
+    case OP_SUB_S:
+    case OP_MUL_S:
+    case OP_DIV_S: {
+      let nextBits;
+      if (f32 !== null) {
+        const av = f32[srcB];
+        const bv = f32[srcC];
+        FPU_SCRATCH_F32[0] = opId === OP_ADD_S ? (av + bv) : (opId === OP_SUB_S ? (av - bv) : (opId === OP_MUL_S ? (av * bv) : (av / bv)));
+        nextBits = FPU_SCRATCH_I32[0];
+      } else {
+        const av = bitsToFloat32(cop1[srcB] | 0);
+        const bv = bitsToFloat32(cop1[srcC] | 0);
+        nextBits = float32ToBits(opId === OP_ADD_S ? (av + bv) : (opId === OP_SUB_S ? (av - bv) : (opId === OP_MUL_S ? (av * bv) : (av / bv))));
+      }
+      writeCompiledCop1(cop1, prevState, dst, nextBits);
+      return;
+    }
+    case OP_ADD_D:
+    case OP_SUB_D:
+    case OP_MUL_D:
+    case OP_DIV_D: {
+      let lo;
+      let hi;
+      if (f64 !== null) {
+        const av = f64[srcB >>> 1];
+        const bv = f64[srcC >>> 1];
+        FPU_SCRATCH_F64[0] = opId === OP_ADD_D ? (av + bv) : (opId === OP_SUB_D ? (av - bv) : (opId === OP_MUL_D ? (av * bv) : (av / bv)));
+        lo = FPU_SCRATCH_I32[0];
+        hi = FPU_SCRATCH_I32[1];
+      } else {
+        const av = wordsToFloat64(cop1[srcB + 1] | 0, cop1[srcB] | 0);
+        const bv = wordsToFloat64(cop1[srcC + 1] | 0, cop1[srcC] | 0);
+        const out = opId === OP_ADD_D ? (av + bv) : (opId === OP_SUB_D ? (av - bv) : (opId === OP_MUL_D ? (av * bv) : (av / bv)));
+        lo = float64LowWord(out);
+        hi = float64HighWord(out);
+      }
+      writeCompiledCop1(cop1, prevState, dst + 1, hi);
+      writeCompiledCop1(cop1, prevState, dst, lo);
+      return;
+    }
+    case OP_MOV_S:
+      writeCompiledCop1(cop1, prevState, dst, cop1[srcB]);
+      return;
+    case OP_NEG_S:
+    case OP_ABS_S:
+    case OP_SQRT_S: {
+      let nextBits;
+      if (f32 !== null) {
+        const v = f32[srcB];
+        FPU_SCRATCH_F32[0] = opId === OP_NEG_S ? -v : (opId === OP_ABS_S ? Math.abs(v) : Math.sqrt(v));
+        nextBits = FPU_SCRATCH_I32[0];
+      } else {
+        const v = bitsToFloat32(cop1[srcB] | 0);
+        nextBits = float32ToBits(opId === OP_NEG_S ? -v : (opId === OP_ABS_S ? Math.abs(v) : Math.sqrt(v)));
+      }
+      writeCompiledCop1(cop1, prevState, dst, nextBits);
+      return;
+    }
+    case OP_MOV_D:
+      writeCompiledCop1(cop1, prevState, dst, cop1[srcB]);
+      writeCompiledCop1(cop1, prevState, dst + 1, cop1[srcB + 1]);
+      return;
+    case OP_NEG_D:
+    case OP_ABS_D:
+    case OP_SQRT_D: {
+      let lo;
+      let hi;
+      if (f64 !== null) {
+        const v = f64[srcB >>> 1];
+        FPU_SCRATCH_F64[0] = opId === OP_NEG_D ? -v : (opId === OP_ABS_D ? Math.abs(v) : Math.sqrt(v));
+        lo = FPU_SCRATCH_I32[0];
+        hi = FPU_SCRATCH_I32[1];
+      } else {
+        const v = wordsToFloat64(cop1[srcB + 1] | 0, cop1[srcB] | 0);
+        const out = opId === OP_NEG_D ? -v : (opId === OP_ABS_D ? Math.abs(v) : Math.sqrt(v));
+        lo = float64LowWord(out);
+        hi = float64HighWord(out);
+      }
+      writeCompiledCop1(cop1, prevState, dst + 1, hi);
+      writeCompiledCop1(cop1, prevState, dst, lo);
+      return;
+    }
+    case OP_C_EQ_S:
+    case OP_C_LT_S:
+    case OP_C_LE_S: {
+      const av = f32 !== null ? f32[srcB] : bitsToFloat32(cop1[srcB] | 0);
+      const bv = f32 !== null ? f32[srcC] : bitsToFloat32(cop1[srcC] | 0);
+      const res = (opId === OP_C_EQ_S ? (av === bv) : (opId === OP_C_LT_S ? (av < bv) : (av <= bv))) ? 1 : 0;
+      const cc = dst & 7;
+      if ((fpuFlags[cc] | 0) !== res) {
+        if (prevState !== null) {
+          mipsHistory.recordIndexedUndo(prevState, "ff", fpuFlags, cc);
+          prevState.isSimple = false;
+        }
+        fpuFlags[cc] = res;
+      }
+      return;
+    }
+    case OP_C_EQ_D:
+    case OP_C_LT_D:
+    case OP_C_LE_D: {
+      const av = f64 !== null ? f64[srcB >>> 1] : wordsToFloat64(cop1[srcB + 1] | 0, cop1[srcB] | 0);
+      const bv = f64 !== null ? f64[srcC >>> 1] : wordsToFloat64(cop1[srcC + 1] | 0, cop1[srcC] | 0);
+      const res = (opId === OP_C_EQ_D ? (av === bv) : (opId === OP_C_LT_D ? (av < bv) : (av <= bv))) ? 1 : 0;
+      const cc = dst & 7;
+      if ((fpuFlags[cc] | 0) !== res) {
+        if (prevState !== null) {
+          mipsHistory.recordIndexedUndo(prevState, "ff", fpuFlags, cc);
+          prevState.isSimple = false;
+        }
+        fpuFlags[cc] = res;
+      }
+      return;
+    }
+    case OP_CVT_S_D: {
+      const v = f64 !== null ? f64[srcB >>> 1] : wordsToFloat64(cop1[srcB + 1] | 0, cop1[srcB] | 0);
+      let nextBits;
+      if (f32 !== null) {
+        FPU_SCRATCH_F32[0] = v;
+        nextBits = FPU_SCRATCH_I32[0];
+      } else {
+        nextBits = float32ToBits(v);
+      }
+      writeCompiledCop1(cop1, prevState, dst, nextBits);
+      return;
+    }
+    case OP_CVT_D_S: {
+      const v = f32 !== null ? f32[srcB] : bitsToFloat32(cop1[srcB] | 0);
+      let lo;
+      let hi;
+      if (f64 !== null) {
+        FPU_SCRATCH_F64[0] = v;
+        lo = FPU_SCRATCH_I32[0];
+        hi = FPU_SCRATCH_I32[1];
+      } else {
+        lo = float64LowWord(v);
+        hi = float64HighWord(v);
+      }
+      writeCompiledCop1(cop1, prevState, dst + 1, hi);
+      writeCompiledCop1(cop1, prevState, dst, lo);
+      return;
+    }
+    case OP_CVT_S_W: {
+      const v = cop1[srcB] | 0;
+      let nextBits;
+      if (f32 !== null) {
+        FPU_SCRATCH_F32[0] = v;
+        nextBits = FPU_SCRATCH_I32[0];
+      } else {
+        nextBits = float32ToBits(v);
+      }
+      writeCompiledCop1(cop1, prevState, dst, nextBits);
+      return;
+    }
+    case OP_CVT_D_W: {
+      const v = cop1[srcB] | 0;
+      let lo;
+      let hi;
+      if (f64 !== null) {
+        FPU_SCRATCH_F64[0] = v;
+        lo = FPU_SCRATCH_I32[0];
+        hi = FPU_SCRATCH_I32[1];
+      } else {
+        lo = float64LowWord(v);
+        hi = float64HighWord(v);
+      }
+      writeCompiledCop1(cop1, prevState, dst + 1, hi);
+      writeCompiledCop1(cop1, prevState, dst, lo);
+      return;
+    }
+  }
+}
+
+function writeCompiledReg(regs, prevState, index, value) {
+  if (index <= 0) return;
+  const next = value | 0;
+  if (regs[index] === next) return;
+  if (prevState !== null) {
+    if (prevState.r0i < 0) {
+      prevState.r0i = index;
+      prevState.r0v = regs[index] | 0;
+      prevState.estimatedBytes += 16;
+    } else if (prevState.r0i !== index) {
+      mipsHistory.recordIndexedUndo(prevState, "r", regs, index);
+    }
+  }
+  regs[index] = next;
+}
+
+const OP_FALLBACK = 0;
+const OP_NOP = 1;
+const OP_ADDI = 2;
+const OP_ADDIU = 3;
+const OP_ANDI = 4;
+const OP_ORI = 5;
+const OP_XORI = 6;
+const OP_SLTI = 7;
+const OP_SLTIU = 8;
+const OP_LUI = 9;
+const OP_ADD = 10;
+const OP_ADDU = 11;
+const OP_SUB = 12;
+const OP_SUBU = 13;
+const OP_AND = 14;
+const OP_OR = 15;
+const OP_XOR = 16;
+const OP_NOR = 17;
+const OP_SLT = 18;
+const OP_SLTU = 19;
+const OP_MUL = 20;
+const OP_MOVN = 21;
+const OP_MOVZ = 22;
+const OP_CLZ = 23;
+const OP_CLO = 24;
+const OP_SLL = 25;
+const OP_SRL = 26;
+const OP_SRA = 27;
+const OP_SLLV = 28;
+const OP_SRLV = 29;
+const OP_SRAV = 30;
+const OP_BEQ = 31;
+const OP_BNE = 32;
+const OP_BGTZ = 33;
+const OP_BLEZ = 34;
+const OP_BLTZ = 35;
+const OP_BGEZ = 36;
+const OP_J = 37;
+const OP_JAL = 38;
+const OP_JR = 39;
+const OP_JALR = 40;
+const OP_LW = 41;
+const OP_SW = 42;
+const OP_LB = 43;
+const OP_LBU = 44;
+const OP_SB = 45;
+const OP_LH = 46;
+const OP_LHU = 47;
+const OP_SH = 48;
+const OP_MFHI = 49;
+const OP_MFLO = 50;
+const OP_MTHI = 51;
+const OP_MTLO = 52;
+const OP_MULT = 53;
+const OP_MULTU = 54;
+const OP_DIV = 55;
+const OP_DIVU = 56;
+const OP_LWC1 = 57;
+const OP_SWC1 = 58;
+const OP_LDC1 = 59;
+const OP_SDC1 = 60;
+const OP_MFC1 = 61;
+const OP_MTC1 = 62;
+const OP_ADD_S = 63;
+const OP_SUB_S = 64;
+const OP_MUL_S = 65;
+const OP_DIV_S = 66;
+const OP_ADD_D = 67;
+const OP_SUB_D = 68;
+const OP_MUL_D = 69;
+const OP_DIV_D = 70;
+const OP_MOV_S = 71;
+const OP_NEG_S = 72;
+const OP_ABS_S = 73;
+const OP_SQRT_S = 74;
+const OP_MOV_D = 75;
+const OP_NEG_D = 76;
+const OP_ABS_D = 77;
+const OP_SQRT_D = 78;
+const OP_C_EQ_S = 79;
+const OP_C_LT_S = 80;
+const OP_C_LE_S = 81;
+const OP_C_EQ_D = 82;
+const OP_C_LT_D = 83;
+const OP_C_LE_D = 84;
+const OP_BC1T = 85;
+const OP_BC1F = 86;
+const OP_CVT_S_D = 87;
+const OP_CVT_D_S = 88;
+const OP_CVT_S_W = 89;
+const OP_CVT_D_W = 90;
+
+const COMPILED_OPCODE_MAP = Object.assign(Object.create(null), {
+  nop: OP_NOP,
+  addi: OP_ADDI,
+  addiu: OP_ADDIU,
+  andi: OP_ANDI,
+  ori: OP_ORI,
+  xori: OP_XORI,
+  slti: OP_SLTI,
+  sltiu: OP_SLTIU,
+  lui: OP_LUI,
+  add: OP_ADD,
+  addu: OP_ADDU,
+  sub: OP_SUB,
+  subu: OP_SUBU,
+  and: OP_AND,
+  or: OP_OR,
+  xor: OP_XOR,
+  nor: OP_NOR,
+  slt: OP_SLT,
+  sltu: OP_SLTU,
+  mul: OP_MUL,
+  movn: OP_MOVN,
+  movz: OP_MOVZ,
+  clz: OP_CLZ,
+  clo: OP_CLO,
+  sll: OP_SLL,
+  srl: OP_SRL,
+  sra: OP_SRA,
+  sllv: OP_SLLV,
+  srlv: OP_SRLV,
+  srav: OP_SRAV,
+  beq: OP_BEQ,
+  bne: OP_BNE,
+  bgtz: OP_BGTZ,
+  blez: OP_BLEZ,
+  bltz: OP_BLTZ,
+  bgez: OP_BGEZ,
+  j: OP_J,
+  jal: OP_JAL,
+  jr: OP_JR,
+  jalr: OP_JALR,
+  lw: OP_LW,
+  sw: OP_SW,
+  lb: OP_LB,
+  lbu: OP_LBU,
+  sb: OP_SB,
+  lh: OP_LH,
+  lhu: OP_LHU,
+  sh: OP_SH,
+  mfhi: OP_MFHI,
+  mflo: OP_MFLO,
+  mthi: OP_MTHI,
+  mtlo: OP_MTLO,
+  mult: OP_MULT,
+  multu: OP_MULTU,
+  div: OP_DIV,
+  divu: OP_DIVU,
+  lwc1: OP_LWC1,
+  swc1: OP_SWC1,
+  ldc1: OP_LDC1,
+  sdc1: OP_SDC1,
+  mfc1: OP_MFC1,
+  mtc1: OP_MTC1,
+  "add.s": OP_ADD_S,
+  "sub.s": OP_SUB_S,
+  "mul.s": OP_MUL_S,
+  "div.s": OP_DIV_S,
+  "add.d": OP_ADD_D,
+  "sub.d": OP_SUB_D,
+  "mul.d": OP_MUL_D,
+  "div.d": OP_DIV_D,
+  "mov.s": OP_MOV_S,
+  "neg.s": OP_NEG_S,
+  "abs.s": OP_ABS_S,
+  "sqrt.s": OP_SQRT_S,
+  "mov.d": OP_MOV_D,
+  "neg.d": OP_NEG_D,
+  "abs.d": OP_ABS_D,
+  "sqrt.d": OP_SQRT_D,
+  "c.eq.s": OP_C_EQ_S,
+  "c.lt.s": OP_C_LT_S,
+  "c.le.s": OP_C_LE_S,
+  "c.eq.d": OP_C_EQ_D,
+  "c.lt.d": OP_C_LT_D,
+  "c.le.d": OP_C_LE_D,
+  bc1t: OP_BC1T,
+  bc1f: OP_BC1F,
+  "cvt.s.d": OP_CVT_S_D,
+  "cvt.d.s": OP_CVT_D_S,
+  "cvt.s.w": OP_CVT_S_W,
+  "cvt.d.w": OP_CVT_D_W
+});
+
+const MAX_COMPILED_TEXT_WORDS = 262144;
+const COMPILED_FLAG_DELAY_SLOT = 1;
+const COMPILED_FLAG_ABS_ADDR = 2;
+const COMPILED_FLAG_VALID = 4;
+
+function buildCompiledTextTable(entries, textBase) {
+  if (!Array.isArray(entries) || entries.length === 0) return null;
+  let minAddr = 0xffffffff;
+  let maxAddr = 0;
+  let userCount = 0;
+  const baseLimit = textBase >>> 0;
+  for (let i = 0; i < entries.length; i += 1) {
+    const addr = entries[i].row.address >>> 0;
+    if (addr < baseLimit || (addr & 3) !== 0) continue;
+    if (((addr - baseLimit) >>> 2) >= MAX_COMPILED_TEXT_WORDS) continue;
+    if (addr < minAddr) minAddr = addr;
+    if (addr > maxAddr) maxAddr = addr;
+    userCount += 1;
+  }
+  if (userCount === 0) return null;
+  const count = ((maxAddr - minAddr) >>> 2) + 1;
+  if (count <= 0 || count > MAX_COMPILED_TEXT_WORDS) return null;
+
+  const opIds = new Uint8Array(count);
+  const a = new Int8Array(count);
+  const b = new Int8Array(count);
+  const c = new Int8Array(count);
+  const imm = new Int32Array(count);
+  const target = new Uint32Array(count);
+  const flags = new Uint8Array(count);
+  const machineWords = new Uint32Array(count);
+  const statements = new Array(count);
+  const rows = new Array(count);
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const item = entries[i];
+    const row = item.row;
+    const addr = row.address >>> 0;
+    if (addr < minAddr || addr > maxAddr || (addr & 3) !== 0) continue;
+    const idx = (addr - minAddr) >>> 2;
+    machineWords[idx] = item.machineCodeWord >>> 0;
+    rows[idx] = row;
+    let slotFlags = COMPILED_FLAG_VALID;
+    const plan = item.planRow;
+    if (!plan || plan.delegate || !plan.valid) {
+      flags[idx] = slotFlags;
+      continue;
+    }
+    const opId = COMPILED_OPCODE_MAP[plan.opcode] || OP_FALLBACK;
+    if (opId === OP_FALLBACK) {
+      flags[idx] = slotFlags;
+      continue;
+    }
+    opIds[idx] = opId;
+    if (opId === OP_ADDI || opId === OP_ADDIU || opId === OP_SLTI || opId === OP_SLTIU) {
+      a[idx] = plan.rt;
+      b[idx] = plan.rs;
+      imm[idx] = signExtend16(plan.immediate | 0);
+    } else if (opId === OP_ANDI || opId === OP_ORI || opId === OP_XORI) {
+      a[idx] = plan.rt;
+      b[idx] = plan.rs;
+      imm[idx] = zeroExtend16(plan.immediate);
+    } else if (opId === OP_LUI) {
+      a[idx] = plan.rt;
+      imm[idx] = clamp32(zeroExtend16(plan.immediate) << 16);
+    } else if (opId >= OP_ADD && opId <= OP_MOVZ) {
+      a[idx] = plan.rd;
+      b[idx] = plan.rs;
+      c[idx] = plan.rt;
+    } else if (opId === OP_CLZ || opId === OP_CLO) {
+      a[idx] = plan.rd;
+      b[idx] = plan.rs;
+    } else if (opId >= OP_SLL && opId <= OP_SRA) {
+      a[idx] = plan.rd;
+      b[idx] = plan.rt;
+      imm[idx] = plan.immediate & 0x1f;
+    } else if (opId >= OP_SLLV && opId <= OP_SRAV) {
+      a[idx] = plan.rd;
+      b[idx] = plan.rt;
+      c[idx] = plan.rs;
+    } else if (opId === OP_BEQ || opId === OP_BNE) {
+      a[idx] = plan.rs;
+      b[idx] = plan.rt;
+      target[idx] = plan.target >>> 0;
+      slotFlags |= COMPILED_FLAG_DELAY_SLOT;
+    } else if (opId >= OP_BGTZ && opId <= OP_BGEZ) {
+      a[idx] = plan.rs;
+      target[idx] = plan.target >>> 0;
+      slotFlags |= COMPILED_FLAG_DELAY_SLOT;
+    } else if (opId === OP_J || opId === OP_JAL) {
+      target[idx] = plan.target >>> 0;
+      slotFlags |= COMPILED_FLAG_DELAY_SLOT;
+    } else if (opId === OP_JR || opId === OP_JALR) {
+      a[idx] = plan.rd;
+      b[idx] = plan.rs;
+      slotFlags |= COMPILED_FLAG_DELAY_SLOT;
+    } else if (opId >= OP_LW && opId <= OP_SH) {
+      a[idx] = plan.rt;
+      b[idx] = plan.base;
+      imm[idx] = plan.immediate | 0;
+      if (plan.base < 0) {
+        target[idx] = plan.absolute >>> 0;
+        slotFlags |= COMPILED_FLAG_ABS_ADDR;
+      }
+    } else if (opId === OP_MFHI || opId === OP_MFLO) {
+      a[idx] = plan.rd;
+    } else if (opId === OP_MTHI || opId === OP_MTLO) {
+      b[idx] = plan.rs;
+    } else if (opId >= OP_MULT && opId <= OP_DIVU) {
+      a[idx] = plan.rs;
+      b[idx] = plan.rt;
+    } else if (opId >= OP_LWC1 && opId <= OP_SDC1) {
+      if ((opId === OP_LDC1 || opId === OP_SDC1) && (plan.fs & 1) !== 0) {
+        opIds[idx] = OP_FALLBACK;
+        flags[idx] = slotFlags;
+        continue;
+      }
+      a[idx] = plan.fs;
+      b[idx] = plan.base;
+      imm[idx] = plan.immediate | 0;
+      if (plan.base < 0) {
+        target[idx] = plan.absolute >>> 0;
+        slotFlags |= COMPILED_FLAG_ABS_ADDR;
+      }
+    } else if (opId === OP_MFC1 || opId === OP_MTC1) {
+      a[idx] = plan.rt;
+      b[idx] = plan.fs;
+    } else if (opId >= OP_ADD_S && opId <= OP_DIV_D) {
+      if (opId >= OP_ADD_D && ((plan.fd | plan.fs | plan.ft) & 1) !== 0) {
+        opIds[idx] = OP_FALLBACK;
+        flags[idx] = slotFlags;
+        continue;
+      }
+      a[idx] = plan.fd;
+      b[idx] = plan.fs;
+      c[idx] = plan.ft;
+    } else if (opId >= OP_MOV_S && opId <= OP_SQRT_D) {
+      if (opId >= OP_MOV_D && ((plan.fd | plan.fs) & 1) !== 0) {
+        opIds[idx] = OP_FALLBACK;
+        flags[idx] = slotFlags;
+        continue;
+      }
+      a[idx] = plan.fd;
+      b[idx] = plan.fs;
+    } else if (opId >= OP_C_EQ_S && opId <= OP_C_LE_D) {
+      if (opId >= OP_C_EQ_D && ((plan.fs | plan.ft) & 1) !== 0) {
+        opIds[idx] = OP_FALLBACK;
+        flags[idx] = slotFlags;
+        continue;
+      }
+      a[idx] = plan.cc & 7;
+      b[idx] = plan.fs;
+      c[idx] = plan.ft;
+    } else if (opId === OP_BC1T || opId === OP_BC1F) {
+      a[idx] = plan.cc & 7;
+      target[idx] = plan.target >>> 0;
+      slotFlags |= COMPILED_FLAG_DELAY_SLOT;
+    } else if (opId >= OP_CVT_S_D && opId <= OP_CVT_D_W) {
+      if (opId === OP_CVT_S_D && (plan.fs & 1) !== 0) {
+        opIds[idx] = OP_FALLBACK;
+        flags[idx] = slotFlags;
+        continue;
+      }
+      if ((opId === OP_CVT_D_S || opId === OP_CVT_D_W) && (plan.fd & 1) !== 0) {
+        opIds[idx] = OP_FALLBACK;
+        flags[idx] = slotFlags;
+        continue;
+      }
+      a[idx] = plan.fd;
+      b[idx] = plan.fs;
+    }
+    flags[idx] = slotFlags;
+  }
+
+  return {
+    base: minAddr >>> 0,
+    end: (maxAddr + 4) >>> 0,
+    count,
+    opIds,
+    a,
+    b,
+    c,
+    imm,
+    target,
+    flags,
+    machineWords,
+    statements,
+    opcodes: new Array(count),
+    tokens: new Array(count),
+    operands: new Array(count),
+    rows
+  };
+}
+
 class MarsEngine {
   constructor({ settings, memoryMap }) {
     this.settings = { ...DEFAULT_SETTINGS, ...(settings ?? {}) };
@@ -1058,7 +1926,7 @@ class MarsEngine {
     };
   }
 
-  notifyInstructionObservers(detail = {}) {
+  notifyInstructionObservers(detail = {}, detailIsOwned = false) {
     const observers = this.instructionObservers;
     // Set#forEach visits entries appended while it is running. Bound this
     // dispatch to the observers present at entry so a self-registering
@@ -1077,11 +1945,17 @@ class MarsEngine {
       if (notified >= observerLimit) return;
       notified += 1;
       try {
-        observer({
-          ...detail,
-          steps: this.steps,
-          pc: this.pc >>> 0
-        });
+        if (detailIsOwned === true && observerLimit === 1) {
+          detail.steps = this.steps;
+          detail.pc = this.pc >>> 0;
+          observer(detail);
+        } else {
+          observer({
+            ...detail,
+            steps: this.steps,
+            pc: this.pc >>> 0
+          });
+        }
       } catch {
         // A device observer must never interrupt the simulated program.
       }
@@ -1567,16 +2441,26 @@ class MarsEngine {
     this.cop0Registers = new Int32Array(32);
     this.cop0Registers[COP0_REGISTERS.status] = COP0_DEFAULT_STATUS;
     this.cop1Registers = new Int32Array(32);
+    this._cop1Float32 = IS_LITTLE_ENDIAN ? new Float32Array(this.cop1Registers.buffer, this.cop1Registers.byteOffset, 32) : null;
+    this._cop1Float64 = (IS_LITTLE_ENDIAN && (this.cop1Registers.byteOffset & 7) === 0)
+      ? new Float64Array(this.cop1Registers.buffer, this.cop1Registers.byteOffset, 16)
+      : null;
     this.fpuConditionFlags = new Uint8Array(8);
     this.fpuControlStatus = 0;
 
     this.memoryBytes = new Map();
     this.memoryWords = new Map();
+    this._memPages = new Map();
+    this._dirtyMemPages = [];
     this.zeroTextWords = new Set();
     this.reservedHeapMappedBytes = 0;
     this.breakpoints = new Set();
     this.breakpointsEnabled = true;
     this.decodedInstructionCache = new Map();
+    this.compiledText = null;
+    this._tracedScratchState = null;
+    this._regHexValues = new Int32Array(35);
+    this._regHexStrings = new Array(35).fill("0x00000000");
     this.executionHistory = new mipsHistory.ExecutionHistory();
     this.activeHistoryJournal = null;
     this.activeSyscallJournal = null;
@@ -1605,6 +2489,7 @@ class MarsEngine {
       textRows: [],
       textRowByAddress: new Map(),
       labels: new Map(),
+      sortedLabels: [],
       warnings: [],
       errors: []
     };
@@ -1682,9 +2567,65 @@ class MarsEngine {
 
   createRuntimeEvent(journal, details = {}) {
     if (!journal || typeof journal !== "object") return null;
-    const registerChanges = this.createRuntimeChangeTriples(journal.r, this.registers);
+    let registerChanges;
+    if (journal.r0i >= 0) {
+      const inlineIdx = journal.r0i | 0;
+      const inlineCur = inlineIdx < this.registers.length ? (this.registers[inlineIdx] | 0) : 0;
+      const rest = journal.r;
+      if (Array.isArray(rest) && rest.length > 0) {
+        registerChanges = new Array(3 + (rest.length / 2) * 3);
+        registerChanges[0] = inlineIdx;
+        registerChanges[1] = journal.r0v | 0;
+        registerChanges[2] = inlineCur;
+        let targetOffset = 3;
+        for (let offset = 0; offset + 1 < rest.length; offset += 2) {
+          const index = rest[offset] | 0;
+          registerChanges[targetOffset] = index;
+          registerChanges[targetOffset + 1] = rest[offset + 1] | 0;
+          registerChanges[targetOffset + 2] = index >= 0 && index < this.registers.length
+            ? (this.registers[index] | 0)
+            : 0;
+          targetOffset += 3;
+        }
+      } else {
+        registerChanges = [inlineIdx, journal.r0v | 0, inlineCur];
+      }
+    } else {
+      registerChanges = this.createRuntimeChangeTriples(journal.r, this.registers);
+    }
     const cop0Changes = this.createRuntimeChangeTriples(journal.c0, this.cop0Registers);
-    const cop1Changes = this.createRuntimeChangeTriples(journal.c1, this.cop1Registers);
+    let cop1Changes;
+    if (journal.f0i >= 0 || journal.f1i >= 0) {
+      const restC1 = Array.isArray(journal.c1) ? journal.c1 : EMPTY_RUNTIME_EVENT_LIST;
+      const inlineCount = (journal.f0i >= 0 ? 1 : 0) + (journal.f1i >= 0 ? 1 : 0);
+      cop1Changes = new Array((inlineCount + (restC1.length / 2)) * 3);
+      let c1Offset = 0;
+      if (journal.f0i >= 0) {
+        const fi = journal.f0i | 0;
+        cop1Changes[c1Offset] = fi;
+        cop1Changes[c1Offset + 1] = journal.f0v | 0;
+        cop1Changes[c1Offset + 2] = fi < this.cop1Registers.length ? (this.cop1Registers[fi] | 0) : 0;
+        c1Offset += 3;
+      }
+      if (journal.f1i >= 0) {
+        const fi = journal.f1i | 0;
+        cop1Changes[c1Offset] = fi;
+        cop1Changes[c1Offset + 1] = journal.f1v | 0;
+        cop1Changes[c1Offset + 2] = fi < this.cop1Registers.length ? (this.cop1Registers[fi] | 0) : 0;
+        c1Offset += 3;
+      }
+      for (let offset = 0; offset + 1 < restC1.length; offset += 2) {
+        const index = restC1[offset] | 0;
+        cop1Changes[c1Offset] = index;
+        cop1Changes[c1Offset + 1] = restC1[offset + 1] | 0;
+        cop1Changes[c1Offset + 2] = index >= 0 && index < this.cop1Registers.length
+          ? (this.cop1Registers[index] | 0)
+          : 0;
+        c1Offset += 3;
+      }
+    } else {
+      cop1Changes = this.createRuntimeChangeTriples(journal.c1, this.cop1Registers);
+    }
     const fpuFlagChanges = this.createRuntimeChangeTriples(journal.ff, this.fpuConditionFlags);
     if (registerChanges !== EMPTY_RUNTIME_EVENT_LIST) Object.freeze(registerChanges);
     if (cop0Changes !== EMPTY_RUNTIME_EVENT_LIST) Object.freeze(cop0Changes);
@@ -1745,6 +2686,37 @@ class MarsEngine {
   }
 
   recordIndexedUndoForJournal(journal, key, target, index) {
+    if (key === "r" && journal instanceof CapturedMachineState) {
+      const normalizedIndex = index | 0;
+      if (normalizedIndex < 0 || normalizedIndex >= target.length) return;
+      if (journal.r0i < 0) {
+        journal.r0i = normalizedIndex;
+        journal.r0v = target[normalizedIndex] | 0;
+        journal.estimatedBytes += 16;
+        return;
+      }
+      if (journal.r0i === normalizedIndex) return;
+    } else if (key === "c1" && journal instanceof CapturedMachineState) {
+      const normalizedIndex = index | 0;
+      if (normalizedIndex < 0 || normalizedIndex >= target.length) return;
+      if (journal.f0i < 0) {
+        journal.f0i = normalizedIndex;
+        journal.f0v = target[normalizedIndex] | 0;
+        journal.estimatedBytes += 16;
+        return;
+      }
+      if (journal.f0i === normalizedIndex) return;
+      if (journal.f1i < 0) {
+        journal.f1i = normalizedIndex;
+        journal.f1v = target[normalizedIndex] | 0;
+        journal.estimatedBytes += 16;
+        return;
+      }
+      if (journal.f1i === normalizedIndex) return;
+      journal.isSimple = false;
+    } else if (key !== "r" && journal instanceof CapturedMachineState) {
+      journal.isSimple = false;
+    }
     mipsHistory.recordIndexedUndo(journal, key, target, index);
   }
 
@@ -1796,27 +2768,7 @@ class MarsEngine {
   }
 
   captureState(options = {}) {
-    const captureMemory = options.captureMemory === true;
-    return {
-      pc: this.pc >>> 0,
-      steps: this.steps,
-      halted: this.halted,
-      captureResources: captureMemory,
-      fpuControlStatus: this.fpuControlStatus | 0,
-      heapPointer: this.heapPointer >>> 0,
-      reservedHeapMappedBytes: this.reservedHeapMappedBytes,
-      delayedBranchTarget: this.delayedBranchTarget == null ? null : (this.delayedBranchTarget >>> 0),
-      delayedBranchAddress: this.delayedBranchAddress == null ? null : (this.delayedBranchAddress >>> 0),
-      llReservationAddress: this.llReservationAddress == null ? null : (this.llReservationAddress >>> 0),
-      lastMemoryWriteAddress: this.lastMemoryWriteAddress == null ? null : (this.lastMemoryWriteAddress >>> 0),
-      stdinClosed: this.stdinClosed === true,
-      nextImageHandleId: this.nextImageHandleId | 0,
-      // Config changes replace this object; retain its reference for per-step
-      // history and clone only if finalization observes a replacement.
-      bitmapMmioConfig: this.bitmapMmioConfig,
-      pendingExternalInterrupt: this.pendingExternalInterrupt | 0,
-      estimatedBytes: 128
-    };
+    return new CapturedMachineState(this, options.captureMemory === true);
   }
 
   finalizeCapturedState(state) {
@@ -1829,30 +2781,67 @@ class MarsEngine {
     journal.s = Number.isSafeInteger(stepCount) && stepCount >= 0
       ? stepCount
       : normalizeStepCount(stepCount);
-    mipsHistory.finishMemoryJournal(state);
+    if (state.memoryChanges !== null && state.memoryChanges !== undefined) {
+      mipsHistory.finishMemoryJournal(state);
+    }
     if (state.halted !== this.halted) journal.h = state.halted === true;
-    if ((state.fpuControlStatus | 0) !== (this.fpuControlStatus | 0)) journal.fc = state.fpuControlStatus | 0;
-    if ((state.heapPointer >>> 0) !== (this.heapPointer >>> 0)) journal.hp = state.heapPointer >>> 0;
+    if ((state.fpuControlStatus | 0) !== (this.fpuControlStatus | 0)) {
+      journal.fc = state.fpuControlStatus | 0;
+      journal.isSimple = false;
+    }
+    if ((state.heapPointer >>> 0) !== (this.heapPointer >>> 0)) {
+      journal.hp = state.heapPointer >>> 0;
+      journal.isSimple = false;
+    }
     if (Number(state.reservedHeapMappedBytes) !== Number(this.reservedHeapMappedBytes)) {
       journal.hm = Number(state.reservedHeapMappedBytes);
     }
-    if (state.delayedBranchTarget !== this.delayedBranchTarget) journal.db = state.delayedBranchTarget;
-    if (state.delayedBranchAddress !== this.delayedBranchAddress) journal.da = state.delayedBranchAddress;
+    if (state.delayedBranchTarget !== this.delayedBranchTarget) {
+      journal.db = state.delayedBranchTarget;
+      journal.isSimple = false;
+    }
+    if (state.delayedBranchAddress !== this.delayedBranchAddress) {
+      journal.da = state.delayedBranchAddress;
+      journal.isSimple = false;
+    }
     if (state.llReservationAddress !== this.llReservationAddress) journal.ll = state.llReservationAddress;
     if (state.lastMemoryWriteAddress !== this.lastMemoryWriteAddress) journal.mw = state.lastMemoryWriteAddress;
-    if (state.stdinClosed !== this.stdinClosed) journal.si = state.stdinClosed === true;
+    if (state.stdinClosed !== this.stdinClosed) {
+      journal.si = state.stdinClosed === true;
+      journal.isSimple = false;
+    }
     if ((state.pendingExternalInterrupt | 0) !== (this.pendingExternalInterrupt | 0)) {
       journal.xi = state.pendingExternalInterrupt | 0;
+      journal.isSimple = false;
     }
-    if ((state.nextImageHandleId | 0) !== (this.nextImageHandleId | 0)) journal.ni = state.nextImageHandleId | 0;
-    if (state.openFiles instanceof Map) journal.of = state.openFiles;
-    if (state.virtualFileSystem instanceof Map) journal.vf = state.virtualFileSystem;
-    if (state.randomStreams instanceof Map) journal.rs = state.randomStreams;
-    if (Number.isSafeInteger(state.argsRegistry)) journal.ar = state.argsRegistry;
-    if (state.imageHandles instanceof Map) journal.ih = state.imageHandles;
-    if (!bitmapMmioConfigsEqual(state.bitmapMmioConfig, this.bitmapMmioConfig)) {
+    if ((state.nextImageHandleId | 0) !== (this.nextImageHandleId | 0)) {
+      journal.ni = state.nextImageHandleId | 0;
+      journal.isSimple = false;
+    }
+    if (state.openFiles instanceof Map) {
+      journal.of = state.openFiles;
+      journal.isSimple = false;
+    }
+    if (state.virtualFileSystem instanceof Map) {
+      journal.vf = state.virtualFileSystem;
+      journal.isSimple = false;
+    }
+    if (state.randomStreams instanceof Map) {
+      journal.rs = state.randomStreams;
+      journal.isSimple = false;
+    }
+    if (Number.isSafeInteger(state.argsRegistry)) {
+      journal.ar = state.argsRegistry;
+      journal.isSimple = false;
+    }
+    if (state.imageHandles instanceof Map) {
+      journal.ih = state.imageHandles;
+      journal.isSimple = false;
+    }
+    if (state.bitmapMmioConfig !== this.bitmapMmioConfig && !bitmapMmioConfigsEqual(state.bitmapMmioConfig, this.bitmapMmioConfig)) {
       journal.bc = cloneBitmapMmioConfig(state.bitmapMmioConfig);
       state.estimatedBytes += 64;
+      journal.isSimple = false;
     }
     state.openFiles = null;
     state.virtualFileSystem = null;
@@ -1878,14 +2867,23 @@ class MarsEngine {
 
     this.pc = state.p >>> 0;
     this.steps = normalizeStepCount(state.s);
-    if (Object.prototype.hasOwnProperty.call(state, "h")) this.halted = state.h === true;
+    if (state.h !== undefined) this.halted = state.h === true;
+    if (state.r0i >= 0 && state.r0i < this.registers.length) {
+      this.registers[state.r0i] = state.r0v | 0;
+    }
     this.applyUndoPairs(this.registers, state.r);
     this.applyUndoPairs(this.cop0Registers, state.c0);
+    if (state.f0i >= 0 && state.f0i < this.cop1Registers.length) {
+      this.cop1Registers[state.f0i] = state.f0v | 0;
+    }
+    if (state.f1i >= 0 && state.f1i < this.cop1Registers.length) {
+      this.cop1Registers[state.f1i] = state.f1v | 0;
+    }
     this.applyUndoPairs(this.cop1Registers, state.c1);
     this.applyUndoPairs(this.fpuConditionFlags, state.ff);
-    if (Object.prototype.hasOwnProperty.call(state, "fc")) this.fpuControlStatus = clamp32(state.fc);
-    if (Object.prototype.hasOwnProperty.call(state, "hp")) this.heapPointer = state.hp >>> 0;
-    if (Object.prototype.hasOwnProperty.call(state, "xi")) this.pendingExternalInterrupt = state.xi | 0;
+    if (state.fc !== undefined) this.fpuControlStatus = clamp32(state.fc);
+    if (state.hp !== undefined) this.heapPointer = state.hp >>> 0;
+    if (state.xi !== undefined) this.pendingExternalInterrupt = state.xi | 0;
     this.activeHistoryJournal = null;
     this.activeRuntimeMemoryAccesses = null;
 
@@ -1917,7 +2915,7 @@ class MarsEngine {
       });
     }
 
-    if (Object.prototype.hasOwnProperty.call(state, "si")) this.stdinClosed = state.si === true;
+    if (state.si !== undefined) this.stdinClosed = state.si === true;
     if (Number.isSafeInteger(state.ar)) {
       this.argsRegistry.length = Math.max(0, Math.min(this.argsRegistry.length, state.ar));
     }
@@ -1932,9 +2930,22 @@ class MarsEngine {
         if (restored) this.imageHandles.set(handle, restored);
       });
     }
-    if (Object.prototype.hasOwnProperty.call(state, "ni")) this.nextImageHandleId = Math.max(1, Number(state.ni) | 0);
-    if (Object.prototype.hasOwnProperty.call(state, "bc")) {
+    if (state.ni !== undefined) this.nextImageHandleId = Math.max(1, Number(state.ni) | 0);
+    if (state.bc !== undefined) {
       this.bitmapMmioConfig = cloneBitmapMmioConfig(state.bc);
+    }
+
+    const inlineMemLen = state.m0n | 0;
+    if (inlineMemLen > 0) {
+      const start = state.m0a >>> 0;
+      if (inlineMemLen >= 1) this.setByteRaw(start, state.m0b0);
+      if (inlineMemLen >= 2) this.setByteRaw((start + 1) >>> 0, state.m0b1);
+      if (inlineMemLen >= 3) this.setByteRaw((start + 2) >>> 0, state.m0b2);
+      if (inlineMemLen >= 4) this.setByteRaw((start + 3) >>> 0, state.m0b3);
+      const firstWord = (start & ~0x3) >>> 0;
+      const lastWord = (((start + inlineMemLen - 1) >>> 0) & ~0x3) >>> 0;
+      this.syncWordCache(firstWord);
+      if (lastWord !== firstWord) this.syncWordCache(lastWord);
     }
 
     const memoryChanges = Array.isArray(state.m) ? state.m : [];
@@ -1953,7 +2964,7 @@ class MarsEngine {
       dirtyWords.forEach((baseAddress) => this.syncWordCache(baseAddress));
     }
     state.zeroTextWords?.forEach((present, address) => this.setZeroTextWordPresent(address, present));
-    if (Object.prototype.hasOwnProperty.call(state, "hm")) {
+    if (state.hm !== undefined) {
       const restoredHeapMappedBytes = Number(state.hm);
       this.reservedHeapMappedBytes = Math.max(0, Math.min(
         this.memoryBytes.size,
@@ -1962,17 +2973,17 @@ class MarsEngine {
       ));
     }
 
-    if (Object.prototype.hasOwnProperty.call(state, "db")) {
+    if (state.db !== undefined) {
       this.delayedBranchTarget = state.db == null ? null : (state.db >>> 0);
     }
-    if (Object.prototype.hasOwnProperty.call(state, "da")) {
+    if (state.da !== undefined) {
       this.delayedBranchAddress = state.da == null ? null : (state.da >>> 0);
     }
-    if (Object.prototype.hasOwnProperty.call(state, "ll")) {
+    if (state.ll !== undefined) {
       this.llReservationAddress = state.ll == null ? null : (state.ll >>> 0);
     }
     this.breakpointResumeAddress = null;
-    if (Object.prototype.hasOwnProperty.call(state, "mw")) {
+    if (state.mw !== undefined) {
       this.lastMemoryWriteAddress = state.mw == null ? null : (state.mw >>> 0);
     }
     return true;
@@ -2029,11 +3040,17 @@ class MarsEngine {
     this.registers = mipsRuntimeState.registerBank(snapshot.registers, registerCount);
     this.cop0Registers = mipsRuntimeState.registerBank(snapshot.cop0, 32);
     this.cop1Registers = mipsRuntimeState.registerBank(snapshot.cop1, 32);
+    this._cop1Float32 = IS_LITTLE_ENDIAN ? new Float32Array(this.cop1Registers.buffer, this.cop1Registers.byteOffset, 32) : null;
+    this._cop1Float64 = (IS_LITTLE_ENDIAN && (this.cop1Registers.byteOffset & 7) === 0)
+      ? new Float64Array(this.cop1Registers.buffer, this.cop1Registers.byteOffset, 16)
+      : null;
     this.fpuConditionFlags = mipsRuntimeState.registerBank(snapshot.fpuFlags, 8, Uint8Array);
     this.fpuControlStatus = Number.isFinite(snapshot.fpuControlStatus)
       ? clamp32(snapshot.fpuControlStatus)
       : 0;
     this.memoryWords = new Map();
+    this._memPages = new Map();
+    this._dirtyMemPages = [];
     this.reservedHeapMappedBytes = state.heapMappedBytes;
     this.memoryBytes = state.memoryBytes;
     this.zeroTextWords = state.zeroTextWords;
@@ -2042,6 +3059,10 @@ class MarsEngine {
     importedDirtyWords.forEach((baseAddress) => this.syncWordCache(baseAddress));
 
     this.executionHistory = new mipsHistory.ExecutionHistory();
+    this.compiledText = null;
+    this._tracedScratchState = null;
+    this._regHexValues = new Int32Array(35);
+    this._regHexStrings = new Array(35).fill("0x00000000");
     this.activeHistoryJournal = null;
     this.activeSyscallJournal = null;
     this.activeRuntimeMemoryAccesses = null;
@@ -2699,17 +3720,17 @@ class MarsEngine {
     return mipsHistory.estimateCapturedStateBytes(state);
   }
 
-  recordMemoryChange(address, nextValue = null) {
+  recordMemoryChange(address, nextValue = null, knownPreviousByte = -1) {
     const historyJournal = this.activeHistoryJournal;
     const syscallJournal = this.activeSyscallJournal;
     if (!historyJournal && !syscallJournal) return;
 
     const addr = address >>> 0;
-    const previousByte = this.getByte(addr);
+    const previousByte = knownPreviousByte >= 0 ? (knownPreviousByte & 0xff) : this.getByte(addr);
     if (nextValue != null && previousByte === (nextValue & 0xff)) return;
-    if (historyJournal) mipsHistory.recordMemoryByte(historyJournal, addr, previousByte);
+    if (historyJournal) recordMemoryByteIntoJournal(historyJournal, addr, previousByte);
     if (syscallJournal && syscallJournal !== historyJournal) {
-      mipsHistory.recordMemoryByte(syscallJournal, addr, previousByte);
+      recordMemoryByteIntoJournal(syscallJournal, addr, previousByte);
     }
   }
 
@@ -2754,6 +3775,7 @@ class MarsEngine {
       }
       journal.openFiles.set(fd, undo);
       journal.estimatedBytes += estimatedBytes;
+      if (journal instanceof CapturedMachineState) journal.isSimple = false;
     });
   }
 
@@ -2774,6 +3796,7 @@ class MarsEngine {
       journal.estimatedBytes += mipsHistory.mapEntryBytes
         + this.estimateStringStorageBytes(name)
         + (undo.oldBytes instanceof Uint8Array ? undo.oldBytes.byteLength : 0);
+      if (journal instanceof CapturedMachineState) journal.isSimple = false;
     });
   }
 
@@ -2788,6 +3811,7 @@ class MarsEngine {
       if (journal.randomStreams.has(stream)) return;
       journal.randomStreams.set(stream, this.randomStreams.has(stream) ? this.randomStreams.get(stream) : null);
       journal.estimatedBytes += mipsHistory.mapEntryBytes;
+      if (journal instanceof CapturedMachineState) journal.isSimple = false;
     });
   }
 
@@ -2796,6 +3820,7 @@ class MarsEngine {
       if (!journal || journal.captureResources !== true || Number.isSafeInteger(journal.argsRegistry)) return;
       journal.argsRegistry = this.argsRegistry.length;
       journal.estimatedBytes += 16;
+      if (journal instanceof CapturedMachineState) journal.isSimple = false;
     });
   }
 
@@ -2815,6 +3840,7 @@ class MarsEngine {
       journal.imageHandles.set(handle, cloned ?? null);
       journal.estimatedBytes += mipsHistory.mapEntryBytes
         + this.estimateStringStorageBytes(cloned?.path);
+      if (journal instanceof CapturedMachineState) journal.isSimple = false;
     });
   }
 
@@ -3353,6 +4379,11 @@ class MarsEngine {
   }
 
   ensureMemoryWordWriteCapacity(address, numeric, cachedWord = undefined) {
+    const smcActive = this.assembled && this.settings.selfModifyingCode === true;
+    const accounted = this.getAccountedMemoryUsageBytes();
+    if (!smcActive && accounted + 4 <= this.getMaxMemoryBytes()) {
+      return undefined;
+    }
     const addr = address >>> 0;
     const word = numeric >>> 0;
     const previousWord = cachedWord === null
@@ -3361,10 +4392,10 @@ class MarsEngine {
     const heapBase = this.memoryMap.heapBase >>> 0;
     const heapLimit = this.heapPointer >>> 0;
     const hasReservedHeap = heapLimit >= heapBase;
-    const isTextAddress = this.assembled && this.settings.selfModifyingCode === true
+    const isTextAddress = smcActive
       ? createTextAddressCheck(this.memoryMap)
       : null;
-    let requested = this.getAccountedMemoryUsageBytes();
+    let requested = accounted;
     let zeroTextWordChanges;
 
     // An aligned word store replaces the whole text word, so its final value
@@ -3487,6 +4518,7 @@ class MarsEngine {
         if (journal.zeroTextWords.has(address)) continue;
         journal.zeroTextWords.set(address, this.zeroTextWords.has(address));
         journal.estimatedBytes += mipsHistory.mapEntryBytes;
+        if (journal instanceof CapturedMachineState) journal.isSimple = false;
       }
       this.setZeroTextWordPresent(address, present);
     }
@@ -3606,6 +4638,97 @@ class MarsEngine {
     }
     if (masked === 0) this.memoryBytes.delete(addr);
     else this.memoryBytes.set(addr, masked);
+    const memPages = this._memPages;
+    if (memPages !== undefined && memPages.size > 0) {
+      const page = memPages.get(addr >>> 12);
+      if (page !== undefined) {
+        const wordIdx = (addr >>> 2) & 1023;
+        page.words[wordIdx] = setWordByte(page.words[wordIdx], addr & 3, masked);
+      }
+    }
+    const compiledText = this.compiledText;
+    if (this.assembled && compiledText !== null && addr >= compiledText.base && addr < compiledText.end) {
+      const slot = (addr - compiledText.base) >>> 2;
+      compiledText.opIds[slot] = OP_FALLBACK;
+      compiledText.flags[slot] &= ~COMPILED_FLAG_VALID;
+    }
+  }
+
+  _getOrLoadMemPage(pageIdx) {
+    let memPages = this._memPages;
+    if (memPages === undefined) {
+      memPages = new Map();
+      this._memPages = memPages;
+      this._dirtyMemPages = [];
+    }
+    let page = memPages.get(pageIdx);
+    if (page !== undefined) return page;
+    if (memPages.size >= 64) {
+      this._flushDirtyMemPages();
+      memPages.clear();
+    }
+    const words = new Int32Array(1024);
+    const dirty = new Uint32Array(32);
+    const baseAddr = (pageIdx << 12) >>> 0;
+    const endAddr = (baseAddr + 4096) >>> 0;
+    const memWords = this.memoryWords;
+    if (memWords.size > 0) {
+      if (memWords.size <= 1024) {
+        memWords.forEach((value, addr) => {
+          if (addr >= baseAddr && addr < endAddr) {
+            words[(addr - baseAddr) >>> 2] = value | 0;
+          }
+        });
+      } else {
+        for (let i = 0; i < 1024; i += 1) {
+          const val = memWords.get((baseAddr + (i << 2)) >>> 0);
+          if (val !== undefined) words[i] = val | 0;
+        }
+      }
+    }
+    page = { pageIdx, baseAddr, words, dirty, hasDirty: false };
+    memPages.set(pageIdx, page);
+    return page;
+  }
+
+  _flushDirtyMemPages() {
+    const dirtyPages = this._dirtyMemPages;
+    if (!dirtyPages || dirtyPages.length === 0) return;
+    const memWords = this.memoryWords;
+    for (let p = 0; p < dirtyPages.length; p += 1) {
+      const page = dirtyPages[p];
+      if (!page.hasDirty) continue;
+      page.hasDirty = false;
+      const dirty = page.dirty;
+      const words = page.words;
+      const baseAddr = page.baseAddr;
+      for (let d = 0; d < 32; d += 1) {
+        let mask = dirty[d];
+        if (mask === 0) continue;
+        dirty[d] = 0;
+        const wordBase = d << 5;
+        while (mask !== 0) {
+          const bit = 31 - Math.clz32(mask & -mask);
+          mask &= mask - 1;
+          const wordIdx = wordBase + bit;
+          const addr = (baseAddr + (wordIdx << 2)) >>> 0;
+          const newWord = words[wordIdx] | 0;
+          const prevWordRaw = memWords.get(addr);
+          const prevWord = prevWordRaw === undefined ? 0 : (prevWordRaw | 0);
+          if (prevWord !== newWord) {
+            const newU = newWord >>> 0;
+            const prevU = prevWord >>> 0;
+            if ((newU & 0xff) !== (prevU & 0xff)) this.setByteRaw(addr, newU & 0xff);
+            if (((newU >>> 8) & 0xff) !== ((prevU >>> 8) & 0xff)) this.setByteRaw((addr + 1) >>> 0, (newU >>> 8) & 0xff);
+            if (((newU >>> 16) & 0xff) !== ((prevU >>> 16) & 0xff)) this.setByteRaw((addr + 2) >>> 0, (newU >>> 16) & 0xff);
+            if ((newU >>> 24) !== (prevU >>> 24)) this.setByteRaw((addr + 3) >>> 0, newU >>> 24);
+            if (newWord === 0) memWords.delete(addr);
+            else memWords.set(addr, newWord);
+          }
+        }
+      }
+    }
+    dirtyPages.length = 0;
   }
 
   setByte(address, value) {
@@ -3827,21 +4950,28 @@ class MarsEngine {
       }
     }
 
+    const prevWord = previousWord === undefined ? 0 : (previousWord >>> 0);
     if (this.activeHistoryJournal || this.activeSyscallJournal) {
       for (let index = 0; index < 4; index += 1) {
+        const shift = index * 8;
         const byteAddress = (addr + index) >>> 0;
-        this.recordMemoryChange(byteAddress, (word >>> (index * 8)) & 0xff);
+        this.recordMemoryChange(byteAddress, (word >>> shift) & 0xff, (prevWord >>> shift) & 0xff);
       }
     }
-    for (let index = 0; index < 4; index += 1) {
-      const byteAddress = (addr + index) >>> 0;
-      this.setByteRaw(byteAddress, (word >>> (index * 8)) & 0xff);
+    if (prevWord !== word) {
+      for (let index = 0; index < 4; index += 1) {
+        const shift = index * 8;
+        const nextByte = (word >>> shift) & 0xff;
+        if (nextByte !== ((prevWord >>> shift) & 0xff)) {
+          this.setByteRaw((addr + index) >>> 0, nextByte);
+        }
+      }
+      // The four bytes above came from this exact aligned value, so rebuilding
+      // the cache from four Map reads is redundant on every `sw`/word store.
+      const cachedWord = word | 0;
+      if (cachedWord === 0) this.memoryWords.delete(addr);
+      else this.memoryWords.set(addr, cachedWord);
     }
-    // The four bytes above came from this exact aligned value, so rebuilding
-    // the cache from four Map reads is redundant on every `sw`/word store.
-    const cachedWord = word | 0;
-    if (cachedWord === 0) this.memoryWords.delete(addr);
-    else this.memoryWords.set(addr, cachedWord);
     this.applyZeroTextWordChanges(zeroTextWordChanges);
     this.lastMemoryWriteAddress = addr;
     return word;
@@ -5399,6 +6529,8 @@ class MarsEngine {
       this.program.errors = errors;
       this.memoryBytes = new Map();
       this.memoryWords = new Map();
+      this._memPages = new Map();
+      this._dirtyMemPages = [];
       this.reservedHeapMappedBytes = 0;
       this.lastMemoryWriteAddress = null;
       this.assembled = false;
@@ -5607,6 +6739,7 @@ class MarsEngine {
       }
     };
     const unresolvedFixups = [];
+    const compiledEntries = [];
     let pass2DataDirectiveOrdinal = 0;
 
     lines.forEach((entry) => {
@@ -5706,15 +6839,19 @@ class MarsEngine {
           });
           break;
         }
-        textRows.push({
+        const addressHex = toHex(address);
+        const textRow = {
           index: textRows.length,
           address: address >>> 0,
+          addressHex,
           line: entry.lineNumber,
           source: index === 0 ? statement : "",
           basic,
           code: toHex(machineCodeWord),
           machineCodeHex: toHex(machineCodeWord)
-        });
+        };
+        textRows.push(textRow);
+        compiledEntries.push({ row: textRow, planRow, machineCodeWord });
 
         if (pass2State.segment === "text") {
           pass2State.textAddress = (pass2State.textAddress + 4) >>> 0;
@@ -5783,8 +6920,18 @@ class MarsEngine {
     }
 
     this.program.labels = labels;
+    this.program.sortedLabels = labels.size === 0
+      ? []
+      : [...labels.entries()]
+          .map(([label, address]) => ({
+            label,
+            address,
+            addressHex: toHex(address)
+          }))
+          .sort((a, b) => a.address - b.address);
     this.program.textRows = textRows;
     this.program.textRowByAddress = new Map(textRows.map((row) => [row.address >>> 0, row]));
+    this.compiledText = buildCompiledTextTable(compiledEntries, this.memoryMap.textBase >>> 0);
     this.program.warnings = warnings;
     this.program.errors = errors;
     this.lastMemoryWriteAddress = null;
@@ -5889,11 +7036,1727 @@ class MarsEngine {
     return assembled || this.hasDynamicInstruction(address);
   }
 
+  canUseCompiledExecution() {
+    return this.compiledText !== null
+      && this.step === PROTO_STEP
+      && this.executeInstruction === PROTO_EXECUTE_INSTRUCTION
+      && this.captureState === PROTO_CAPTURE_STATE
+      && this.branchTarget === PROTO_BRANCH_TARGET
+      && this.resolveLabelAddress === PROTO_RESOLVE_LABEL_ADDRESS
+      && this.resolveExecutionMemoryOperand === PROTO_RESOLVE_EXECUTION_MEMORY_OPERAND
+      && this.resolvePreparedFloatRegisterOperand === PROTO_RESOLVE_PREPARED_FLOAT_REGISTER_OPERAND
+      && this.setRegisterValue === PROTO_SET_REGISTER_VALUE
+      && this.recordIndexedUndo === PROTO_RECORD_INDEXED_UNDO
+      && this.recordMemoryChange === PROTO_RECORD_MEMORY_CHANGE
+      && this.getActiveUndoJournals === PROTO_GET_ACTIVE_UNDO_JOURNALS
+      && this.getByte === PROTO_GET_BYTE
+      && this.getBackstepHistoryPolicy === PROTO_GET_BACKSTEP_HISTORY_POLICY
+      && this.readWord === PROTO_READ_WORD
+      && this.writeWord === PROTO_WRITE_WORD
+      && this.syncWordCache === PROTO_SYNC_WORD_CACHE
+      && this.ensureMemoryWordWriteCapacity === PROTO_ENSURE_MEM_WORD_CAP
+      && this.setCop1Value === PROTO_SET_COP1_VALUE
+      && this.setConditionFlag === PROTO_SET_CONDITION_FLAG;
+  }
+
+  _execCompiledMemorySlow(opId, addr, dst, prevState, prevLastMemWrite) {
+    const regs = this.registers;
+    const cop1 = this.cop1Registers;
+    const prevHeapMapped = this.reservedHeapMappedBytes;
+    const prevLl = this.llReservationAddress;
+    const prevBitmap = this.bitmapMmioConfig;
+    this.lastMemoryWriteAddress = null;
+    let exceptionResult = null;
+    try {
+      if (opId === OP_LW) writeCompiledReg(regs, prevState, dst, this.readWord(addr));
+      else if (opId === OP_SW) this.writeWord(addr, regs[dst]);
+      else if (opId === OP_LB) writeCompiledReg(regs, prevState, dst, this.readByte(addr, true));
+      else if (opId === OP_LBU) writeCompiledReg(regs, prevState, dst, this.readByte(addr, false));
+      else if (opId === OP_SB) this.writeByte(addr, regs[dst]);
+      else if (opId === OP_LH) writeCompiledReg(regs, prevState, dst, this.readHalf(addr, true));
+      else if (opId === OP_LHU) writeCompiledReg(regs, prevState, dst, this.readHalf(addr, false));
+      else if (opId === OP_SH) this.writeHalf(addr, regs[dst]);
+      else if (opId === OP_LWC1) writeCompiledCop1(cop1, prevState, dst, this.readWord(addr));
+      else if (opId === OP_SWC1) this.writeWord(addr, cop1[dst]);
+      else if (opId === OP_LDC1) {
+        const { lowWord, highWord } = this.readDoubleWords(addr);
+        writeCompiledCop1(cop1, prevState, dst, lowWord);
+        writeCompiledCop1(cop1, prevState, dst + 1, highWord);
+      } else {
+        this.writeDoubleWords(addr, cop1[dst], cop1[dst + 1]);
+      }
+    } catch (error) {
+      const writeOp = opId === OP_SW || opId === OP_SB || opId === OP_SH || opId === OP_SWC1 || opId === OP_SDC1;
+      exceptionResult = this.raiseException(
+        writeOp ? EXCEPTION_CODES.ADDRESS_STORE : EXCEPTION_CODES.ADDRESS_LOAD,
+        error?.message ?? translateText("memory exception"),
+        addr
+      );
+    }
+    if (prevState !== null) {
+      if (prevLastMemWrite !== this.lastMemoryWriteAddress) prevState.mw = prevLastMemWrite;
+      if (prevHeapMapped !== this.reservedHeapMappedBytes) prevState.hm = prevHeapMapped;
+      if (prevLl !== this.llReservationAddress) prevState.ll = prevLl;
+      if (prevBitmap !== this.bitmapMmioConfig && !bitmapMmioConfigsEqual(prevBitmap, this.bitmapMmioConfig)) {
+        prevState.bc = cloneBitmapMmioConfig(prevBitmap);
+        prevState.estimatedBytes += 64;
+        prevState.isSimple = false;
+      }
+    }
+    return exceptionResult;
+  }
+
+  runCompiledBatch(maxBatchSteps) {
+    const ct = this.compiledText;
+    const base = ct.base;
+    const end = ct.end;
+    const opIds = ct.opIds;
+    const aArr = ct.a;
+    const bArr = ct.b;
+    const cArr = ct.c;
+    const immArr = ct.imm;
+    const targetArr = ct.target;
+    const flagsArr = ct.flags;
+    const wordsArr = ct.machineWords;
+    const rowsArr = ct.rows;
+    const regs = this.registers;
+    const cop1 = this.cop1Registers;
+    const f32 = this._cop1Float32;
+    const f64 = this._cop1Float64;
+    const fpuFlags = this.fpuConditionFlags;
+    const history = this.executionHistory;
+    const policy = this.backstepHistoryPolicy || this.getBackstepHistoryPolicy();
+    const maxBacksteps = policy.maxBacksteps;
+    const recordHistory = maxBacksteps > 0;
+    if (!recordHistory && (history.count !== 0 || history.bytes !== 0)) {
+      this.clearExecutionHistory();
+    }
+    const hasObservers = this.instructionObservers.size > 0;
+    const strictMode = this.settings?.strictMarsCompatibility === true;
+    let hasMemObs = this.memoryAccessObservers.size > 0;
+    let fastMemAllowed = !strictMode && !hasMemObs && this.activeRuntimeMemoryAccesses === null;
+    const strictEntry = getStrictMemoryRangesEntry(this.memoryMap);
+    const textStart = strictEntry.textStart;
+    const textEnd = strictEntry.textEnd;
+    const ktextStart = strictEntry.ktextStart;
+    const ktextEnd = strictEntry.ktextEnd;
+    const heapBase = this.memoryMap.heapBase >>> 0;
+    let heapLimit = this.heapPointer >>> 0;
+    const mmioBase = (this.memoryMap?.mmioBase ?? DEFAULT_MEMORY_MAP.mmioBase) >>> 0;
+    const bitmapCmdAddr = (mmioBase + BITMAP_MMIO_PROTOCOL.offsets.command) >>> 0;
+    let memHeadroom = -1;
+    let memPagesRef = this._memPages;
+    let dirtyPages = this._dirtyMemPages;
+    if (!Array.isArray(dirtyPages)) {
+      dirtyPages = [];
+      this._dirtyMemPages = dirtyPages;
+    }
+    let lastPageIdx = -1;
+    let lastPage = null;
+    let lastPageWords = null;
+
+    let histEntries = history.entries;
+    let histSizes = history.entrySizes;
+    let histHead = history.head;
+    let histCount = history.count;
+    let histCap = history.capacity;
+    let histBytes = history.bytes;
+
+    let pc = this.pc >>> 0;
+    let steps = this.steps;
+    let lastMemWrite = this.lastMemoryWriteAddress;
+    let batchExecuted = 0;
+    let lastExecutedPc = pc;
+    let lastExecutedIdx = -1;
+
+    while (batchExecuted < maxBatchSteps) {
+      if (pc < base || pc >= end || (pc & 3) !== 0) break;
+      const idx = (pc - base) >>> 2;
+      const opId = opIds[idx];
+      if (opId === OP_FALLBACK || (flagsArr[idx] & COMPILED_FLAG_VALID) === 0) break;
+
+      let prevState = null;
+      let recycled = null;
+      const iterInitialLastMemWrite = lastMemWrite;
+      if (recordHistory) {
+        if (histCount === maxBacksteps && histCap === maxBacksteps) {
+          const candidate = histEntries[histHead];
+          if (candidate !== null && candidate !== undefined && candidate.isSimple === true) {
+            recycled = candidate;
+            candidate.pc = pc;
+            candidate.steps = steps;
+            candidate.p = pc;
+            candidate.s = steps;
+            candidate.lastMemoryWriteAddress = lastMemWrite;
+            candidate.r0i = -1;
+            candidate.r0v = 0;
+            candidate.r = null;
+            if (candidate.f0i >= 0) {
+              candidate.f0i = -1;
+              candidate.f0v = 0;
+              candidate.f1i = -1;
+              candidate.f1v = 0;
+              candidate.c1 = null;
+            }
+            candidate.m0n = 0;
+            candidate.m = null;
+            candidate.memoryChanges = null;
+            candidate.h = undefined;
+            candidate.hm = undefined;
+            candidate.ll = undefined;
+            candidate.mw = undefined;
+            candidate.bc = undefined;
+            candidate.estimatedBytes = 128;
+            if (hasObservers) candidate.bitmapMmioConfig = this.bitmapMmioConfig;
+            prevState = candidate;
+          }
+        }
+        if (prevState === null) {
+          this.pc = pc;
+          this.steps = steps;
+          this.lastMemoryWriteAddress = lastMemWrite;
+          prevState = new CapturedMachineState(this, true);
+        }
+      }
+
+      const dst = aArr[idx];
+      const srcB = bArr[idx];
+      const srcC = cArr[idx];
+      const imm = immArr[idx];
+      let nextPc = (pc + 4) >>> 0;
+      let controlTransferTarget;
+      let exceptionResult = null;
+      let touchedMemory = false;
+
+      switch (opId) {
+        case OP_NOP:
+          break;
+        case OP_ADDI: {
+          const av = regs[srcB] | 0;
+          const sum = (av + imm) | 0;
+          if (((av ^ sum) & (imm ^ sum)) < 0) {
+            if (dirtyPages.length > 0) this._flushDirtyMemPages();
+            history.head = histHead;
+            history.count = histCount;
+            history.bytes = histBytes;
+            this.pc = pc;
+            this.steps = steps;
+            this.activeHistoryJournal = prevState;
+            exceptionResult = this.raiseException(EXCEPTION_CODES.OVERFLOW, translateText("arithmetic overflow"));
+          } else if (dst > 0 && regs[dst] !== sum) {
+            if (prevState !== null) {
+              prevState.r0i = dst;
+              prevState.r0v = regs[dst] | 0;
+              prevState.estimatedBytes = 144;
+            }
+            regs[dst] = sum;
+          }
+          break;
+        }
+        case OP_ADDIU:
+          if (dst > 0) {
+            const val = (regs[srcB] + imm) | 0;
+            if (regs[dst] !== val) {
+              if (prevState !== null) {
+                prevState.r0i = dst;
+                prevState.r0v = regs[dst] | 0;
+                prevState.estimatedBytes = 144;
+              }
+              regs[dst] = val;
+            }
+          }
+          break;
+        case OP_ANDI:
+          if (dst > 0) {
+            const val = regs[srcB] & imm;
+            if (regs[dst] !== val) {
+              if (prevState !== null) {
+                prevState.r0i = dst;
+                prevState.r0v = regs[dst] | 0;
+                prevState.estimatedBytes = 144;
+              }
+              regs[dst] = val;
+            }
+          }
+          break;
+        case OP_ORI:
+          if (dst > 0) {
+            const val = regs[srcB] | imm;
+            if (regs[dst] !== val) {
+              if (prevState !== null) {
+                prevState.r0i = dst;
+                prevState.r0v = regs[dst] | 0;
+                prevState.estimatedBytes = 144;
+              }
+              regs[dst] = val;
+            }
+          }
+          break;
+        case OP_XORI:
+          if (dst > 0) {
+            const val = regs[srcB] ^ imm;
+            if (regs[dst] !== val) {
+              if (prevState !== null) {
+                prevState.r0i = dst;
+                prevState.r0v = regs[dst] | 0;
+                prevState.estimatedBytes = 144;
+              }
+              regs[dst] = val;
+            }
+          }
+          break;
+        case OP_SLTI:
+          if (dst > 0) {
+            const val = (regs[srcB] | 0) < imm ? 1 : 0;
+            if (regs[dst] !== val) {
+              if (prevState !== null) {
+                prevState.r0i = dst;
+                prevState.r0v = regs[dst] | 0;
+                prevState.estimatedBytes = 144;
+              }
+              regs[dst] = val;
+            }
+          }
+          break;
+        case OP_SLTIU:
+          if (dst > 0) {
+            const val = (regs[srcB] >>> 0) < (imm >>> 0) ? 1 : 0;
+            if (regs[dst] !== val) {
+              if (prevState !== null) {
+                prevState.r0i = dst;
+                prevState.r0v = regs[dst] | 0;
+                prevState.estimatedBytes = 144;
+              }
+              regs[dst] = val;
+            }
+          }
+          break;
+        case OP_LUI:
+          if (dst > 0 && regs[dst] !== imm) {
+            if (prevState !== null) {
+              prevState.r0i = dst;
+              prevState.r0v = regs[dst] | 0;
+              prevState.estimatedBytes = 144;
+            }
+            regs[dst] = imm;
+          }
+          break;
+        case OP_ADD: {
+          const av = regs[srcB] | 0;
+          const bv = regs[srcC] | 0;
+          const sum = (av + bv) | 0;
+          if (((av ^ sum) & (bv ^ sum)) < 0) {
+            if (dirtyPages.length > 0) this._flushDirtyMemPages();
+            history.head = histHead;
+            history.count = histCount;
+            history.bytes = histBytes;
+            this.pc = pc;
+            this.steps = steps;
+            this.activeHistoryJournal = prevState;
+            exceptionResult = this.raiseException(EXCEPTION_CODES.OVERFLOW, translateText("arithmetic overflow"));
+          } else if (dst > 0 && regs[dst] !== sum) {
+            if (prevState !== null) {
+              prevState.r0i = dst;
+              prevState.r0v = regs[dst] | 0;
+              prevState.estimatedBytes = 144;
+            }
+            regs[dst] = sum;
+          }
+          break;
+        }
+        case OP_ADDU:
+          if (dst > 0) {
+            const val = (regs[srcB] + regs[srcC]) | 0;
+            if (regs[dst] !== val) {
+              if (prevState !== null) {
+                prevState.r0i = dst;
+                prevState.r0v = regs[dst] | 0;
+                prevState.estimatedBytes = 144;
+              }
+              regs[dst] = val;
+            }
+          }
+          break;
+        case OP_SUB: {
+          const av = regs[srcB] | 0;
+          const bv = regs[srcC] | 0;
+          const diff = (av - bv) | 0;
+          if (((av ^ bv) & (av ^ diff)) < 0) {
+            if (dirtyPages.length > 0) this._flushDirtyMemPages();
+            history.head = histHead;
+            history.count = histCount;
+            history.bytes = histBytes;
+            this.pc = pc;
+            this.steps = steps;
+            this.activeHistoryJournal = prevState;
+            exceptionResult = this.raiseException(EXCEPTION_CODES.OVERFLOW, translateText("arithmetic overflow"));
+          } else if (dst > 0 && regs[dst] !== diff) {
+            if (prevState !== null) {
+              prevState.r0i = dst;
+              prevState.r0v = regs[dst] | 0;
+              prevState.estimatedBytes = 144;
+            }
+            regs[dst] = diff;
+          }
+          break;
+        }
+        case OP_SUBU:
+          if (dst > 0) {
+            const val = (regs[srcB] - regs[srcC]) | 0;
+            if (regs[dst] !== val) {
+              if (prevState !== null) {
+                prevState.r0i = dst;
+                prevState.r0v = regs[dst] | 0;
+                prevState.estimatedBytes = 144;
+              }
+              regs[dst] = val;
+            }
+          }
+          break;
+        case OP_AND:
+          if (dst > 0) {
+            const val = regs[srcB] & regs[srcC];
+            if (regs[dst] !== val) {
+              if (prevState !== null) {
+                prevState.r0i = dst;
+                prevState.r0v = regs[dst] | 0;
+                prevState.estimatedBytes = 144;
+              }
+              regs[dst] = val;
+            }
+          }
+          break;
+        case OP_OR:
+          if (dst > 0) {
+            const val = regs[srcB] | regs[srcC];
+            if (regs[dst] !== val) {
+              if (prevState !== null) {
+                prevState.r0i = dst;
+                prevState.r0v = regs[dst] | 0;
+                prevState.estimatedBytes = 144;
+              }
+              regs[dst] = val;
+            }
+          }
+          break;
+        case OP_XOR:
+          if (dst > 0) {
+            const val = regs[srcB] ^ regs[srcC];
+            if (regs[dst] !== val) {
+              if (prevState !== null) {
+                prevState.r0i = dst;
+                prevState.r0v = regs[dst] | 0;
+                prevState.estimatedBytes = 144;
+              }
+              regs[dst] = val;
+            }
+          }
+          break;
+        case OP_NOR:
+          if (dst > 0) {
+            const val = ~(regs[srcB] | regs[srcC]);
+            if (regs[dst] !== val) {
+              if (prevState !== null) {
+                prevState.r0i = dst;
+                prevState.r0v = regs[dst] | 0;
+                prevState.estimatedBytes = 144;
+              }
+              regs[dst] = val;
+            }
+          }
+          break;
+        case OP_SLT:
+          if (dst > 0) {
+            const val = (regs[srcB] | 0) < (regs[srcC] | 0) ? 1 : 0;
+            if (regs[dst] !== val) {
+              if (prevState !== null) {
+                prevState.r0i = dst;
+                prevState.r0v = regs[dst] | 0;
+                prevState.estimatedBytes = 144;
+              }
+              regs[dst] = val;
+            }
+          }
+          break;
+        case OP_SLTU:
+          if (dst > 0) {
+            const val = (regs[srcB] >>> 0) < (regs[srcC] >>> 0) ? 1 : 0;
+            if (regs[dst] !== val) {
+              if (prevState !== null) {
+                prevState.r0i = dst;
+                prevState.r0v = regs[dst] | 0;
+                prevState.estimatedBytes = 144;
+              }
+              regs[dst] = val;
+            }
+          }
+          break;
+        case OP_MUL: {
+          const av = regs[srcB] | 0;
+          const bv = regs[srcC] | 0;
+          const lo = Math.imul(av, bv);
+          writeCompiledReg(regs, prevState, 32, mulSignedHi32(av, bv));
+          writeCompiledReg(regs, prevState, 33, lo);
+          writeCompiledReg(regs, prevState, dst, lo);
+          break;
+        }
+        case OP_MOVN:
+          if ((regs[srcC] | 0) !== 0) writeCompiledReg(regs, prevState, dst, regs[srcB]);
+          break;
+        case OP_MOVZ:
+          if ((regs[srcC] | 0) === 0) writeCompiledReg(regs, prevState, dst, regs[srcB]);
+          break;
+        case OP_CLZ:
+          writeCompiledReg(regs, prevState, dst, Math.clz32(regs[srcB] >>> 0));
+          break;
+        case OP_CLO:
+          writeCompiledReg(regs, prevState, dst, Math.clz32(~(regs[srcB] >>> 0)));
+          break;
+        case OP_SLL:
+          if (dst > 0) {
+            const val = (regs[srcB] << imm) | 0;
+            if (regs[dst] !== val) {
+              if (prevState !== null) {
+                prevState.r0i = dst;
+                prevState.r0v = regs[dst] | 0;
+                prevState.estimatedBytes = 144;
+              }
+              regs[dst] = val;
+            }
+          }
+          break;
+        case OP_SRL:
+          if (dst > 0) {
+            const val = (regs[srcB] >>> imm) | 0;
+            if (regs[dst] !== val) {
+              if (prevState !== null) {
+                prevState.r0i = dst;
+                prevState.r0v = regs[dst] | 0;
+                prevState.estimatedBytes = 144;
+              }
+              regs[dst] = val;
+            }
+          }
+          break;
+        case OP_SRA:
+          if (dst > 0) {
+            const val = regs[srcB] >> imm;
+            if (regs[dst] !== val) {
+              if (prevState !== null) {
+                prevState.r0i = dst;
+                prevState.r0v = regs[dst] | 0;
+                prevState.estimatedBytes = 144;
+              }
+              regs[dst] = val;
+            }
+          }
+          break;
+        case OP_SLLV:
+          writeCompiledReg(regs, prevState, dst, (regs[srcB] << (regs[srcC] & 0x1f)) | 0);
+          break;
+        case OP_SRLV:
+          writeCompiledReg(regs, prevState, dst, (regs[srcB] >>> (regs[srcC] & 0x1f)) | 0);
+          break;
+        case OP_SRAV:
+          writeCompiledReg(regs, prevState, dst, regs[srcB] >> (regs[srcC] & 0x1f));
+          break;
+        case OP_BEQ:
+          if (regs[dst] === regs[srcB]) {
+            controlTransferTarget = targetArr[idx];
+            nextPc = controlTransferTarget;
+          }
+          break;
+        case OP_BNE:
+          if (regs[dst] !== regs[srcB]) {
+            controlTransferTarget = targetArr[idx];
+            nextPc = controlTransferTarget;
+          }
+          break;
+        case OP_BGTZ:
+          if ((regs[dst] | 0) > 0) {
+            controlTransferTarget = targetArr[idx];
+            nextPc = controlTransferTarget;
+          }
+          break;
+        case OP_BLEZ:
+          if ((regs[dst] | 0) <= 0) {
+            controlTransferTarget = targetArr[idx];
+            nextPc = controlTransferTarget;
+          }
+          break;
+        case OP_BLTZ:
+          if ((regs[dst] | 0) < 0) {
+            controlTransferTarget = targetArr[idx];
+            nextPc = controlTransferTarget;
+          }
+          break;
+        case OP_BGEZ:
+          if ((regs[dst] | 0) >= 0) {
+            controlTransferTarget = targetArr[idx];
+            nextPc = controlTransferTarget;
+          }
+          break;
+        case OP_J:
+          controlTransferTarget = targetArr[idx];
+          nextPc = controlTransferTarget;
+          break;
+        case OP_JAL: {
+          const link = (pc + 4) | 0;
+          if (regs[31] !== link) {
+            if (prevState !== null) {
+              prevState.r0i = 31;
+              prevState.r0v = regs[31] | 0;
+              prevState.estimatedBytes = 144;
+            }
+            regs[31] = link;
+          }
+          controlTransferTarget = targetArr[idx];
+          nextPc = controlTransferTarget;
+          break;
+        }
+        case OP_JR:
+          controlTransferTarget = regs[srcB] >>> 0;
+          nextPc = controlTransferTarget;
+          break;
+        case OP_JALR:
+          controlTransferTarget = regs[srcB] >>> 0;
+          writeCompiledReg(regs, prevState, dst, (pc + 4) | 0);
+          nextPc = controlTransferTarget;
+          break;
+        case OP_LW:
+        case OP_SW:
+        case OP_LB:
+        case OP_LBU:
+        case OP_SB:
+        case OP_LH:
+        case OP_LHU:
+        case OP_SH:
+        case OP_LWC1:
+        case OP_SWC1:
+        case OP_LDC1:
+        case OP_SDC1: {
+          const addr = ((flagsArr[idx] & COMPILED_FLAG_ABS_ADDR) !== 0
+            ? targetArr[idx]
+            : ((regs[srcB] + imm) >>> 0)) >>> 0;
+          if (fastMemAllowed) {
+            if (opId === OP_LW || opId === OP_LWC1) {
+              if ((addr & 3) === 0) {
+                const pageIdx = addr >>> 12;
+                if (pageIdx !== lastPageIdx) {
+                  lastPage = this._getOrLoadMemPage(pageIdx);
+                  lastPageIdx = pageIdx;
+                  lastPageWords = lastPage.words;
+                }
+                const wordVal = lastPageWords[(addr >>> 2) & 1023] | 0;
+                if (opId === OP_LW) writeCompiledReg(regs, prevState, dst, wordVal);
+                else writeCompiledCop1(cop1, prevState, dst, wordVal);
+                break;
+              }
+            } else if (opId === OP_SW || opId === OP_SWC1) {
+              const inHeap = addr >= heapBase && addr <= 0xfffffffb && (addr + 4) <= heapLimit;
+              const outHeap = addr <= 0xfffffffb && ((addr + 4) <= heapBase || addr >= heapLimit);
+              if (!inHeap && outHeap && memHeadroom < 0) {
+                memHeadroom = this.getMaxMemoryBytes() - this.getAccountedMemoryUsageBytes();
+              }
+              if (
+                (addr & 3) === 0
+                && addr !== bitmapCmdAddr
+                && this.llReservationAddress === null
+                && addr <= 0xfffffffb
+                && (addr + 4 <= textStart || addr >= textEnd)
+                && (addr + 4 <= ktextStart || addr >= ktextEnd)
+                && (inHeap || (outHeap && memHeadroom >= 4))
+              ) {
+                const pageIdx = addr >>> 12;
+                if (pageIdx !== lastPageIdx) {
+                  lastPage = this._getOrLoadMemPage(pageIdx);
+                  lastPageIdx = pageIdx;
+                  lastPageWords = lastPage.words;
+                }
+                const wordIdx = (addr >>> 2) & 1023;
+                const oldWord = lastPageWords[wordIdx] | 0;
+                const writeVal = (opId === OP_SW ? regs[dst] : cop1[dst]) | 0;
+                if (oldWord !== writeVal) {
+                  if (prevState !== null) {
+                    recordWordDeltaToJournal(prevState, addr, oldWord >>> 0, writeVal >>> 0);
+                  }
+                  lastPageWords[wordIdx] = writeVal;
+                  const dirtyIdx = wordIdx >>> 5;
+                  const dirtyBit = 1 << (wordIdx & 31);
+                  if ((lastPage.dirty[dirtyIdx] & dirtyBit) === 0) {
+                    lastPage.dirty[dirtyIdx] |= dirtyBit;
+                    if (!lastPage.hasDirty) {
+                      lastPage.hasDirty = true;
+                      dirtyPages.push(lastPage);
+                    }
+                  }
+                  if (!inHeap) {
+                    const oldU = oldWord >>> 0;
+                    const newU = writeVal >>> 0;
+                    if (((oldU & 0xff) === 0) !== ((newU & 0xff) === 0)) memHeadroom -= (newU & 0xff) !== 0 ? 1 : -1;
+                    if (((oldU & 0xff00) === 0) !== ((newU & 0xff00) === 0)) memHeadroom -= (newU & 0xff00) !== 0 ? 1 : -1;
+                    if (((oldU & 0xff0000) === 0) !== ((newU & 0xff0000) === 0)) memHeadroom -= (newU & 0xff0000) !== 0 ? 1 : -1;
+                    if (((oldU & 0xff000000) === 0) !== ((newU & 0xff000000) === 0)) memHeadroom -= (newU & 0xff000000) !== 0 ? 1 : -1;
+                  }
+                }
+                touchedMemory = true;
+                lastMemWrite = addr;
+                if (prevState !== null && iterInitialLastMemWrite !== lastMemWrite) prevState.mw = iterInitialLastMemWrite;
+                break;
+              }
+            } else if (opId === OP_LB || opId === OP_LBU) {
+              const pageIdx = addr >>> 12;
+              if (pageIdx !== lastPageIdx) {
+                lastPage = this._getOrLoadMemPage(pageIdx);
+                lastPageIdx = pageIdx;
+                lastPageWords = lastPage.words;
+              }
+              const b = (lastPageWords[(addr >>> 2) & 1023] >>> ((addr & 3) << 3)) & 0xff;
+              writeCompiledReg(regs, prevState, dst, opId === OP_LB ? ((b << 24) >> 24) : b);
+              break;
+            } else if (opId === OP_LH || opId === OP_LHU) {
+              if ((addr & 1) === 0) {
+                const pageIdx = addr >>> 12;
+                if (pageIdx !== lastPageIdx) {
+                  lastPage = this._getOrLoadMemPage(pageIdx);
+                  lastPageIdx = pageIdx;
+                  lastPageWords = lastPage.words;
+                }
+                const h = (lastPageWords[(addr >>> 2) & 1023] >>> ((addr & 2) << 3)) & 0xffff;
+                writeCompiledReg(regs, prevState, dst, opId === OP_LH ? ((h << 16) >> 16) : h);
+                break;
+              }
+            } else if (opId === OP_LDC1) {
+              if ((addr & 7) === 0 && (addr & 4095) <= 4088) {
+                const pageIdx = addr >>> 12;
+                if (pageIdx !== lastPageIdx) {
+                  lastPage = this._getOrLoadMemPage(pageIdx);
+                  lastPageIdx = pageIdx;
+                  lastPageWords = lastPage.words;
+                }
+                const wordIdx = (addr >>> 2) & 1023;
+                writeCompiledCop1(cop1, prevState, dst, lastPageWords[wordIdx]);
+                writeCompiledCop1(cop1, prevState, dst + 1, lastPageWords[wordIdx + 1]);
+                break;
+              }
+            }
+          }
+          if (dirtyPages.length > 0) this._flushDirtyMemPages();
+          history.head = histHead;
+          history.count = histCount;
+          history.bytes = histBytes;
+          touchedMemory = true;
+          this.pc = pc;
+          this.steps = steps;
+          this.activeHistoryJournal = prevState;
+          exceptionResult = this._execCompiledMemorySlow(opId, addr, dst, prevState, lastMemWrite);
+          lastMemWrite = this.lastMemoryWriteAddress;
+          memHeadroom = -1;
+          heapLimit = this.heapPointer >>> 0;
+          if (this._memPages !== memPagesRef) {
+            memPagesRef = this._memPages;
+            lastPageIdx = -1;
+            lastPage = null;
+            lastPageWords = null;
+          }
+          break;
+        }
+        case OP_BC1T:
+          if (fpuFlags[dst & 7] !== 0) {
+            controlTransferTarget = targetArr[idx];
+            nextPc = controlTransferTarget;
+          }
+          break;
+        case OP_BC1F:
+          if (fpuFlags[dst & 7] === 0) {
+            controlTransferTarget = targetArr[idx];
+            nextPc = controlTransferTarget;
+          }
+          break;
+        default:
+          if (opId >= OP_MFC1) {
+            execCompiledFpuOp(opId, dst, srcB, srcC, regs, cop1, f32, f64, fpuFlags, prevState);
+          }
+          break;
+        case OP_MFHI:
+          writeCompiledReg(regs, prevState, dst, regs[32]);
+          break;
+        case OP_MFLO:
+          writeCompiledReg(regs, prevState, dst, regs[33]);
+          break;
+        case OP_MTHI:
+          writeCompiledReg(regs, prevState, 32, regs[srcB]);
+          break;
+        case OP_MTLO:
+          writeCompiledReg(regs, prevState, 33, regs[srcB]);
+          break;
+        case OP_MULT: {
+          const av = regs[dst] | 0;
+          const bv = regs[srcB] | 0;
+          writeCompiledReg(regs, prevState, 32, mulSignedHi32(av, bv));
+          writeCompiledReg(regs, prevState, 33, Math.imul(av, bv));
+          break;
+        }
+        case OP_MULTU: {
+          const av = regs[dst] | 0;
+          const bv = regs[srcB] | 0;
+          writeCompiledReg(regs, prevState, 32, mulUnsignedHi32(av, bv));
+          writeCompiledReg(regs, prevState, 33, Math.imul(av, bv));
+          break;
+        }
+        case OP_DIV: {
+          const bv = regs[srcB] | 0;
+          if (bv !== 0) {
+            const av = regs[dst] | 0;
+            writeCompiledReg(regs, prevState, 33, divSignedQuot32(av, bv));
+            writeCompiledReg(regs, prevState, 32, divSignedRem32(av, bv));
+          }
+          break;
+        }
+        case OP_DIVU: {
+          const bv = regs[srcB] >>> 0;
+          if (bv !== 0) {
+            const av = regs[dst] >>> 0;
+            writeCompiledReg(regs, prevState, 33, divUnsignedQuot32(av, bv));
+            writeCompiledReg(regs, prevState, 32, divUnsignedRem32(av, bv));
+          }
+          break;
+        }
+      }
+
+      if (!touchedMemory && lastMemWrite !== null) {
+        if (prevState !== null) prevState.mw = lastMemWrite;
+        lastMemWrite = null;
+      }
+
+      if (regs[0] !== 0) regs[0] = 0;
+      steps += 1;
+      lastExecutedPc = pc;
+      lastExecutedIdx = idx;
+
+      if (exceptionResult !== null) {
+        if (dirtyPages.length > 0) this._flushDirtyMemPages();
+        history.head = histHead;
+        history.count = histCount;
+        history.bytes = histBytes;
+        this.delayedBranchTarget = null;
+        this.delayedBranchAddress = null;
+        if (typeof exceptionResult.nextPc === "number") nextPc = exceptionResult.nextPc >>> 0;
+        if (exceptionResult.halt) this.halted = true;
+        this.pc = nextPc >>> 0;
+        this.steps = steps;
+        this.lastMemoryWriteAddress = lastMemWrite;
+        if (hasObservers) {
+          let statement = ct.statements[idx];
+          if (statement === undefined) {
+            statement = decodeInstructionWordToStatement(wordsArr[idx], pc) ?? "";
+            ct.statements[idx] = statement;
+          }
+          this.notifyInstructionObservers({
+            type: "instruction",
+            executedAddress: pc,
+            executedInstruction: statement,
+            controlTransferTarget,
+            controlTransferPending: false,
+            machineWord: wordsArr[idx],
+            exception: exceptionResult.exception === true,
+            interrupt: false,
+            haltReason: exceptionResult.haltReason
+          });
+        }
+        if (prevState !== null) {
+          const finalized = this.finalizeCapturedState(prevState);
+          if (recycled !== null) history.commitRecycledSlot(finalized, maxBacksteps);
+          else history.record(finalized, maxBacksteps);
+        }
+        this.activeHistoryJournal = null;
+        const resultObj = {
+          ok: true,
+          done: this.halted,
+          exception: exceptionResult.exception === true,
+          haltReason: exceptionResult.haltReason,
+          executedAddress: pc,
+          message: exceptionResult.message
+        };
+        if (exceptionResult.faultGroup) {
+          resultObj.faultGroup = exceptionResult.faultGroup;
+          resultObj.faultDetail = exceptionResult.faultDetail;
+        }
+        if (this.halted || exceptionResult.haltReason) {
+          return { executed: batchExecuted, stopped: true, lastResult: resultObj };
+        }
+        return { executed: batchExecuted + 1, stopped: false, lastResult: resultObj };
+      }
+
+      if (this.delayedBranchTarget !== null || this.delayedBranchAddress !== null) {
+        this.delayedBranchTarget = null;
+        this.delayedBranchAddress = null;
+      }
+
+      if ((nextPc & 3) !== 0) {
+        if (dirtyPages.length > 0) this._flushDirtyMemPages();
+        history.head = histHead;
+        history.count = histCount;
+        history.bytes = histBytes;
+        this.pc = nextPc >>> 0;
+        this.steps = steps;
+        this.lastMemoryWriteAddress = lastMemWrite;
+        this.activeHistoryJournal = prevState;
+        const fetchException = this.raiseException(
+          EXCEPTION_CODES.ADDRESS_LOAD,
+          translateText("Address not aligned on word boundary: {address}", { address: toHex(nextPc >>> 0) }),
+          nextPc >>> 0,
+          "run_instruction_fetch"
+        );
+        this.delayedBranchTarget = null;
+        this.delayedBranchAddress = null;
+        if (typeof fetchException.nextPc === "number") this.pc = fetchException.nextPc >>> 0;
+        if (fetchException.halt) this.halted = true;
+        if (hasObservers) {
+          let statement = ct.statements[idx];
+          if (statement === undefined) {
+            statement = decodeInstructionWordToStatement(wordsArr[idx], pc) ?? "";
+            ct.statements[idx] = statement;
+          }
+          this.notifyInstructionObservers({
+            type: "instruction",
+            executedAddress: pc,
+            executedInstruction: statement,
+            controlTransferTarget,
+            controlTransferPending: false,
+            machineWord: wordsArr[idx],
+            exception: fetchException.exception === true,
+            interrupt: false,
+            haltReason: fetchException.haltReason
+          });
+        }
+        if (prevState !== null) {
+          const finalized = this.finalizeCapturedState(prevState);
+          if (recycled !== null) history.commitRecycledSlot(finalized, maxBacksteps);
+          else history.record(finalized, maxBacksteps);
+        }
+        this.activeHistoryJournal = null;
+        const resultObj = {
+          ok: true,
+          done: this.halted,
+          exception: fetchException.exception === true,
+          haltReason: fetchException.haltReason,
+          executedAddress: pc,
+          message: fetchException.message
+        };
+        if (fetchException.faultGroup) {
+          resultObj.faultGroup = fetchException.faultGroup;
+          resultObj.faultDetail = fetchException.faultDetail;
+        }
+        if (this.halted || fetchException.haltReason) {
+          return { executed: batchExecuted, stopped: true, lastResult: resultObj };
+        }
+        return { executed: batchExecuted + 1, stopped: false, lastResult: resultObj };
+      }
+
+      const inBounds = nextPc >= base && nextPc < end;
+      const hasNext = inBounds
+        ? ((flagsArr[(nextPc - base) >>> 2] & COMPILED_FLAG_VALID) !== 0)
+        : this.hasInstructionAt(nextPc);
+      if (!hasNext) {
+        if (dirtyPages.length > 0) this._flushDirtyMemPages();
+        history.head = histHead;
+        history.count = histCount;
+        history.bytes = histBytes;
+        this.halted = true;
+        if (prevState !== null) prevState.h = false;
+        this.pc = nextPc;
+        this.steps = steps;
+        this.lastMemoryWriteAddress = lastMemWrite;
+        if (hasObservers) {
+          let statement = ct.statements[idx];
+          if (statement === undefined) {
+            statement = decodeInstructionWordToStatement(wordsArr[idx], pc) ?? "";
+            ct.statements[idx] = statement;
+          }
+          this.notifyInstructionObservers({
+            type: "instruction",
+            executedAddress: pc,
+            executedInstruction: statement,
+            controlTransferTarget,
+            controlTransferPending: false,
+            machineWord: wordsArr[idx],
+            exception: false,
+            interrupt: false,
+            haltReason: "cliff"
+          }, true);
+        }
+        if (prevState !== null) {
+          if (recycled !== null) {
+            history.commitRecycledSlot(prevState, maxBacksteps);
+          } else {
+            prevState.p = pc;
+            prevState.s = steps - 1;
+            history.record(prevState, maxBacksteps);
+          }
+        }
+        this.activeHistoryJournal = null;
+        return {
+          executed: batchExecuted,
+          stopped: true,
+          lastResult: {
+            ok: true,
+            done: true,
+            exception: false,
+            haltReason: "cliff",
+            executedAddress: pc,
+            message: translateText("Program completed.")
+          }
+        };
+      }
+
+      if (hasObservers) {
+        if (dirtyPages.length > 0) this._flushDirtyMemPages();
+        history.head = histHead;
+        history.count = histCount;
+        history.bytes = histBytes;
+        this.pc = nextPc;
+        this.steps = steps;
+        this.lastMemoryWriteAddress = lastMemWrite;
+        this.activeHistoryJournal = prevState;
+        const preObsFpu = this.fpuControlStatus | 0;
+        const preObsHeap = this.heapPointer >>> 0;
+        const preObsHeapMapped = this.reservedHeapMappedBytes;
+        const preObsLl = this.llReservationAddress;
+        const preObsBitmap = this.bitmapMmioConfig;
+        const preObsStdin = this.stdinClosed;
+        const preObsNextImg = this.nextImageHandleId | 0;
+        let statement = ct.statements[idx];
+        if (statement === undefined) {
+          statement = decodeInstructionWordToStatement(wordsArr[idx], pc) ?? "";
+          ct.statements[idx] = statement;
+        }
+        this.notifyInstructionObservers({
+          type: "instruction",
+          executedAddress: pc,
+          executedInstruction: statement,
+          controlTransferTarget,
+          controlTransferPending: false,
+          machineWord: wordsArr[idx],
+          exception: false,
+          interrupt: false,
+          haltReason: undefined
+        }, true);
+        if (prevState !== null) {
+          if (
+            recycled !== null
+            && prevState.isSimple === true
+            && !this.halted
+            && (this.fpuControlStatus | 0) === preObsFpu
+            && (this.heapPointer >>> 0) === preObsHeap
+            && this.reservedHeapMappedBytes === preObsHeapMapped
+            && this.llReservationAddress === preObsLl
+            && this.bitmapMmioConfig === preObsBitmap
+            && this.pendingExternalInterrupt === 0
+            && this.stdinClosed === preObsStdin
+            && (this.nextImageHandleId | 0) === preObsNextImg
+            && this.delayedBranchTarget === null
+            && this.delayedBranchAddress === null
+            && prevState.openFiles === null
+            && prevState.virtualFileSystem === null
+            && prevState.randomStreams === null
+            && prevState.argsRegistry === null
+            && prevState.imageHandles === null
+            && prevState.memoryChanges === null
+          ) {
+            if (iterInitialLastMemWrite !== this.lastMemoryWriteAddress) prevState.mw = iterInitialLastMemWrite;
+            prevState.bitmapMmioConfig = null;
+            if (history.count === maxBacksteps && history.capacity === maxBacksteps && history.entries[history.head] === prevState) {
+              const head = history.head;
+              const size = prevState.estimatedBytes;
+              const evictedSize = history.entrySizes[head] || 0;
+              history.entrySizes[head] = size;
+              const nextHead = head + 1;
+              history.head = nextHead === maxBacksteps ? 0 : nextHead;
+              const nextBytes = history.bytes - evictedSize;
+              history.bytes = (nextBytes > 0 ? nextBytes : 0) + size;
+            } else {
+              history.commitRecycledSlot(prevState, maxBacksteps);
+            }
+          } else {
+            const finalized = this.finalizeCapturedState(prevState);
+            if (recycled !== null) history.commitRecycledSlot(finalized, maxBacksteps);
+            else this.pushExecutionHistory(finalized);
+          }
+        }
+        this.activeHistoryJournal = null;
+        histEntries = history.entries;
+        histSizes = history.entrySizes;
+        histHead = history.head;
+        histCount = history.count;
+        histCap = history.capacity;
+        histBytes = history.bytes;
+        pc = this.pc >>> 0;
+        steps = this.steps;
+        lastMemWrite = this.lastMemoryWriteAddress;
+        hasMemObs = this.memoryAccessObservers.size > 0;
+        fastMemAllowed = !strictMode && !hasMemObs && this.activeRuntimeMemoryAccesses === null;
+        heapLimit = this.heapPointer >>> 0;
+        memHeadroom = -1;
+        if (this._memPages !== memPagesRef) {
+          memPagesRef = this._memPages;
+          lastPageIdx = -1;
+          lastPage = null;
+          lastPageWords = null;
+        }
+        batchExecuted += 1;
+        if (
+          this.halted
+          || this.pendingExternalInterrupt !== 0
+          || (this.breakpointsEnabled !== false && this.breakpoints.size > 0)
+          || this.settings.delayedBranching === true
+          || this.settings.selfModifyingCode === true
+          || this.instructionObservers.size === 0
+        ) {
+          break;
+        }
+      } else {
+        if (prevState !== null) {
+          if (recycled !== null && histCount === maxBacksteps && histCap === maxBacksteps && histEntries[histHead] === recycled) {
+            const size = recycled.estimatedBytes;
+            const evictedSize = histSizes[histHead] || 0;
+            histSizes[histHead] = size;
+            const nextHead = histHead + 1;
+            histHead = nextHead === maxBacksteps ? 0 : nextHead;
+            const nextBytes = histBytes - evictedSize;
+            histBytes = (nextBytes > 0 ? nextBytes : 0) + size;
+          } else {
+            history.head = histHead;
+            history.count = histCount;
+            history.bytes = histBytes;
+            if (recycled === null) {
+              prevState.p = pc;
+              prevState.s = steps - 1;
+              history.record(prevState, maxBacksteps);
+            } else {
+              history.commitRecycledSlot(prevState, maxBacksteps);
+            }
+            histEntries = history.entries;
+            histSizes = history.entrySizes;
+            histHead = history.head;
+            histCount = history.count;
+            histCap = history.capacity;
+            histBytes = history.bytes;
+          }
+        }
+        pc = nextPc;
+        batchExecuted += 1;
+      }
+    }
+
+    if (dirtyPages.length > 0) this._flushDirtyMemPages();
+    history.head = histHead;
+    history.count = histCount;
+    history.bytes = histBytes;
+    this.pc = pc;
+    this.steps = steps;
+    this.lastMemoryWriteAddress = lastMemWrite;
+    this.activeHistoryJournal = null;
+    return {
+      executed: batchExecuted,
+      stopped: this.halted,
+      lastResult: lastExecutedIdx >= 0
+        ? {
+            ok: true,
+            done: this.halted,
+            exception: false,
+            haltReason: undefined,
+            executedAddress: lastExecutedPc,
+            messageCode: rowsArr[lastExecutedIdx] ? "executed-line" : undefined,
+            message: ""
+          }
+        : null
+    };
+  }
+
+  runFastSlice(timeBudgetMs = 6, nowFn = null, chunkSteps = 2048) {
+    if (
+      !this.assembled
+      || this.halted
+      || this.pendingExternalInterrupt !== 0
+      || (this.breakpointsEnabled !== false && this.breakpoints.size > 0)
+      || this.settings.delayedBranching === true
+      || this.settings.selfModifyingCode === true
+      || !this.canUseCompiledExecution()
+    ) {
+      return null;
+    }
+    const ct = this.compiledText;
+    const startPc = this.pc >>> 0;
+    if (startPc < ct.base || startPc >= ct.end || (startPc & 3) !== 0) return null;
+    const startIdx = (startPc - ct.base) >>> 2;
+    if ((ct.flags[startIdx] & COMPILED_FLAG_VALID) === 0 || ct.opIds[startIdx] === OP_FALLBACK) return null;
+
+    const hasClock = typeof nowFn === "function";
+    const startedAt = hasClock ? nowFn() : 0;
+    const budget = Number.isFinite(timeBudgetMs) && timeBudgetMs > 0 ? timeBudgetMs : 6;
+    const chunk = Math.max(1, chunkSteps | 0);
+    let totalExecuted = 0;
+    let lastResult = null;
+    let sliceLastMemWrite = null;
+
+    while (totalExecuted < MAX_ENGINE_GO_STEPS) {
+      const remaining = MAX_ENGINE_GO_STEPS - totalExecuted;
+      const batch = this.runCompiledBatch(chunk < remaining ? chunk : remaining);
+      totalExecuted += batch.executed;
+      if (this.lastMemoryWriteAddress != null) sliceLastMemWrite = this.lastMemoryWriteAddress >>> 0;
+      if (batch.lastResult) lastResult = batch.lastResult;
+      if (batch.stopped || batch.executed === 0) break;
+      if (hasClock && (nowFn() - startedAt) >= budget) break;
+      if (
+        !this.assembled
+        || this.halted
+        || this.pendingExternalInterrupt !== 0
+        || (this.breakpointsEnabled !== false && this.breakpoints.size > 0)
+        || this.settings.delayedBranching === true
+        || this.settings.selfModifyingCode === true
+      ) {
+        break;
+      }
+    }
+
+    return {
+      executed: totalExecuted,
+      stopped: this.halted || lastResult?.done === true || lastResult?.haltReason != null,
+      lastResult,
+      lastMemoryWriteAddress: sliceLastMemWrite
+    };
+  }
+
+  stepCompiledHotPath(currentPc, includeMessage, deferMessage, includeRuntimeEvent = false) {
+    const ct = this.compiledText;
+    const idx = (currentPc - ct.base) >>> 2;
+    const opId = ct.opIds[idx];
+    const machineWord = ct.machineWords[idx];
+    const row = ct.rows[idx];
+    this.breakpointResumeAddress = null;
+
+    const history = this.executionHistory;
+    const policy = this.backstepHistoryPolicy || this.getBackstepHistoryPolicy();
+    const maxBacksteps = policy.maxBacksteps;
+    const stepBefore = this.steps;
+    const hasObservers = this.instructionObservers.size > 0;
+    const canRecycle = maxBacksteps > 0 && !hasObservers && this.settings.selfModifyingCode !== true;
+    let prevState = null;
+    let recycled = null;
+    if (maxBacksteps > 0) {
+      recycled = canRecycle ? history.acquireRecycledSlot(maxBacksteps) : null;
+      if (recycled !== null) {
+        recycled.resetSimple(currentPc, stepBefore, this.lastMemoryWriteAddress);
+        prevState = recycled;
+      } else {
+        prevState = new CapturedMachineState(this, true);
+      }
+    } else {
+      if (history.count !== 0 || history.bytes !== 0) this.clearExecutionHistory();
+      if (includeRuntimeEvent) {
+        let scratch = this._tracedScratchState;
+        if (scratch === null) {
+          scratch = new CapturedMachineState(this, false);
+          this._tracedScratchState = scratch;
+        }
+        scratch.resetSimple(currentPc, stepBefore, this.lastMemoryWriteAddress);
+        scratch.captureResources = false;
+        prevState = scratch;
+      }
+    }
+
+    this.activeHistoryJournal = prevState;
+    this.activeRuntimeMemoryAccesses = includeRuntimeEvent ? EMPTY_RUNTIME_EVENT_LIST : null;
+    const prevLastMemWrite = this.lastMemoryWriteAddress;
+    const prevHeapMapped = this.reservedHeapMappedBytes;
+    const prevLl = this.llReservationAddress;
+    const prevBitmap = this.bitmapMmioConfig;
+    this.lastMemoryWriteAddress = null;
+
+    const regs = this.registers;
+    const cop1 = this.cop1Registers;
+    const f32 = this._cop1Float32;
+    const f64 = this._cop1Float64;
+    const fpuFlags = this.fpuConditionFlags;
+    const dst = ct.a[idx];
+    const srcB = ct.b[idx];
+    const srcC = ct.c[idx];
+    const imm = ct.imm[idx];
+    let nextPc = (currentPc + 4) >>> 0;
+    let controlTransferTarget;
+    let exceptionResult = null;
+
+    switch (opId) {
+      case OP_NOP:
+        break;
+      case OP_ADDI: {
+        const av = regs[srcB] | 0;
+        const sum = (av + imm) | 0;
+        if (((av ^ sum) & (imm ^ sum)) < 0) {
+          exceptionResult = this.raiseException(EXCEPTION_CODES.OVERFLOW, translateText("arithmetic overflow"));
+        } else {
+          writeCompiledReg(regs, prevState, dst, sum);
+        }
+        break;
+      }
+      case OP_ADDIU:
+        writeCompiledReg(regs, prevState, dst, (regs[srcB] + imm) | 0);
+        break;
+      case OP_ANDI:
+        writeCompiledReg(regs, prevState, dst, regs[srcB] & imm);
+        break;
+      case OP_ORI:
+        writeCompiledReg(regs, prevState, dst, regs[srcB] | imm);
+        break;
+      case OP_XORI:
+        writeCompiledReg(regs, prevState, dst, regs[srcB] ^ imm);
+        break;
+      case OP_SLTI:
+        writeCompiledReg(regs, prevState, dst, (regs[srcB] | 0) < imm ? 1 : 0);
+        break;
+      case OP_SLTIU:
+        writeCompiledReg(regs, prevState, dst, (regs[srcB] >>> 0) < (imm >>> 0) ? 1 : 0);
+        break;
+      case OP_LUI:
+        writeCompiledReg(regs, prevState, dst, imm);
+        break;
+      case OP_ADD: {
+        const av = regs[srcB] | 0;
+        const bv = regs[srcC] | 0;
+        const sum = (av + bv) | 0;
+        if (((av ^ sum) & (bv ^ sum)) < 0) {
+          exceptionResult = this.raiseException(EXCEPTION_CODES.OVERFLOW, translateText("arithmetic overflow"));
+        } else {
+          writeCompiledReg(regs, prevState, dst, sum);
+        }
+        break;
+      }
+      case OP_ADDU:
+        writeCompiledReg(regs, prevState, dst, (regs[srcB] + regs[srcC]) | 0);
+        break;
+      case OP_SUB: {
+        const av = regs[srcB] | 0;
+        const bv = regs[srcC] | 0;
+        const diff = (av - bv) | 0;
+        if (((av ^ bv) & (av ^ diff)) < 0) {
+          exceptionResult = this.raiseException(EXCEPTION_CODES.OVERFLOW, translateText("arithmetic overflow"));
+        } else {
+          writeCompiledReg(regs, prevState, dst, diff);
+        }
+        break;
+      }
+      case OP_SUBU:
+        writeCompiledReg(regs, prevState, dst, (regs[srcB] - regs[srcC]) | 0);
+        break;
+      case OP_AND:
+        writeCompiledReg(regs, prevState, dst, regs[srcB] & regs[srcC]);
+        break;
+      case OP_OR:
+        writeCompiledReg(regs, prevState, dst, regs[srcB] | regs[srcC]);
+        break;
+      case OP_XOR:
+        writeCompiledReg(regs, prevState, dst, regs[srcB] ^ regs[srcC]);
+        break;
+      case OP_NOR:
+        writeCompiledReg(regs, prevState, dst, ~(regs[srcB] | regs[srcC]));
+        break;
+      case OP_SLT:
+        writeCompiledReg(regs, prevState, dst, (regs[srcB] | 0) < (regs[srcC] | 0) ? 1 : 0);
+        break;
+      case OP_SLTU:
+        writeCompiledReg(regs, prevState, dst, (regs[srcB] >>> 0) < (regs[srcC] >>> 0) ? 1 : 0);
+        break;
+      case OP_MUL: {
+        const av = regs[srcB] | 0;
+        const bv = regs[srcC] | 0;
+        const lo = Math.imul(av, bv);
+        writeCompiledReg(regs, prevState, 32, mulSignedHi32(av, bv));
+        writeCompiledReg(regs, prevState, 33, lo);
+        writeCompiledReg(regs, prevState, dst, lo);
+        break;
+      }
+      case OP_MOVN:
+        if ((regs[srcC] | 0) !== 0) writeCompiledReg(regs, prevState, dst, regs[srcB]);
+        break;
+      case OP_MOVZ:
+        if ((regs[srcC] | 0) === 0) writeCompiledReg(regs, prevState, dst, regs[srcB]);
+        break;
+      case OP_CLZ:
+        writeCompiledReg(regs, prevState, dst, Math.clz32(regs[srcB] >>> 0));
+        break;
+      case OP_CLO:
+        writeCompiledReg(regs, prevState, dst, Math.clz32(~(regs[srcB] >>> 0)));
+        break;
+      case OP_SLL:
+        writeCompiledReg(regs, prevState, dst, (regs[srcB] << imm) | 0);
+        break;
+      case OP_SRL:
+        writeCompiledReg(regs, prevState, dst, (regs[srcB] >>> imm) | 0);
+        break;
+      case OP_SRA:
+        writeCompiledReg(regs, prevState, dst, regs[srcB] >> imm);
+        break;
+      case OP_SLLV:
+        writeCompiledReg(regs, prevState, dst, (regs[srcB] << (regs[srcC] & 0x1f)) | 0);
+        break;
+      case OP_SRLV:
+        writeCompiledReg(regs, prevState, dst, (regs[srcB] >>> (regs[srcC] & 0x1f)) | 0);
+        break;
+      case OP_SRAV:
+        writeCompiledReg(regs, prevState, dst, regs[srcB] >> (regs[srcC] & 0x1f));
+        break;
+      case OP_BEQ:
+        if (regs[dst] === regs[srcB]) {
+          controlTransferTarget = ct.target[idx];
+          nextPc = controlTransferTarget;
+        }
+        break;
+      case OP_BNE:
+        if (regs[dst] !== regs[srcB]) {
+          controlTransferTarget = ct.target[idx];
+          nextPc = controlTransferTarget;
+        }
+        break;
+      case OP_BGTZ:
+        if ((regs[dst] | 0) > 0) {
+          controlTransferTarget = ct.target[idx];
+          nextPc = controlTransferTarget;
+        }
+        break;
+      case OP_BLEZ:
+        if ((regs[dst] | 0) <= 0) {
+          controlTransferTarget = ct.target[idx];
+          nextPc = controlTransferTarget;
+        }
+        break;
+      case OP_BLTZ:
+        if ((regs[dst] | 0) < 0) {
+          controlTransferTarget = ct.target[idx];
+          nextPc = controlTransferTarget;
+        }
+        break;
+      case OP_BGEZ:
+        if ((regs[dst] | 0) >= 0) {
+          controlTransferTarget = ct.target[idx];
+          nextPc = controlTransferTarget;
+        }
+        break;
+      case OP_J:
+        controlTransferTarget = ct.target[idx];
+        nextPc = controlTransferTarget;
+        break;
+      case OP_JAL:
+        writeCompiledReg(regs, prevState, 31, (currentPc + 4) | 0);
+        controlTransferTarget = ct.target[idx];
+        nextPc = controlTransferTarget;
+        break;
+      case OP_JR:
+        controlTransferTarget = regs[srcB] >>> 0;
+        nextPc = controlTransferTarget;
+        break;
+      case OP_JALR: {
+        controlTransferTarget = regs[srcB] >>> 0;
+        writeCompiledReg(regs, prevState, dst, (currentPc + 4) | 0);
+        nextPc = controlTransferTarget;
+        break;
+      }
+      case OP_LW:
+      case OP_SW:
+      case OP_LB:
+      case OP_LBU:
+      case OP_SB:
+      case OP_LH:
+      case OP_LHU:
+      case OP_SH:
+      case OP_LWC1:
+      case OP_SWC1:
+      case OP_LDC1:
+      case OP_SDC1: {
+        const addr = ((ct.flags[idx] & COMPILED_FLAG_ABS_ADDR) !== 0
+          ? ct.target[idx]
+          : ((regs[srcB] + imm) >>> 0)) >>> 0;
+        try {
+          if (opId === OP_LW) writeCompiledReg(regs, prevState, dst, this.readWord(addr));
+          else if (opId === OP_SW) this.writeWord(addr, regs[dst]);
+          else if (opId === OP_LB) writeCompiledReg(regs, prevState, dst, this.readByte(addr, true));
+          else if (opId === OP_LBU) writeCompiledReg(regs, prevState, dst, this.readByte(addr, false));
+          else if (opId === OP_SB) this.writeByte(addr, regs[dst]);
+          else if (opId === OP_LH) writeCompiledReg(regs, prevState, dst, this.readHalf(addr, true));
+          else if (opId === OP_LHU) writeCompiledReg(regs, prevState, dst, this.readHalf(addr, false));
+          else if (opId === OP_SH) this.writeHalf(addr, regs[dst]);
+          else if (opId === OP_LWC1) writeCompiledCop1(cop1, prevState, dst, this.readWord(addr));
+          else if (opId === OP_SWC1) this.writeWord(addr, cop1[dst]);
+          else if (opId === OP_LDC1) {
+            const { lowWord, highWord } = this.readDoubleWords(addr);
+            writeCompiledCop1(cop1, prevState, dst, lowWord);
+            writeCompiledCop1(cop1, prevState, dst + 1, highWord);
+          } else {
+            this.writeDoubleWords(addr, cop1[dst], cop1[dst + 1]);
+          }
+        } catch (error) {
+          const writeOp = opId === OP_SW || opId === OP_SB || opId === OP_SH || opId === OP_SWC1 || opId === OP_SDC1;
+          exceptionResult = this.raiseException(
+            writeOp ? EXCEPTION_CODES.ADDRESS_STORE : EXCEPTION_CODES.ADDRESS_LOAD,
+            error?.message ?? translateText("memory exception"),
+            addr
+          );
+        }
+        break;
+      }
+      case OP_BC1T:
+        if (fpuFlags[dst & 7] !== 0) {
+          controlTransferTarget = ct.target[idx];
+          nextPc = controlTransferTarget;
+        }
+        break;
+      case OP_BC1F:
+        if (fpuFlags[dst & 7] === 0) {
+          controlTransferTarget = ct.target[idx];
+          nextPc = controlTransferTarget;
+        }
+        break;
+      default:
+        if (opId >= OP_MFC1) {
+          execCompiledFpuOp(opId, dst, srcB, srcC, regs, cop1, f32, f64, fpuFlags, prevState);
+        }
+        break;
+      case OP_MFHI:
+        writeCompiledReg(regs, prevState, dst, regs[32]);
+        break;
+      case OP_MFLO:
+        writeCompiledReg(regs, prevState, dst, regs[33]);
+        break;
+      case OP_MTHI:
+        writeCompiledReg(regs, prevState, 32, regs[srcB]);
+        break;
+      case OP_MTLO:
+        writeCompiledReg(regs, prevState, 33, regs[srcB]);
+        break;
+      case OP_MULT: {
+        const av = regs[dst] | 0;
+        const bv = regs[srcB] | 0;
+        writeCompiledReg(regs, prevState, 32, mulSignedHi32(av, bv));
+        writeCompiledReg(regs, prevState, 33, Math.imul(av, bv));
+        break;
+      }
+      case OP_MULTU: {
+        const av = regs[dst] | 0;
+        const bv = regs[srcB] | 0;
+        writeCompiledReg(regs, prevState, 32, mulUnsignedHi32(av, bv));
+        writeCompiledReg(regs, prevState, 33, Math.imul(av, bv));
+        break;
+      }
+      case OP_DIV: {
+        const bv = regs[srcB] | 0;
+        if (bv !== 0) {
+          const av = regs[dst] | 0;
+          writeCompiledReg(regs, prevState, 33, divSignedQuot32(av, bv));
+          writeCompiledReg(regs, prevState, 32, divSignedRem32(av, bv));
+        }
+        break;
+      }
+      case OP_DIVU: {
+        const bv = regs[srcB] >>> 0;
+        if (bv !== 0) {
+          const av = regs[dst] >>> 0;
+          writeCompiledReg(regs, prevState, 33, divUnsignedQuot32(av, bv));
+          writeCompiledReg(regs, prevState, 32, divUnsignedRem32(av, bv));
+        }
+        break;
+      }
+    }
+
+    if (regs[0] !== 0) regs[0] = 0;
+
+    this.steps += 1;
+    let isException = false;
+    let haltReason;
+    let resultMessage;
+    let faultGroup;
+    let faultDetail;
+    if (exceptionResult !== null) {
+      this.delayedBranchTarget = null;
+      this.delayedBranchAddress = null;
+      if (typeof exceptionResult.nextPc === "number") nextPc = exceptionResult.nextPc >>> 0;
+      if (exceptionResult.halt) this.halted = true;
+      isException = exceptionResult.exception === true;
+      haltReason = exceptionResult.haltReason;
+      resultMessage = exceptionResult.message;
+      faultGroup = exceptionResult.faultGroup;
+      faultDetail = exceptionResult.faultDetail;
+    } else if (this.delayedBranchTarget !== null || this.delayedBranchAddress !== null) {
+      this.delayedBranchTarget = null;
+      this.delayedBranchAddress = null;
+    }
+
+    this.pc = nextPc >>> 0;
+    if (!isException && !this.halted && (this.pc & 3) !== 0) {
+      const invalidPc = this.pc >>> 0;
+      const fetchException = this.raiseException(
+        EXCEPTION_CODES.ADDRESS_LOAD,
+        translateText("Address not aligned on word boundary: {address}", { address: toHex(invalidPc) }),
+        invalidPc,
+        "run_instruction_fetch"
+      );
+      this.delayedBranchTarget = null;
+      this.delayedBranchAddress = null;
+      if (typeof fetchException.nextPc === "number") this.pc = fetchException.nextPc >>> 0;
+      if (fetchException.halt) this.halted = true;
+      isException = fetchException.exception === true;
+      haltReason = fetchException.haltReason;
+      resultMessage = fetchException.message;
+      faultGroup = fetchException.faultGroup;
+      faultDetail = fetchException.faultDetail;
+    }
+
+    const landedPc = this.pc >>> 0;
+    let fellOffBottom = false;
+    if (!this.halted) {
+      const hasNext = landedPc >= ct.base && landedPc < ct.end && (landedPc & 3) === 0
+        ? (ct.flags[(landedPc - ct.base) >>> 2] & COMPILED_FLAG_VALID) !== 0
+        : this.hasInstructionAt(landedPc);
+      if (!hasNext) {
+        this.halted = true;
+        fellOffBottom = true;
+        haltReason = haltReason ?? "cliff";
+        resultMessage = resultMessage ?? translateText("Program completed.");
+      }
+    }
+
+    let statement = ct.statements[idx];
+    if (hasObservers) {
+      if (statement === undefined) {
+        statement = decodeInstructionWordToStatement(machineWord, currentPc) ?? "";
+        ct.statements[idx] = statement;
+      }
+      this.notifyInstructionObservers({
+        type: "instruction",
+        executedAddress: currentPc,
+        executedInstruction: statement,
+        controlTransferTarget,
+        controlTransferPending: false,
+        machineWord,
+        exception: isException,
+        interrupt: false,
+        haltReason
+      }, true);
+    } else if (statement === undefined && (includeMessage || includeRuntimeEvent)) {
+      statement = decodeInstructionWordToStatement(machineWord, currentPc) ?? "";
+      ct.statements[idx] = statement;
+    }
+
+    let runtimeMemoryAccesses = EMPTY_RUNTIME_EVENT_LIST;
+    if (includeRuntimeEvent) {
+      runtimeMemoryAccesses = this.activeRuntimeMemoryAccesses !== null
+        && this.activeRuntimeMemoryAccesses !== EMPTY_RUNTIME_EVENT_LIST
+        ? this.activeRuntimeMemoryAccesses
+        : EMPTY_RUNTIME_EVENT_LIST;
+      this.activeRuntimeMemoryAccesses = null;
+    }
+
+    if (maxBacksteps > 0 && prevState !== null) {
+      if (recycled !== null && !isException && exceptionResult === null) {
+        if (this.halted) prevState.h = false;
+        if (prevLastMemWrite !== this.lastMemoryWriteAddress) prevState.mw = prevLastMemWrite;
+        if (prevHeapMapped !== this.reservedHeapMappedBytes) prevState.hm = prevHeapMapped;
+        if (prevLl !== this.llReservationAddress) prevState.ll = prevLl;
+        if (prevBitmap !== this.bitmapMmioConfig && !bitmapMmioConfigsEqual(prevBitmap, this.bitmapMmioConfig)) {
+          prevState.bc = cloneBitmapMmioConfig(prevBitmap);
+          prevState.estimatedBytes += 64;
+          prevState.isSimple = false;
+        }
+        history.commitRecycledSlot(prevState, maxBacksteps);
+      } else {
+        const finalized = this.finalizeCapturedState(prevState);
+        if (recycled !== null) history.commitRecycledSlot(finalized, maxBacksteps);
+        else this.pushExecutionHistory(finalized);
+      }
+    }
+    this.activeHistoryJournal = null;
+
+    let runtimeEvent = null;
+    if (includeRuntimeEvent && prevState !== null) {
+      let opcodeStr = ct.opcodes[idx];
+      if (opcodeStr === undefined) {
+        if (statement === undefined) {
+          statement = decodeInstructionWordToStatement(machineWord, currentPc) ?? "";
+          ct.statements[idx] = statement;
+        }
+        const toks = statement ? Object.freeze(tokenizeStatement(statement)) : EMPTY_RUNTIME_EVENT_LIST;
+        opcodeStr = toks[0]?.toLowerCase() ?? "";
+        ct.opcodes[idx] = opcodeStr;
+        ct.tokens[idx] = toks;
+        ct.operands[idx] = toks.length > 1 ? Object.freeze(toks.slice(1)) : EMPTY_RUNTIME_EVENT_LIST;
+      }
+      prevState.p = currentPc;
+      prevState.s = stepBefore;
+      runtimeEvent = this.createRuntimeEvent(prevState, {
+        executedAddress: currentPc,
+        executedInstruction: statement ?? "",
+        opcode: opcodeStr,
+        instructionTokens: ct.tokens[idx],
+        instructionOperands: ct.operands[idx],
+        machineWord,
+        controlTransferTarget,
+        controlTransferPending: false,
+        memoryAccesses: runtimeMemoryAccesses,
+        exception: isException,
+        interrupt: false,
+        haltReason
+      });
+    }
+
+    const payload = {
+      ok: true,
+      done: this.halted,
+      sleepMs: 0,
+      runIo: false,
+      exception: isException,
+      haltReason,
+      executedAddress: currentPc,
+      executedInstruction: statement ?? "",
+      machineWord,
+      runtimeEvent,
+      message: resultMessage ?? (
+        includeMessage && row
+          ? translateText("Executed line {line}.", { line: row.line })
+          : ""
+      ),
+      messageCode: fellOffBottom || resultMessage || (!includeMessage && !deferMessage) || !row
+        ? undefined
+        : "executed-line"
+    };
+    if (faultGroup) {
+      payload.faultGroup = faultGroup;
+      payload.faultDetail = faultDetail;
+    }
+    return payload;
+  }
+
   step(options = {}) {
     const includeSnapshot = options.includeSnapshot !== false;
     const includeRuntimeEvent = options.includeRuntimeEvent === true;
     const includeMessage = options.includeMessage !== false;
     const deferMessage = options.deferMessage === true;
+    if (
+      !includeSnapshot
+      && this.assembled
+      && !this.halted
+      && this.pendingExternalInterrupt === 0
+      && (this.breakpointsEnabled === false || this.breakpoints.size === 0)
+      && this.settings.delayedBranching !== true
+      && this.canUseCompiledExecution()
+    ) {
+      const fastPc = this.pc >>> 0;
+      const ct = this.compiledText;
+      if (fastPc >= ct.base && fastPc < ct.end && (fastPc & 3) === 0) {
+        const fastIdx = (fastPc - ct.base) >>> 2;
+        if ((ct.flags[fastIdx] & COMPILED_FLAG_VALID) !== 0 && ct.opIds[fastIdx] !== OP_FALLBACK) {
+          return this.stepCompiledHotPath(fastPc, includeMessage, deferMessage, includeRuntimeEvent);
+        }
+      }
+    }
     const snapshotOptions = options && typeof options.snapshotOptions === "object"
       ? options.snapshotOptions
       : EMPTY_SNAPSHOT_OPTIONS;
@@ -6212,6 +9075,28 @@ class MarsEngine {
     let lastResult = null;
 
     while (executed < stepLimit) {
+      if (
+        !this.halted
+        && this.pendingExternalInterrupt === 0
+        && (this.breakpointsEnabled === false || this.breakpoints.size === 0)
+        && this.settings.delayedBranching !== true
+        && this.settings.selfModifyingCode !== true
+        && this.canUseCompiledExecution()
+      ) {
+        const fastPc = this.pc >>> 0;
+        const ct = this.compiledText;
+        if (fastPc >= ct.base && fastPc < ct.end && (fastPc & 3) === 0) {
+          const fastIdx = (fastPc - ct.base) >>> 2;
+          if ((ct.flags[fastIdx] & COMPILED_FLAG_VALID) !== 0 && ct.opIds[fastIdx] !== OP_FALLBACK) {
+            const batch = this.runCompiledBatch(stepLimit - executed);
+            executed += batch.executed;
+            if (batch.lastResult) lastResult = batch.lastResult;
+            if (batch.stopped || executed >= stepLimit) break;
+            continue;
+          }
+        }
+      }
+
       // The run loop returns one final snapshot; constructing a full snapshot
       // for every intermediate instruction needlessly walks the visible state.
       // Only the last step's user-facing message is returned by go(). Defer
@@ -6279,11 +9164,11 @@ class MarsEngine {
 
     const stepBefore = this.steps;
     const pcBefore = this.pc >>> 0;
-    const previousState = this.executionHistory.at(this.executionHistory.length - 1);
+    const previousState = this.executionHistory.peekNewestRaw();
     if (!this.restoreState(previousState)) {
       return { ok: false, message: translateText("[error] Failed to save to browser storage.") };
     }
-    this.executionHistory.pop();
+    this.executionHistory.popRaw();
 
     return {
       ok: true,
@@ -6308,24 +9193,50 @@ class MarsEngine {
     const includeRegisters = options.includeRegisters !== false;
     const includeMemoryWords = options.includeMemoryWords !== false;
 
-    const rows = includeTextRows
-      ? this.program.textRows.map((row) => ({
-          ...row,
+    let rows = [];
+    if (includeTextRows) {
+      const textRows = this.program.textRows;
+      const rowCount = textRows.length;
+      const currentPc = this.pc;
+      const hasBreakpoints = this.breakpoints.size > 0;
+      rows = new Array(rowCount);
+      for (let i = 0; i < rowCount; i += 1) {
+        const row = textRows[i];
+        rows[i] = {
+          index: row.index,
+          address: row.address,
+          line: row.line,
+          source: row.source,
+          basic: row.basic,
+          code: row.code,
+          machineCodeHex: row.machineCodeHex,
           addressHex: row.addressHex || toHex(row.address),
-          isCurrent: row.address === this.pc,
-          breakpoint: this.breakpoints.has(row.address)
-        }))
-      : [];
+          isCurrent: row.address === currentPc,
+          breakpoint: hasBreakpoints && this.breakpoints.has(row.address)
+        };
+      }
+    }
 
-    const labels = includeLabels
-      ? [...this.program.labels.entries()]
+    let labels = [];
+    if (includeLabels) {
+      const cachedLabels = this.program.sortedLabels;
+      if (Array.isArray(cachedLabels) && cachedLabels.length === this.program.labels.size) {
+        const labelCount = cachedLabels.length;
+        labels = new Array(labelCount);
+        for (let i = 0; i < labelCount; i += 1) {
+          const item = cachedLabels[i];
+          labels[i] = { label: item.label, address: item.address, addressHex: item.addressHex };
+        }
+      } else {
+        labels = [...this.program.labels.entries()]
           .map(([label, address]) => ({
             label,
             address,
             addressHex: toHex(address)
           }))
-          .sort((a, b) => a.address - b.address)
-      : [];
+          .sort((a, b) => a.address - b.address);
+      }
+    }
 
     const dataRows = [];
     if (includeDataRows) {
@@ -6343,39 +9254,73 @@ class MarsEngine {
       }
     }
 
+    const hexValues = this._regHexValues;
+    const hexStrings = this._regHexStrings;
+    const pcVal = this.pc | 0;
+    let pcHex = hexStrings[0];
+    if (hexValues[0] !== pcVal) {
+      hexValues[0] = pcVal;
+      pcHex = toHex(pcVal);
+      hexStrings[0] = pcHex;
+    }
+
     const registerRows = [];
     if (includeRegisters) {
       registerRows.push({
         index: "pc",
         name: "$pc",
-        value: this.pc | 0,
-        valueUnsigned: this.pc >>> 0,
-        valueHex: toHex(this.pc)
+        value: pcVal,
+        valueUnsigned: pcVal >>> 0,
+        valueHex: pcHex
       });
 
       for (let i = 0; i < USER_REGISTER_NAMES.length; i += 1) {
         const value = this.registers[i] | 0;
+        const slot = i + 1;
+        let valueHex = hexStrings[slot];
+        if (hexValues[slot] !== value) {
+          hexValues[slot] = value;
+          valueHex = toHex(value);
+          hexStrings[slot] = valueHex;
+        }
         registerRows.push({
           index: i,
           name: USER_REGISTER_NAMES[i],
           value,
           valueUnsigned: value >>> 0,
-          valueHex: toHex(value)
+          valueHex
         });
       }
 
       for (let i = 0; i < EXTRA_REGISTER_NAMES.length; i += 1) {
         const index = USER_REGISTER_NAMES.length + i;
         const value = this.registers[index] | 0;
+        const slot = index + 1;
+        let valueHex = hexStrings[slot];
+        if (hexValues[slot] !== value) {
+          hexValues[slot] = value;
+          valueHex = toHex(value);
+          hexStrings[slot] = valueHex;
+        }
         registerRows.push({
           index,
           name: EXTRA_REGISTER_NAMES[i],
           value,
           valueUnsigned: value >>> 0,
-          valueHex: toHex(value)
+          valueHex
         });
       }
     }
+
+    const cop0Len = this.cop0Registers.length;
+    const cop0Copy = new Array(cop0Len);
+    for (let i = 0; i < cop0Len; i += 1) cop0Copy[i] = this.cop0Registers[i];
+    const cop1Len = this.cop1Registers.length;
+    const cop1Copy = new Array(cop1Len);
+    for (let i = 0; i < cop1Len; i += 1) cop1Copy[i] = this.cop1Registers[i];
+    const fpuLen = this.fpuConditionFlags.length;
+    const fpuCopy = new Array(fpuLen);
+    for (let i = 0; i < fpuLen; i += 1) fpuCopy[i] = this.fpuConditionFlags[i];
 
     return {
       runtimeRevision: this.runtimeRevision >>> 0,
@@ -6389,7 +9334,7 @@ class MarsEngine {
       memoryUsageBytes: this.getMemoryUsageBytes(),
       maxMemoryBytes: this.getMaxMemoryBytes(),
       pc: this.pc,
-      pcHex: toHex(this.pc),
+      pcHex,
       textRowsIncluded: includeTextRows,
       textRowCount: this.program.textRows.length,
       textRows: rows,
@@ -6404,12 +9349,12 @@ class MarsEngine {
       lastMemoryWriteAddress: this.lastMemoryWriteAddress == null ? null : (this.lastMemoryWriteAddress >>> 0),
       bitmapMmioConfig: cloneBitmapMmioConfig(this.bitmapMmioConfig),
       pendingExternalInterrupt: this.pendingExternalInterrupt | 0,
-      cop0: Array.from(this.cop0Registers),
-      cop1: Array.from(this.cop1Registers),
-      fpuFlags: Array.from(this.fpuConditionFlags),
+      cop0: cop0Copy,
+      cop1: cop1Copy,
+      fpuFlags: fpuCopy,
       fpuControlStatus: this.getFpuControlStatus(),
-      warnings: this.program.warnings.map((warning) => ({ ...warning })),
-      errors: this.program.errors.map((error) => ({ ...error }))
+      warnings: this.program.warnings.length === 0 ? [] : this.program.warnings.map((warning) => ({ ...warning })),
+      errors: this.program.errors.length === 0 ? [] : this.program.errors.map((error) => ({ ...error }))
     };
   }  branchTarget(token, nextPc) {
     const label = this.resolveLabelAddress(token);
@@ -7223,6 +10168,26 @@ class MarsEngine {
     return null;
   }
 }
+
+const PROTO_STEP = MarsEngine.prototype.step;
+const PROTO_EXECUTE_INSTRUCTION = MarsEngine.prototype.executeInstruction;
+const PROTO_CAPTURE_STATE = MarsEngine.prototype.captureState;
+const PROTO_BRANCH_TARGET = MarsEngine.prototype.branchTarget;
+const PROTO_RESOLVE_LABEL_ADDRESS = MarsEngine.prototype.resolveLabelAddress;
+const PROTO_RESOLVE_EXECUTION_MEMORY_OPERAND = MarsEngine.prototype.resolveExecutionMemoryOperand;
+const PROTO_RESOLVE_PREPARED_FLOAT_REGISTER_OPERAND = MarsEngine.prototype.resolvePreparedFloatRegisterOperand;
+const PROTO_SET_REGISTER_VALUE = MarsEngine.prototype.setRegisterValue;
+const PROTO_RECORD_INDEXED_UNDO = MarsEngine.prototype.recordIndexedUndo;
+const PROTO_RECORD_MEMORY_CHANGE = MarsEngine.prototype.recordMemoryChange;
+const PROTO_GET_ACTIVE_UNDO_JOURNALS = MarsEngine.prototype.getActiveUndoJournals;
+const PROTO_GET_BYTE = MarsEngine.prototype.getByte;
+const PROTO_GET_BACKSTEP_HISTORY_POLICY = MarsEngine.prototype.getBackstepHistoryPolicy;
+const PROTO_READ_WORD = MarsEngine.prototype.readWord;
+const PROTO_WRITE_WORD = MarsEngine.prototype.writeWord;
+const PROTO_SYNC_WORD_CACHE = MarsEngine.prototype.syncWordCache;
+const PROTO_ENSURE_MEM_WORD_CAP = MarsEngine.prototype.ensureMemoryWordWriteCapacity;
+const PROTO_SET_COP1_VALUE = MarsEngine.prototype.setCop1Value;
+const PROTO_SET_CONDITION_FLAG = MarsEngine.prototype.setConditionFlag;
 
 function createMarsEngine(options = {}) {
   return new MarsEngine(options);

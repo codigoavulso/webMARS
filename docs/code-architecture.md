@@ -1,4 +1,4 @@
-# webMARS Code Architecture (v0.9.0)
+# webMARS Code Architecture (v0.9.1)
 
 webMARS is a static browser application. An ES module owns startup and
 composes the existing browser scripts in stages. The domain components
@@ -341,6 +341,7 @@ The separate Mini-C stage runs only when a compilation is requested.
 | `19-run-scheduler.js` | Scheduling and cancellation of execution ticks through injected timers and message ports. |
 | `19-runtime-snapshots.js` | Snapshot selection, register and memory diffs, and delivery to execution panes and tools. |
 | `19-usage-statistics.js` | Help-menu statistics window with aggregate charts, filters, exact-value tables and localized labels. |
+| `19-user-messaging.js` | Direct user-to-user messaging (`Online > Messages`) with ECDH P-256 + HKDF-SHA-256 + AES-256-GCM E2EE, optional 4-digit PIN protection (60s auto-relock), symbolic public/example links, private project copies, and dual optional auto-delete timers. |
 | `20-project-repository.js` | IndexedDB recovery mirror and session records. Runtime and manager use the committed localStorage catalogue; queued mirrors read the latest committed snapshot and await transaction completion. A full asynchronous primary-store migration is separate work. |
 | `21-project-manager.js` | Unified project browser embedded in Main's Project view. Every location uses the shared file-manager chrome, rows and context menus. The local location preserves selection and drag/drop; remote locations load documents on demand into read-only folder trees. Actions depend on location, resource and selection. Bounded, cancellable requests distinguish unavailable services from authentication and valid empty results. Runtime events and the project-manager bridge perform editor and authenticated mutations. |
 | `20-feedback.js` | Feedback form, attachment selection and submission adapter. |
@@ -381,7 +382,7 @@ further parts of that orchestration:
 
 Names such as `core/syscalls` or `runtime/session` may be useful conceptual
 boundaries for future extraction, but they are not directories or modules in
-the v0.9.0 tree.
+the v0.9.1 tree.
 
 ## Theming
 

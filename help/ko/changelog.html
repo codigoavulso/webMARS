@@ -8,7 +8,14 @@
 </head>
 <body>
   <h1>변경 내역</h1>
-  <p class="lead">webMARS 0.9.0</p>
+  <p class="lead">webMARS 0.9.1</p>
+
+  <h2>0.9.1 &mdash; 계약을 유지한 채 MIPS 런타임을 대폭 가속</h2>
+  <ul>
+    <li>실행 취소 기록을 순환 링 버퍼와 슬롯 재사용, GPR/COP1/연속 바이트 인라인 델타 저장 구조로 교체했습니다.</li>
+    <li>컴파일된 SoA 옵코드 테이블(COP1/FPU 34개 명령어 포함), 4 KB 페이징 Int32Array 메모리 캐시 및 브라우저용 engine.runFastSlice()를 추가했습니다.</li>
+    <li>공식 벤치마크 향상: 타이트 루프 85배 (32.8 MIPS), 메모리 집중 58.6배 (17.6 MIPS), 도구 관찰자 포함 26.4배 (9.2 MIPS).</li>
+  </ul>
 
   <h2>0.9.0 &mdash; 종단 간 암호화 메시지, 멀티 OAuth, 새 테마 및 UI 개선</h2>
   <ul>

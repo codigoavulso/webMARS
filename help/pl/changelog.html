@@ -8,7 +8,14 @@
 </head>
 <body>
   <h1>Dziennik zmian</h1>
-  <p class="lead">webMARS 0.9.0</p>
+  <p class="lead">webMARS 0.9.1</p>
+
+  <h2>0.9.1 &mdash; Znaczne przyspieszenie runtime MIPS bez łamania kontraktów</h2>
+  <ul>
+    <li>Zastępuje historię cofania buforem kołowym z recyklingiem slotów i deltami inline dla rejestrów GPR, COP1 oraz ciągłych zakresów bajtów.</li>
+    <li>Dodaje skompilowaną tabelę SoA opcode'ów (w tym 34 instrukcje COP1/FPU), stronicowaną pamięć podręczną 4 KB w Int32Array oraz engine.runFastSlice().</li>
+    <li>Przyspieszenia w oficjalnym benchmarku: ciasna pętla 85x (32,8 MIPS), pamięć 58,6x (17,6 MIPS) i z obserwatorem narzędzi 26,4x (9,2 MIPS).</li>
+  </ul>
 
   <h2>0.9.0 &mdash; Szyfrowane wiadomości E2EE, OAuth wielu dostawców, motywy i poprawki UI</h2>
   <ul>

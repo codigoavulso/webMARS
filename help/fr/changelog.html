@@ -8,7 +8,14 @@
 </head>
 <body>
   <h1>Journal des modifications</h1>
-  <p class="lead">webMARS 0.9.0</p>
+  <p class="lead">webMARS 0.9.1</p>
+
+  <h2>0.9.1 &mdash; Forte accélération du runtime MIPS sans casser les contrats</h2>
+  <ul>
+    <li>Remplace l'historique d'annulation par un tampon circulaire avec recyclage de slots et deltas inline pour GPR, COP1 et plages d'octets contiguës.</li>
+    <li>Ajoute une table SoA compilée d'opcodes (dont 34 instructions COP1/FPU), un cache mémoire paginé de 4 Ko en Int32Array et engine.runFastSlice() pour le navigateur.</li>
+    <li>Gains au benchmark officiel : boucle serrée 85x (32,8 MIPS), accès mémoire 58,6x (17,6 MIPS) et avec observateur d'outil 26,4x (9,2 MIPS).</li>
+  </ul>
 
   <h2>0.9.0 &mdash; Messagerie chiffrée de bout en bout, OAuth multi-fournisseurs, thèmes et UI</h2>
   <ul>

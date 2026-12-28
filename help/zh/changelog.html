@@ -8,7 +8,14 @@
 </head>
 <body>
   <h1>变更日志</h1>
-  <p class="lead">webMARS 0.9.0</p>
+  <p class="lead">webMARS 0.9.1</p>
+
+  <h2>0.9.1 &mdash; 在不破坏兼容性的前提下大幅加速 MIPS 运行时</h2>
+  <ul>
+    <li>将回退历史改为环形缓冲区，支持槽位复用以及 GPR、COP1 和连续字节范围的内联增量记录。</li>
+    <li>新增编译型 SoA 操作码表（含 34 条 COP1/FPU 指令）、4 KB 分页 Int32Array 内存缓存及面向浏览器的 engine.runFastSlice()。</li>
+    <li>官方基准测试提升：紧凑循环 85 倍 (32.8 MIPS)、内存密集 58.6 倍 (17.6 MIPS)、带工具观察器 26.4 倍 (9.2 MIPS)。</li>
+  </ul>
 
   <h2>0.9.0 &mdash; 端到端加密消息、多平台 OAuth、新主题与界面优化</h2>
   <ul>

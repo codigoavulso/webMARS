@@ -8,7 +8,14 @@
 </head>
 <body>
   <h1>Nhật ký thay đổi</h1>
-  <p class="lead">webMARS 0.9.0</p>
+  <p class="lead">webMARS 0.9.1</p>
+
+  <h2>0.9.1 &mdash; Tăng tốc mạnh runtime MIPS mà không phá vỡ hợp đồng</h2>
+  <ul>
+    <li>Thay thế lịch sử hoàn tác bằng ring buffer vòng, tái sử dụng slot và delta nội tuyến cho GPR, COP1 cùng các dãy byte liên tiếp.</li>
+    <li>Thêm bảng opcode SoA đã biên dịch (gồm 34 lệnh COP1/FPU), bộ nhớ đệm phân trang 4 KB dùng Int32Array và engine.runFastSlice() cho trình duyệt.</li>
+    <li>Kết quả benchmark chính thức: vòng lặp chặt 85x (32,8 MIPS), nặng bộ nhớ 58,6x (17,6 MIPS) và có observer công cụ 26,4x (9,2 MIPS).</li>
+  </ul>
 
   <h2>0.9.0 &mdash; Nhắn tin mã hóa đầu cuối, OAuth đa nhà cung cấp, giao diện và UI</h2>
   <ul>

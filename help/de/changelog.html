@@ -8,7 +8,14 @@
 </head>
 <body>
   <h1>Änderungsprotokoll</h1>
-  <p class="lead">webMARS 0.9.0</p>
+  <p class="lead">webMARS 0.9.1</p>
+
+  <h2>0.9.1 &mdash; Deutliche Beschleunigung der MIPS-Laufzeit ohne Vertragsbrüche</h2>
+  <ul>
+    <li>Ersetzt den Rückgängig-Verlauf durch einen zirkulären Ringpuffer mit Slot-Recycling und Inline-Deltas für GPR, COP1 und zusammenhängende Byte-Bereiche.</li>
+    <li>Fügt eine kompilierte SoA-Opcode-Tabelle (inkl. 34 COP1/FPU-Befehlen), einen 4-KB-Seiten-Cache in Int32Array und engine.runFastSlice() für unbegrenzte Browser-Geschwindigkeit hinzu.</li>
+    <li>Offizielle Benchmark-Gewinne: enge Schleife 85x (32,8 MIPS), speicherlastig 58,6x (17,6 MIPS) und mit Tool-Observer 26,4x (9,2 MIPS).</li>
+  </ul>
 
   <h2>0.9.0 &mdash; Ende-zu-Ende-verschlüsselte Nachrichten, Multi-OAuth, Themes und UI-Optimierung</h2>
   <ul>

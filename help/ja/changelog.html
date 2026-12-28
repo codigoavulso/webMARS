@@ -8,7 +8,14 @@
 </head>
 <body>
   <h1>変更履歴</h1>
-  <p class="lead">webMARS 0.9.0</p>
+  <p class="lead">webMARS 0.9.1</p>
+
+  <h2>0.9.1 &mdash; 互換性を保ったまま MIPS ランタイムを大幅に高速化</h2>
+  <ul>
+    <li>元に戻す履歴を循環リングバッファとスロット再利用、GPR/COP1/連続バイト差分のインライン保存に刷新しました。</li>
+    <li>コンパイル済み SoA オペコード表（COP1/FPU 34 命令を含む）、4 KB ページ化 Int32Array メモリキャッシュ、ブラウザ向けの engine.runFastSlice() を追加しました。</li>
+    <li>公式ベンチマーク結果: タイトループ 85倍 (32.8 MIPS)、メモリ集約 58.6倍 (17.6 MIPS)、ツール監視付き 26.4倍 (9.2 MIPS)。</li>
+  </ul>
 
   <h2>0.9.0 &mdash; エンドツーエンド暗号化メッセージ、複数 OAuth、テーマ、UI 改善</h2>
   <ul>

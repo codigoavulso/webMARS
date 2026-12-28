@@ -584,7 +584,7 @@ const RUN_LOOP_MAX_IDLE_DELAY_MS = 250;
 const RUN_LOOP_MAX_BATCH = 240;
 const RUN_LOOP_MAX_BATCH_UNLIMITED = 2048;
 const RUN_LOOP_COOPERATIVE_CHECK_INTERVAL_INTERACTIVE = 24;
-const RUN_LOOP_COOPERATIVE_CHECK_INTERVAL_FAST = 8;
+const RUN_LOOP_COOPERATIVE_CHECK_INTERVAL_FAST = 256;
 const RUN_LOOP_TIME_BUDGET_MS_INTERACTIVE = 7;
 const RUN_LOOP_TIME_BUDGET_MS_FAST = 6;
 const RUN_LOOP_UI_SYNC_INTERVAL_MS_INTERACTIVE = 66;
@@ -4889,8 +4889,33 @@ function runLoopTick() {
       ? RUN_LOOP_COOPERATIVE_CHECK_INTERVAL_INTERACTIVE
       : RUN_LOOP_COOPERATIVE_CHECK_INTERVAL_FAST;
     let stepsUntilCooperativeCheck = cooperativeCheckInterval;
+    let runClassicLoop = true;
+    if (
+      !interactive
+      && !runtimeEventTraceEnabled
+      && speed === RUN_SPEED_UNLIMITED
+      && !runStopRequested
+      && typeof engine.runFastSlice === "function"
+    ) {
+      const fastSlice = engine.runFastSlice(timeBudgetMs, () => performance.now(), RUN_LOOP_MAX_BATCH_UNLIMITED);
+      if (fastSlice && fastSlice.executed > 0) {
+        benchmarkExecutedInstructions += fastSlice.executed;
+        deferredBackstepEstimateIncrements += fastSlice.executed;
+        if (fastSlice.lastMemoryWriteAddress != null) {
+          runPendingMemoryWriteAddress = fastSlice.lastMemoryWriteAddress >>> 0;
+        }
+        if (fastSlice.lastResult) lastStepResult = fastSlice.lastResult;
+        if (fastSlice.stopped || fastSlice.lastResult?.done) {
+          stopReason = fastSlice.lastResult?.exception ? "exception" : "normal";
+          runStopRequested = true;
+          runClassicLoop = false;
+        } else if ((performance.now() - loopStart) >= timeBudgetMs) {
+          runClassicLoop = false;
+        }
+      }
+    }
 
-    for (let i = 0; i < stepBudget; i += 1) {
+    if (runClassicLoop) for (let i = 0; i < stepBudget; i += 1) {
       if (runStopRequested) {
         stopReason = "user";
         break;

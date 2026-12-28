@@ -1,4 +1,4 @@
-# webMARS v0.9.0
+# webMARS v0.9.1
 
 **Write MIPS. Watch it run. Understand the machine.**
 
@@ -150,7 +150,9 @@ See the [self-hosting guide](docs/self-hosting.md) for deployment and optional
 Cloud configuration. The official installation's automatic usage statistics
 are explained in [Usage metrics and privacy](docs/usage-metrics.md).
 
-## Highlights in v0.9.0
+## Highlights in v0.9.1
+
+- `v0.9.1` dramatically accelerates the MIPS runtime while keeping every engine, memory and tool contract intact: circular ring-buffer undo history with recycled slots and inline GPR/COP1/memory-run deltas, a compiled SoA integer/COP1 opcode table (including 34 floating-point instructions), a 4 KB paged `Int32Array` batch memory cache with exact sparse delta recording, `engine.runFastSlice()` for unlimited-speed browser runs, and faster traced execution and `getSnapshot()` formatting (tight loop **85×**, memory-bound **58.6×**, tool-observed **26.4×** faster in the official benchmark).
 
 - `v0.9.0` adds end-to-end encrypted direct messaging (`Online > Messages`, ECDH P-256 + HKDF-SHA-256 + AES-256-GCM with optional 4-digit PIN double-encryption, symbolic public/example links, private project copies, dual auto-delete timers and a 2-row mobile composer), expands Cloud sign-in to Google, GitHub, Microsoft, Apple, Facebook and Discord with theme-adaptive buttons and linked-account badges, makes C99 the default Mini-C profile, adds five new IDE themes (including Antigravity Dark), fixes window drag/snap freezing and top-layer menu `z-index` above all dialogs, improves editor context menus with shortcuts and selection preservation, and introduces a Happy 2027 startup greeting.
 

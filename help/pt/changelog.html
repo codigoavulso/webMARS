@@ -8,7 +8,14 @@
 </head>
 <body>
   <h1>Changelog</h1>
-  <p class="lead">webMARS 0.9.0</p>
+  <p class="lead">webMARS 0.9.1</p>
+
+  <h2>0.9.1 &mdash; Grande aceleração do runtime MIPS sem quebrar contratos</h2>
+  <ul>
+    <li>Substitui o histórico de undo por um ring buffer circular com reutilização de slots e deltas inline para GPR, COP1 e sequências contíguas de bytes, mantendo semântica esparsa exata de backstep.</li>
+    <li>Adiciona uma tabela SoA compilada de opcodes (incluindo 34 instruções COP1/FPU com fallback para registos ímpares .d), cache de memória paginada de 4 KB em Int32Array com flush por bitmask e engine.runFastSlice() para execução ilimitada no browser.</li>
+    <li>Ganhos no benchmark oficial: tight loop 85x (32,8 MIPS), memory-bound 58,6x (17,6 MIPS) e com tool observer 26,4x (9,2 MIPS), preservando os contratos Map de engine.memoryWords e engine.memoryBytes.</li>
+  </ul>
 
   <h2>0.9.0 &mdash; Mensagens encriptadas ponta a ponta, OAuth multi-fornecedor, temas e polimento de UI</h2>
   <ul>

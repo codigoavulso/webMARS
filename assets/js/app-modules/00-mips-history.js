@@ -16,6 +16,10 @@
     return Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0;
   }
 
+  function materializeEntry(entry) {
+    return entry && typeof entry.toDeltaObject === "function" ? entry.toDeltaObject() : entry;
+  }
+
   class ExecutionHistory {
     constructor() {
       this.clear();
@@ -28,14 +32,42 @@
     clear() {
       this.bytes = 0;
       this.entries = [];
+      this.entrySizes = [];
       this.head = 0;
       this.count = 0;
+      this.capacity = 0;
+    }
+
+    _grow(nextCapacity) {
+      const targetCapacity = Math.max(16, nextCapacity | 0);
+      const nextEntries = new Array(targetCapacity);
+      const nextSizes = new Array(targetCapacity);
+      const count = this.count;
+      const capacity = this.capacity;
+      let source = this.head;
+      for (let index = 0; index < count; index += 1) {
+        nextEntries[index] = this.entries[source];
+        nextSizes[index] = this.entrySizes[source];
+        source += 1;
+        if (source === capacity) source = 0;
+      }
+      this.entries = nextEntries;
+      this.entrySizes = nextSizes;
+      this.head = 0;
+      this.capacity = targetCapacity;
     }
 
     push(value) {
-      this.entries.push(value);
+      const size = storedBytes(value);
+      if (this.count >= this.capacity) {
+        this._grow(Math.max(this.count + 1, this.capacity * 2));
+      }
+      let slot = this.head + this.count;
+      if (slot >= this.capacity) slot -= this.capacity;
+      this.entries[slot] = value;
+      this.entrySizes[slot] = size;
       this.count += 1;
-      this.bytes += storedBytes(value);
+      this.bytes += size;
       return this.count;
     }
 
@@ -45,77 +77,164 @@
         this.clear();
         return false;
       }
-      const estimated = Number(state.estimatedBytes);
+      const rawEstimated = state.estimatedBytes;
+      const estimated = typeof rawEstimated === "number" ? rawEstimated : Number(rawEstimated);
       const size = Number.isFinite(estimated) && estimated > 0
         ? Math.floor(estimated)
         : estimateCapturedStateBytes(state);
       // The byte budget reports pressure. Every instruction in the step window remains reversible.
-      this.trim(maxSteps - 1);
       state.estimatedBytes = size;
-      // `size` is already normalized above; calling push() would coerce and
-      // validate the same per-instruction estimate a second time.
-      this.entries.push(state);
+      if (this.count === maxSteps && this.capacity === maxSteps) {
+        const head = this.head;
+        const evictedSize = this.entrySizes[head] || 0;
+        this.entries[head] = state;
+        this.entrySizes[head] = size;
+        const nextHead = head + 1;
+        this.head = nextHead === maxSteps ? 0 : nextHead;
+        const nextBytes = this.bytes - evictedSize;
+        this.bytes = (nextBytes > 0 ? nextBytes : 0) + size;
+        return true;
+      }
+      this.trim(maxSteps - 1);
+      if (this.count >= this.capacity) {
+        const target = maxSteps <= 4096
+          ? maxSteps
+          : Math.min(maxSteps, Math.max(16, this.capacity * 2));
+        this._grow(Math.max(this.count + 1, target));
+      }
+      let slot = this.head + this.count;
+      if (slot >= this.capacity) slot -= this.capacity;
+      this.entries[slot] = state;
+      this.entrySizes[slot] = size;
       this.count += 1;
       this.bytes += size;
       return true;
     }
 
-    trim(maxSteps) {
-      const limit = Math.max(0, maxSteps);
-      while (this.count > limit) this.shift();
+    _dropOldest() {
+      if (this.count === 0) return;
+      const head = this.head;
+      const size = this.entrySizes[head] || 0;
+      this.entries[head] = null;
+      this.entrySizes[head] = 0;
+      const nextHead = head + 1;
+      this.head = nextHead === this.capacity ? 0 : nextHead;
+      const nextBytes = this.bytes - size;
+      this.bytes = nextBytes > 0 ? nextBytes : 0;
+      this.count -= 1;
+      if (this.count === 0) this.clear();
     }
 
-    startStep(currentStep) {
-      if (this.count === 0) return currentStep;
-      const oldest = this.peekOldest();
-      return Number.isFinite(oldest?.s) ? normalizeStepCount(oldest.s) : Math.max(0, currentStep - this.count);
-    }
-
-    pop() {
+    peekNewestRaw() {
       if (this.count === 0) return undefined;
-      const value = this.entries.pop();
-      this.bytes = Math.max(0, this.bytes - storedBytes(value));
+      let tail = this.head + this.count - 1;
+      if (tail >= this.capacity) tail -= this.capacity;
+      return this.entries[tail];
+    }
+
+    popRaw() {
+      if (this.count === 0) return undefined;
+      let tail = this.head + this.count - 1;
+      if (tail >= this.capacity) tail -= this.capacity;
+      const value = this.entries[tail];
+      const size = this.entrySizes[tail] || 0;
+      this.entries[tail] = null;
+      this.entrySizes[tail] = 0;
+      const nextBytes = this.bytes - size;
+      this.bytes = nextBytes > 0 ? nextBytes : 0;
       this.count -= 1;
       if (this.count === 0) this.clear();
       return value;
     }
 
+    trim(maxSteps) {
+      const limit = Math.max(0, maxSteps);
+      while (this.count > limit) this._dropOldest();
+    }
+
+    acquireRecycledSlot(maxSteps) {
+      if (this.count === maxSteps && this.capacity === maxSteps) {
+        const candidate = this.entries[this.head];
+        if (candidate && candidate.isSimple === true) return candidate;
+      }
+      return null;
+    }
+
+    commitRecycledSlot(slot, maxSteps) {
+      if (this.count === maxSteps && this.capacity === maxSteps && this.entries[this.head] === slot) {
+        const head = this.head;
+        const size = slot.estimatedBytes;
+        const evictedSize = this.entrySizes[head] || 0;
+        this.entrySizes[head] = size;
+        const nextHead = head + 1;
+        this.head = nextHead === maxSteps ? 0 : nextHead;
+        const nextBytes = this.bytes - evictedSize;
+        this.bytes = (nextBytes > 0 ? nextBytes : 0) + size;
+        return true;
+      }
+      return this.record(slot, maxSteps);
+    }
+
+    startStep(currentStep) {
+      if (this.count === 0) return currentStep;
+      const oldest = this.entries[this.head];
+      const s = oldest?.s;
+      if (typeof s === "number" && s >= 0 && s <= Number.MAX_SAFE_INTEGER && (s | 0) === s) return s;
+      return Number.isFinite(s) ? normalizeStepCount(s) : Math.max(0, currentStep - this.count);
+    }
+
+    pop() {
+      return materializeEntry(this.popRaw());
+    }
+
     shift() {
       if (this.count === 0) return undefined;
-      const value = this.entries[this.head];
-      this.bytes = Math.max(0, this.bytes - storedBytes(value));
-      this.entries[this.head] = null;
-      this.head += 1;
+      const head = this.head;
+      const value = this.entries[head];
+      const size = this.entrySizes[head] || 0;
+      this.entries[head] = null;
+      this.entrySizes[head] = 0;
+      const nextHead = head + 1;
+      this.head = nextHead === this.capacity ? 0 : nextHead;
+      const nextBytes = this.bytes - size;
+      this.bytes = nextBytes > 0 ? nextBytes : 0;
       this.count -= 1;
-      if (this.head >= 4096 && this.head * 2 >= this.entries.length) {
-        this.entries = this.entries.slice(this.head);
-        this.head = 0;
-      } else if (this.count === 0) {
-        this.clear();
-      }
-      return value;
+      if (this.count === 0) this.clear();
+      return materializeEntry(value);
     }
 
     peekOldest() {
-      return this.count > 0 ? this.entries[this.head] : null;
+      return this.count > 0 ? materializeEntry(this.entries[this.head]) : null;
     }
 
     at(index) {
       const normalized = Number(index) | 0;
       if (normalized < 0 || normalized >= this.count) return undefined;
-      return this.entries[this.head + normalized];
+      let slot = this.head + normalized;
+      if (slot >= this.capacity) slot -= this.capacity;
+      return materializeEntry(this.entries[slot]);
     }
 
     forEach(callback) {
       if (typeof callback !== "function") return;
-      for (let index = 0; index < this.count; index += 1) {
-        callback(this.entries[this.head + index], index, this);
+      const count = this.count;
+      const capacity = this.capacity;
+      let slot = this.head;
+      for (let index = 0; index < count; index += 1) {
+        callback(materializeEntry(this.entries[slot]), index, this);
+        slot += 1;
+        if (slot === capacity) slot = 0;
       }
     }
 
     *[Symbol.iterator]() {
-      for (let index = this.head; index < this.entries.length; index += 1) {
-        yield this.entries[index];
+      const count = this.count;
+      const capacity = this.capacity;
+      let slot = this.head;
+      for (let index = 0; index < count; index += 1) {
+        yield materializeEntry(this.entries[slot]);
+        slot += 1;
+        if (slot === capacity) slot = 0;
       }
     }
   }
@@ -279,11 +398,16 @@
       ? 32 + (value.length * 8)
       : 0;
     const registerBytes =
-      estimateNumericArray(state.r)
+      (state.r0i >= 0 ? 16 : 0)
+      + (state.f0i >= 0 ? 16 : 0)
+      + (state.f1i >= 0 ? 16 : 0)
+      + estimateNumericArray(state.r)
       + estimateNumericArray(state.c0)
       + estimateNumericArray(state.c1)
       + estimateNumericArray(state.ff);
-    const memoryChangesBytes = estimateMemoryRuns(state.m);
+    const memoryChangesBytes =
+      (state.m0n > 0 ? 16 + state.m0n : 0)
+      + estimateMemoryRuns(state.m);
     const zeroTextWordBytes = state.zeroTextWords instanceof Map
       ? 32 + state.zeroTextWords.size * GENERIC_MAP_ENTRY_ESTIMATE_BYTES
       : 0;

@@ -8,7 +8,14 @@
 </head>
 <body>
   <h1>log perubahan</h1>
-  <p class="lead">webMARS 0.9.0</p>
+  <p class="lead">webMARS 0.9.1</p>
+
+  <h2>0.9.1 &mdash; Percepatan besar runtime MIPS tanpa merusak kontrak</h2>
+  <ul>
+    <li>Mengganti riwayat undo dengan ring buffer melingkar, daur ulang slot, dan delta inline untuk GPR, COP1, serta rentang byte berurutan.</li>
+    <li>Menambahkan tabel opcode SoA terkompilasi (termasuk 34 instruksi COP1/FPU), cache memori berhalaman 4 KB berbasis Int32Array, dan engine.runFastSlice().</li>
+    <li>Peningkatan benchmark resmi: tight loop 85x (32,8 MIPS), memory-bound 58,6x (17,6 MIPS), dan dengan observer tool 26,4x (9,2 MIPS).</li>
+  </ul>
 
   <h2>0.9.0 &mdash; Pesan terenkripsi ujung-ke-ujung, OAuth multi-penyedia, tema dan UI</h2>
   <ul>
