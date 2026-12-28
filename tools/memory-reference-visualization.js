@@ -11,17 +11,25 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
-      .mv-tool { display:flex; flex-direction:column; gap:8px; height:100%; box-sizing:border-box; padding:8px; font:12px "Segoe UI", Tahoma, sans-serif; }
-      .mv-title { margin:0; text-align:center; font-size:40px; color:var(--text-heading); line-height:1; }
-      .mv-main { display:grid; grid-template-columns:280px 1fr; gap:10px; min-height:0; flex:1; }
-      .mv-controls { border:1px solid var(--line); background:var(--surface-raised); padding:8px; display:flex; flex-direction:column; gap:8px; overflow:auto; }
-      .mv-controls label { font-weight:700; display:flex; flex-direction:column; gap:4px; }
-      .mv-canvas-wrap { border:1px solid var(--line); background:var(--surface); overflow:auto; padding:6px; }
-      .mv-canvas { display:block; image-rendering:pixelated; }
-      .mv-scale { border:1px solid var(--line); background:var(--surface); padding:6px; font-family:Consolas, monospace; }
-      .mv-footer { margin-top:auto; display:flex; align-items:center; justify-content:space-between; gap:8px; }
-      .mv-footer .ctrl { flex:1; text-align:center; font-weight:700; color:var(--text); }
-      .mv-footer .tool-btn { min-width:130px; }
+      .mv-tool { display:flex; flex-direction:column; gap:7px; height:100%; box-sizing:border-box; padding:8px 10px; font:12px "Segoe UI", Tahoma, sans-serif; }
+      .mv-title { margin:0; text-align:center; font-size:15px; font-weight:700; color:var(--text-heading); line-height:1.2; }
+      .mv-main { display:grid; grid-template-columns:250px minmax(0, 1fr); gap:8px; min-height:0; flex:1; }
+      .mv-controls { border:1px solid var(--line); border-radius:4px; background:var(--surface-raised); padding:8px; display:grid; grid-template-columns:1fr 1fr; align-content:start; gap:6px 8px; overflow:auto; }
+      .mv-controls label { font-weight:600; font-size:10.5px; display:flex; flex-direction:column; gap:2px; min-width:0; }
+      .mv-controls label select { width:100%; min-width:0; }
+      .mv-controls label:has([data-mv="base"]), .mv-controls label:has(input[type="checkbox"]), .mv-scale { grid-column:1 / -1; }
+      .mv-controls label:has(input[type="checkbox"]) { flex-direction:row; align-items:center; gap:6px; font-size:11px; }
+      .mv-canvas-wrap { border:1px solid var(--line); border-radius:4px; background:var(--surface); overflow:auto; padding:8px; display:flex; align-items:center; justify-content:center; }
+      .mv-canvas { display:block; image-rendering:pixelated; border:1px solid var(--line); }
+      .mv-scale { border:1px solid var(--line); border-radius:3px; background:var(--surface); padding:6px; font:10.5px/1.45 Consolas, monospace; display:flex; flex-direction:column; gap:3px; }
+      .mv-scale-title { font:700 10.5px "Segoe UI", Tahoma, sans-serif; color:var(--text-muted); margin-bottom:2px; }
+      .mv-scale-row { display:flex; align-items:center; gap:6px; }
+      .mv-scale-swatch { width:11px; height:11px; border-radius:2px; border:1px solid rgba(128,128,128,0.45); flex:0 0 auto; }
+      .mv-scale-meta { margin-top:3px; padding-top:3px; border-top:1px solid var(--line); color:var(--text-muted); font-size:10px; }
+      .mv-footer { margin-top:auto; display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:4px; border-top:1px solid var(--line); }
+      .mv-footer .ctrl { flex:1; text-align:center; font-size:11px; font-weight:600; color:var(--text-muted); }
+      .mv-footer .tool-btn { min-width:92px; }
+      .mv-footer .tool-btn[data-mv="connect"] { background:var(--accent); border-color:var(--accent-strong); color:var(--text-on-accent,#fff); font-weight:700; }
 
       /* Mobile uses a vertical split: compact controls first, visualizer below. */
       .desktop-stacked .mv-tool { gap:6px; padding:6px; }
@@ -99,7 +107,7 @@
     id: "memory-reference-visualization",
     label: "Memory Reference Visualization",
     create(ctx) {
-      const shell = ctx.createToolWindowShell("memory-reference-visualization", "Memory Reference Visualization", 880, 660, `
+      const shell = ctx.createToolWindowShell("memory-reference-visualization", "Memory Reference Visualization", 640, 460, `
         <div class="mv-tool">
           <h2 class="mv-title">Visualizing memory reference patterns</h2>
           <div class="mv-main">
@@ -182,13 +190,14 @@
       }
 
       function updateScaleLegend() {
-        const rows = COLOR_SCALE.map((step) => `${step.count.toString().padStart(4, " ")} -> ${step.color}`).join("\n");
-        scaleBox.textContent = [
-          t("Color scale (count -> color)"),
+        const rows = COLOR_SCALE.map((step) => (
+          `<div class="mv-scale-row"><span class="mv-scale-swatch" style="background:${step.color}"></span><span>${step.count}+</span><span>${step.color}</span></div>`
+        )).join("");
+        scaleBox.innerHTML = [
+          `<div class="mv-scale-title">${escapeHtml(t("Color scale (count -> color)"))}</div>`,
           rows,
-          t("Base: {address}", { address: `0x${baseAddress.toString(16).padStart(8, "0")}` }),
-          t("Words/unit: {value}", { value: wordsPerUnit })
-        ].join("\n");
+          `<div class="mv-scale-meta">${escapeHtml(t("Base: {address}", { address: `0x${baseAddress.toString(16).padStart(8, "0")}` }))}<br>${escapeHtml(t("Words/unit: {value}", { value: wordsPerUnit }))}</div>`
+        ].join("");
       }
 
       function clearCanvas() {

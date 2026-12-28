@@ -523,6 +523,8 @@ function createWindowManager(refs) {
   const TOOL_Z_BASE = 920;
   const NATIVE_Z_MAX = TOOL_Z_BASE - 12;
   const TOOL_Z_MAX = 1150;
+  const DIALOG_Z_BASE = 2000;
+  const DIALOG_Z_MAX = 2200;
   const SNAP_DISTANCE_PX = 20;
   const LINKED_EDGE_TOLERANCE_PX = 6;
   const MOVE_SNAP_MIN_SPAN_PX = 24;
@@ -566,6 +568,7 @@ function createWindowManager(refs) {
   };
   let nativeZCounter = NATIVE_Z_BASE;
   let toolZCounter = TOOL_Z_BASE;
+  let dialogZCounter = DIALOG_Z_BASE;
   let dragging = null;
   let resizing = null;
   let sharedDragging = null;
@@ -1062,9 +1065,25 @@ function createWindowManager(refs) {
     return true;
   }
 
+  function isDialogEntry(entry) {
+    return entry?.element?.classList?.contains("dialog-window") === true;
+  }
+
+  function rebalanceDialogs() {
+    const ordered = [...windows.values()]
+      .filter((entry) => isDialogEntry(entry))
+      .sort((a, b) => (Number.parseInt(a.element.style.zIndex || "0", 10) - Number.parseInt(b.element.style.zIndex || "0", 10)));
+    let z = DIALOG_Z_BASE;
+    ordered.forEach((entry) => {
+      entry.element.style.zIndex = `${z}`;
+      z += 1;
+    });
+    dialogZCounter = z;
+  }
+
   function rebalance(kind) {
     const ordered = [...windows.values()]
-      .filter((entry) => entry.kind === kind)
+      .filter((entry) => entry.kind === kind && (kind !== "tool" || !isDialogEntry(entry)))
       .sort((a, b) => (Number.parseInt(a.element.style.zIndex || "0", 10) - Number.parseInt(b.element.style.zIndex || "0", 10)));
 
     if (kind === "tool") {
@@ -1085,7 +1104,12 @@ function createWindowManager(refs) {
     nativeZCounter = z;
   }
 
-  function nextZ(kind) {
+  function nextZ(kind, entry = null) {
+    if (isDialogEntry(entry)) {
+      dialogZCounter += 1;
+      if (dialogZCounter >= DIALOG_Z_MAX) rebalanceDialogs();
+      return dialogZCounter;
+    }
     if (kind === "tool") {
       toolZCounter += 1;
       if (toolZCounter >= TOOL_Z_MAX) rebalance("tool");
@@ -1105,7 +1129,7 @@ function createWindowManager(refs) {
       entry.element.classList.remove("window-minimized");
     }
     syncWindowControlLabels(entry);
-    entry.element.style.zIndex = `${nextZ(entry.kind)}`;
+    entry.element.style.zIndex = `${nextZ(entry.kind, entry)}`;
     // Stacked mode has no z-order to bring forward, so focusing a window means
     // making it the visible panel. Focus that nobody asked for skips that part:
     // see focusForExecution.
@@ -5039,7 +5063,7 @@ const DEFAULT_PREFERENCES = {
   showBenchmarkPanel: false,
   showLabelsWindow: true,
   programArguments: false,
-  popupSyscallInput: false,
+  popupSyscallInput: true,
   displayAddressesHex: true,
   displayValuesHex: true,
   assembleOnOpen: false,

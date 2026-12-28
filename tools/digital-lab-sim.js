@@ -23,7 +23,7 @@
 
       .dlab-main {
         display: grid;
-        grid-template-columns: 1fr 1fr;
+        grid-template-columns: minmax(180px, 0.9fr) minmax(190px, 1.1fr);
         gap: 8px;
         min-height: 0;
         flex: 1 1 auto;
@@ -33,26 +33,28 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        gap: 10px;
+        gap: 12px;
+        height: 100%;
       }
 
       .dlab-digit {
-        width: 60px;
-        height: 80px;
+        width: 80px;
+        height: 108px;
         border: 1px solid #8f8f8f;
+        border-radius: 3px;
         background: #fff;
         image-rendering: crisp-edges;
       }
 
       .dlab-keypad-body {
         display: grid;
-        grid-template-columns: repeat(4, minmax(44px, 1fr));
-        gap: 6px;
+        grid-template-columns: repeat(4, minmax(38px, 1fr));
+        gap: 5px;
       }
 
       .dlab-key {
-        min-width: 44px;
-        min-height: 34px;
+        min-width: 38px;
+        min-height: 36px;
         padding: 0;
         margin: 0;
         font: 12px Tahoma, "Segoe UI", sans-serif;
@@ -63,9 +65,16 @@
         border: 1px solid var(--flat-line-soft);
         border-color: var(--flat-line-soft);
         color: var(--flat-text);
-        font-weight: 600;
+        font-weight: 700;
         cursor: pointer;
-        border-radius: 0;
+        border-radius: 2px;
+      }
+
+      .dlab-tool .tool-btn[data-dl="connect"] {
+        background: var(--accent);
+        border-color: var(--accent-strong);
+        color: var(--text-on-accent, #fff);
+        font-weight: 700;
       }
 
       .dlab-key.active {
@@ -155,7 +164,7 @@
     id: "digital-lab-sim",
     label: "Digital Lab Sim",
     create(ctx) {
-      const shell = ctx.createToolWindowShell("digital-lab-sim", "Digital Lab Sim", 560, 360, `
+      const shell = ctx.createToolWindowShell("digital-lab-sim", "Digital Lab Sim", 470, 290, `
         <div class="mars-tool-shell dlab-tool">
           <h2 class="mars-tool-heading">Digital Lab Sim</h2>
           <div class="dlab-main">

@@ -21,6 +21,7 @@
     ]);
     const INTEGER_SPECIFIERS = new Set(["char", "int", "signed", "unsigned", "short", "long"]);
     const NATIVE_KEYWORDS = new Set(["_Static_assert", "static", "extern", "inline", "volatile", "union", ...INTEGER_SPECIFIERS]);
+    const C99_KEYWORDS = new Set(["restrict", "float", "double", "_Complex", "_Imaginary"]);
     const MULTI_CHAR_PUNCT = [
       "<<=", ">>=", "...",
       "->",
@@ -84,7 +85,7 @@
         value: Number(BigInt.asIntN(32, exact)), highWord: Number(BigInt.asIntN(32, exact >> 32n)) };
     }
 
-    function tokenize(sourceText, { startLine = 1, startColumn = 1, allowAnnotations = true, native = false } = {}) {
+    function tokenize(sourceText, { startLine = 1, startColumn = 1, allowAnnotations = true, native = false, c99 = false } = {}) {
       const source = String(sourceText ?? "");
       const tokens = [];
       const diagnostics = [];
@@ -194,6 +195,7 @@
           case "\"": return { ok: true, value: "\"" };
           case "'": return { ok: true, value: "'" };
           case "\\": return { ok: true, value: "\\" };
+          case "?": return c99 ? { ok: true, value: "?" } : { ok: false, reason: "Unknown escape sequence '\\?'." };
           default:
             return { ok: false, reason: `Unknown escape sequence '\\${escapeChar}'.` };
         }
@@ -228,6 +230,22 @@
           return { ok: true, value: String.fromCharCode(code) };
         };
 
+        if (c99 && (escapeChar === "u" || escapeChar === "U")) {
+          const hexLen = escapeChar === "u" ? 4 : 8;
+          let hex = "";
+          for (let i = 0; i < hexLen && !atEnd() && /[0-9a-fA-F]/.test(peek()); i += 1) {
+            hex += advance();
+          }
+          if (hex.length !== hexLen) {
+            return { ok: false, value: "", reason: `Universal character name '\\${escapeChar}' requires ${hexLen} hex digits.` };
+          }
+          const cp = parseInt(hex, 16);
+          if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+            return { ok: false, value: "", reason: "Invalid universal character name code point." };
+          }
+          if (cp <= 0x7f) return finishNumericEscape(cp, "Universal character name");
+          return { ok: true, value: String.fromCodePoint(cp) };
+        }
         if (escapeChar === "x" || escapeChar === "X") {
           // C11 6.4.4.4: a hex escape consumes every hex digit in this token.
           const start = index;
@@ -306,11 +324,76 @@
           let value = "";
           while (!atEnd() && isIdentifierPart(peek())) value += advance();
           if (native && value === "_Bool") value = "bool";
-          const type = KEYWORDS.has(value) || (native && NATIVE_KEYWORDS.has(value)) ? "keyword" : "identifier";
+          const type = KEYWORDS.has(value) || (native && NATIVE_KEYWORDS.has(value)) || (c99 && C99_KEYWORDS.has(value)) ? "keyword" : "identifier";
           addToken(type, value, tokenLine, tokenColumn);
           continue;
         }
 
+        if (c99 && ch === "<" && peek(1) === ":") {
+          advance(); advance(); addToken("punct", "[", tokenLine, tokenColumn); continue;
+        }
+        if (c99 && ch === ":" && peek(1) === ">") {
+          advance(); advance(); addToken("punct", "]", tokenLine, tokenColumn); continue;
+        }
+        if (c99 && ch === "<" && peek(1) === "%") {
+          advance(); advance(); addToken("punct", "{", tokenLine, tokenColumn); continue;
+        }
+        if (c99 && ch === "%" && peek(1) === ">") {
+          advance(); advance(); addToken("punct", "}", tokenLine, tokenColumn); continue;
+        }
+        if (c99 && (/[0-9]/.test(ch) || (ch === "." && /[0-9]/.test(peek(1))))) {
+          const isHex = ch === "0" && (peek(1) === "x" || peek(1) === "X");
+          if (isHex) {
+            // C99 §6.4.4.2 hexadecimal floating-point constant: 0x[h].[h]p[+-]d[fFlL]
+            let look = 2;
+            while (/[0-9a-fA-F]/.test(peek(look))) look += 1;
+            if (peek(look) === ".") {
+              look += 1;
+              while (/[0-9a-fA-F]/.test(peek(look))) look += 1;
+            }
+            if (peek(look) === "p" || peek(look) === "P") {
+              let raw = advance() + advance();
+              while (/[0-9a-fA-F]/.test(peek())) raw += advance();
+              if (peek() === ".") {
+                raw += advance();
+                while (/[0-9a-fA-F]/.test(peek())) raw += advance();
+              }
+              raw += advance(); // p or P
+              if (peek() === "+" || peek() === "-") raw += advance();
+              while (/[0-9]/.test(peek())) raw += advance();
+              if (/[fFlL]/.test(peek())) raw += advance();
+              addToken("float", raw, tokenLine, tokenColumn);
+              continue;
+            }
+          }
+          if (!isHex) {
+            let look = 0;
+            while (/[0-9]/.test(peek(look))) look += 1;
+            const hasDot = peek(look) === ".";
+            if (hasDot) {
+              look += 1;
+              while (/[0-9]/.test(peek(look))) look += 1;
+            }
+            const hasExp = peek(look) === "e" || peek(look) === "E";
+            if (hasDot || hasExp) {
+              let raw = "";
+              while (/[0-9]/.test(peek())) raw += advance();
+              if (peek() === ".") {
+                raw += advance();
+                while (/[0-9]/.test(peek())) raw += advance();
+              }
+              if (peek() === "e" || peek() === "E") {
+                raw += advance();
+                if (peek() === "+" || peek() === "-") raw += advance();
+                while (/[0-9]/.test(peek())) raw += advance();
+              }
+              let suffix = "";
+              if (/[fFlL]/.test(peek())) suffix = advance();
+              addToken("float", raw + suffix, tokenLine, tokenColumn);
+              continue;
+            }
+          }
+        }
         if (/[0-9]/.test(ch)) {
           let value = "";
           if (ch === "0" && (peek(1) === "x" || peek(1) === "X")) {
@@ -407,7 +490,7 @@
       return { tokens, diagnostics };
     }
 
-    function createParser(tokens, { native = false } = {}) {
+    function createParser(tokens, { native = false, c99 = false } = {}) {
       let position = 0;
       let enclosingFunction = null;
       const diagnostics = [];
@@ -516,16 +599,17 @@
         }
         if (token.type === "keyword" && token.value === "enum") return true;
         if (isRecordKeyword(token)) {
-          return peekToken(1)?.type === "identifier";
+          return peekToken(1)?.type === "identifier" || (c99 && peekToken(1)?.value === "{");
         }
         if (token.type !== "keyword") return false;
+        if (c99 && (token.value === "float" || token.value === "double" || token.value === "_Complex" || token.value === "_Imaginary")) return true;
         if (native && INTEGER_SPECIFIERS.has(token.value)) return true;
         const normalized = normalizeTypeName(token.value);
         return allowVoid ? FUNCTION_RETURN_TYPES.has(normalized) : DECLARATION_TYPES.has(normalized);
       }
 
       function isTypeQualifier(token = current()) {
-        return token?.type === "keyword" && (token.value === "const" || (native && token.value === "volatile"));
+        return token?.type === "keyword" && (token.value === "const" || (native && token.value === "volatile") || (c99 && token.value === "restrict"));
       }
 
       function isFileSpecifier() {
@@ -549,6 +633,7 @@
               isConst = true;
               constToken = token;
             } else if (token.value === "volatile") isVolatile = true;
+            else if (c99 && token.value === "restrict") { /* accepted C99 qualifier */ }
             else if (token.value === "inline") isInline = true;
             else if (storageClass) diagnostics.push(createDiagnostic("Multiple storage classes in one declaration.", token, "parse"));
             else storageClass = token.value;
@@ -567,7 +652,7 @@
           typeToken = advance();
           if (check("identifier")) registerTag(advance().value, typeToken);
           baseTypeName = "int";
-        } else if (native && isRecordKeyword(current()) && peekToken(2).value === "{") {
+        } else if (native && isRecordKeyword(current()) && (peekToken(2).value === "{" || (c99 && peekToken(1).value === "{"))) {
           typeToken = current();
           const record = withParserNesting("record", () => parseStructItem(false));
           structs.push(record);
@@ -582,6 +667,24 @@
         } else if (check("identifier") && isVisibleTypedef(String(current().value || "").trim())) {
           typeToken = advance();
           baseTypeName = normalizeTypeName(typeToken.value);
+        } else if (c99 && (
+          (check("keyword", "_Complex") || check("keyword", "_Imaginary"))
+          || ((check("keyword", "float") || check("keyword", "double")) && (peekToken(1)?.value === "_Complex" || peekToken(1)?.value === "_Imaginary"))
+          || (check("keyword", "long") && peekToken(1)?.value === "double" && (peekToken(2)?.value === "_Complex" || peekToken(2)?.value === "_Imaginary"))
+        )) {
+          typeToken = current();
+          let floatBase = "double";
+          while (check("keyword", "_Complex") || check("keyword", "_Imaginary")
+            || check("keyword", "float") || check("keyword", "double") || check("keyword", "long")) {
+            const part = advance().value;
+            if (part === "float") floatBase = "float";
+            else if (part === "double") floatBase = "double";
+          }
+          baseTypeName = floatBase === "float" ? "struct __wm_cfloat" : "struct __wm_cdouble";
+        } else if (c99 && check("keyword", "long") && peekToken(1)?.type === "keyword" && peekToken(1)?.value === "double") {
+          typeToken = advance();
+          advance();
+          baseTypeName = "double";
         } else if (native && check("keyword") && INTEGER_SPECIFIERS.has(current().value)) {
           typeToken = current();
           const parts = new Set();
@@ -610,7 +713,18 @@
         if (typeToken) {
           if (native) readSpecifiers();
           let pointerDepth = 0;
-          while (match("punct", "*")) pointerDepth += 1;
+          let topLevelConst = isConst;
+          while (match("punct", "*")) {
+            pointerDepth += 1;
+            // C99 §6.7.5.1: qualifiers before '*' apply to the pointee, not the pointer object.
+            if (c99) {
+              topLevelConst = false;
+              while (isTypeQualifier()) {
+                const q = advance();
+                if (q.value === "const") topLevelConst = true;
+              }
+            }
+          }
           const functionTypedef = functionTypedefNames.has(baseTypeName);
           const effectivePointerDepth = functionTypedef
             ? Math.max(0, pointerDepth - 1)
@@ -619,7 +733,8 @@
             typeName: effectivePointerDepth > 0 ? pointerTypeName(baseTypeName, effectivePointerDepth) : baseTypeName,
             pointerDepth,
             baseTypeName,
-            isConst,
+            isConst: topLevelConst,
+            pointeeConst: pointerDepth > 0 && isConst,
             isVolatile,
             storageClass,
             isInline,
@@ -881,7 +996,9 @@
 
       function parseStructItem(consumeSemicolon = true) {
         const structToken = advance();
-        const nameToken = consume("identifier", null, "Expected tag name.");
+        const nameToken = (c99 && check("punct", "{"))
+          ? { value: `__anon_record_${++nextLocalTag}`, line: structToken.line, column: structToken.column }
+          : consume("identifier", null, "Expected tag name.");
         const structName = registerTag(nameToken?.value || "__error_struct", structToken, true);
         if (match("punct", ";")) {
           return {
@@ -896,17 +1013,31 @@
         }
         consume("punct", "{", "Expected '{' to start struct body.");
         const fields = [];
+        let sawFlexibleMember = false;
         function addField(typeName, isConst) {
           const unnamed = native && check("punct", ":");
           const pointer = startsGroupedPointer() ? parseGroupedPointer({ typeName, typeToken: current() }, false) : null;
           const token = unnamed ? current() : pointer?.nameToken || consume("identifier", null, "Expected struct field name.");
           if (!token) return false;
+          if (sawFlexibleMember) {
+            diagnostics.push(createDiagnostic("A flexible array member must be the last field of a struct.", token, "parse"));
+          }
           if (pointer) {
             typeName = pointer.valueType;
             isConst = pointer.isConst;
           }
-          const array = pointer?.arraySpec || (!unnamed && native && parseArrayLengthSpec(token, token.value, { allowOmittedLeading: false, elementType: typeName }));
-          if (pointer?.arraySpec && !array.arrayShape[0]) diagnostics.push(createDiagnostic("An array member requires an explicit length.", token, "parse"));
+          const array = pointer?.arraySpec || (!unnamed && native && parseArrayLengthSpec(token, token.value, { allowOmittedLeading: c99, elementType: typeName }));
+          const flexibleArray = Boolean(c99 && array && array.arrayShape.length === 1 && array.arrayShape[0] === 0);
+          if (flexibleArray) {
+            if (structToken.value === "union") {
+              diagnostics.push(createDiagnostic("A flexible array member is not allowed in a union.", token, "parse"));
+            }
+            if (!fields.some(f => f.name)) {
+              diagnostics.push(createDiagnostic("A struct with a flexible array member must have at least one other named member.", token, "parse"));
+            }
+            sawFlexibleMember = true;
+          }
+          if (pointer?.arraySpec && !array.arrayShape[0] && !flexibleArray) diagnostics.push(createDiagnostic("An array member requires an explicit length.", token, "parse"));
           let bitWidth = null;
           if (native && match("punct", ":")) {
             const base = resolveConstantType(typeName);
@@ -921,7 +1052,7 @@
             }
           }
           fields.push({ type: "field", name: unnamed ? "" : token.value, valueType: typeName, isConst, bitWidth,
-            arrayShape: array?.arrayShape || [], line: token.line, column: token.column });
+            flexibleArray, arrayShape: array?.arrayShape || [], line: token.line, column: token.column });
           return true;
         }
         while (!atEnd() && !check("punct", "}")) {
@@ -1052,7 +1183,8 @@
           const arraySpec = valueType !== paramTypeSpec.typeName ? groupedArray : parseArrayLengthSpec(paramTypeSpec?.typeToken || nameToken, paramName, {
             elementType: valueType,
             allowOmittedLeading: true,
-            allowOmittedInner: false
+            allowOmittedInner: false,
+            allowVlaParam: c99
           });
           if (native && resolveConstantType(valueType) === "void") {
             if (!nameToken && !arraySpec && !params.length && !isConst && !paramTypeSpec.isVolatile && check("punct", ")")) break;
@@ -1064,10 +1196,12 @@
           if (arraySpec) {
             // C-style parameter decay: first dimension is pointer-like and treated as unknown.
             if (arrayShape.length) arrayShape[0] = 0;
-            for (let i = 1; i < arrayShape.length; i += 1) {
-              if (!Number.isFinite(arrayShape[i]) || arrayShape[i] <= 0) {
-                diagnostics.push(createDiagnostic(translateText("Array parameter '{paramName}' requires positive inner dimensions.", { paramName }), nameToken || paramTypeSpec?.typeToken, "parse"));
-                arrayShape[i] = 1;
+            if (!arraySpec.isVla) {
+              for (let i = 1; i < arrayShape.length; i += 1) {
+                if (!Number.isFinite(arrayShape[i]) || arrayShape[i] <= 0) {
+                  diagnostics.push(createDiagnostic(translateText("Array parameter '{paramName}' requires positive inner dimensions.", { paramName }), nameToken || paramTypeSpec?.typeToken, "parse"));
+                  arrayShape[i] = 1;
+                }
               }
             }
           }
@@ -1079,6 +1213,8 @@
             isConst: isConst === true,
             declarationKind,
             arrayShape,
+            isVla: arraySpec?.isVla === true,
+            vlaDimExprs: arraySpec?.vlaDimExprs || null,
             line: nameToken?.line || current().line,
             column: nameToken?.column || current().column
           });
@@ -1345,11 +1481,16 @@
         if (!match("punct", "[")) return null;
         const allowOmittedLeading = options.allowOmittedLeading !== false;
         const allowOmittedInner = options.allowOmittedInner === true;
+        const allowVla = options.allowVla === true;
+        const allowVlaParam = options.allowVlaParam === true;
         const arrayShape = [];
+        const rawDimExprs = [];
+        let sawVla = false;
         let dimensionIndex = 0;
 
         while (true) {
           let lengthValue = 1;
+          let dimExpr = null;
           if (check("punct", "]")) {
             consume("punct", "]", "Expected ']' after array length.");
             const allowOmittedCurrent = dimensionIndex === 0 ? allowOmittedLeading : allowOmittedInner;
@@ -1357,15 +1498,24 @@
               diagnostics.push(createDiagnostic(translateText("Array '{value}' requires explicit length for dimension {index}.", { value: ownerName || "value", index: dimensionIndex + 1 }), typeToken, "parse"));
             }
             lengthValue = 0;
+            dimExpr = null;
           } else if (native && !isBareArrayExtent()) {
             const extentStart = current();
-            const value = evaluateIntegerConstant(parseExpression());
+            const extentExpr = parseExpression();
+            const value = evaluateIntegerConstant(extentExpr);
             if (!Number.isFinite(value)) {
-              diagnostics.push(createDiagnostic("Expected a supported integer constant expression for the array length.", extentStart, "parse"));
+              if (c99 && (allowVla || allowVlaParam)) {
+                sawVla = true;
+                dimExpr = extentExpr;
+                lengthValue = 1;
+              } else {
+                diagnostics.push(createDiagnostic("Expected a supported integer constant expression for the array length.", extentStart, "parse"));
+              }
             } else if (value <= 0) {
               diagnostics.push(createDiagnostic(translateText("Array '{value}' must have a positive length in dimension {index}.", { value: ownerName || "value", index: dimensionIndex + 1 }), extentStart, "parse"));
             } else {
               lengthValue = value;
+              dimExpr = extentExpr;
             }
             consume("punct", "]", "Expected ']' after array length.");
           } else {
@@ -1401,10 +1551,23 @@
           }
 
           arrayShape.push(lengthValue);
+          rawDimExprs.push(dimExpr);
           dimensionIndex += 1;
           if (!match("punct", "[")) break;
         }
 
+        if (sawVla) {
+          return {
+            arrayShape: arrayShape.map((d) => (d > 0 ? d : 0)),
+            isVla: true,
+            isVla2D: rawDimExprs.length >= 2,
+            lengthExpr: rawDimExprs[0],
+            colsExpr: rawDimExprs.length >= 2 ? rawDimExprs[1] : null,
+            vlaDimExprs: rawDimExprs,
+            line: typeToken?.line || current().line,
+            column: typeToken?.column || current().column
+          };
+        }
         if (native && !checkArrayLayout(arrayShape, options.elementType, typeToken)) arrayShape.fill(1);
         return {
           arrayShape,
@@ -1466,7 +1629,8 @@
         const arraySpec = typeSpec.groupedArray || parseArrayLengthSpec(typeToken, name, {
           elementType: declaredType,
           allowOmittedLeading: true,
-          allowOmittedInner: false
+          allowOmittedInner: false,
+          allowVla: c99 && !isGlobal && typeSpec.storageClass !== "static" && typeSpec.storageClass !== "extern"
         });
         noteOrdinaryName(nameToken);
         return finishObjectDeclaration(typeSpec, nameToken, arraySpec, name, requireSemicolon, isGlobal);
@@ -1531,6 +1695,32 @@
             }
           }
         }
+        if (arraySpec?.isVla) {
+          if (initializer) {
+            diagnostics.push(createDiagnostic("Variable-sized object may not be initialized.", initializer, "parse"));
+          }
+          if (requireSemicolon) consume("punct", ";", "Expected ';' after variable declaration.");
+          return {
+            type: "declaration",
+            storage: "local",
+            valueType: declaredType,
+            isConst: typeSpec?.isConst === true,
+            isVolatile: typeSpec?.isVolatile === true,
+            storageClass: typeSpec?.storageClass || "",
+            declarationKind: "array",
+            isVla: true,
+            isVla2D: Boolean(arraySpec.isVla2D),
+            lengthExpr: arraySpec.lengthExpr,
+            colsExpr: arraySpec.colsExpr || null,
+            vlaDimExprs: arraySpec.vlaDimExprs || (arraySpec.colsExpr ? [arraySpec.lengthExpr, arraySpec.colsExpr] : [arraySpec.lengthExpr]),
+            arrayShape: (arraySpec.vlaDimExprs || []).map(() => 1),
+            arrayLength: 0,
+            name,
+            initializer: null,
+            line: typeToken?.line || current().line,
+            column: typeToken?.column || current().column
+          };
+        }
         if (requireSemicolon) consume("punct", ";", "Expected ';' after variable declaration.");
         return {
           type: compound ? "array_literal" : "declaration",
@@ -1574,7 +1764,13 @@
           // In C the pointer stars belong to the declarator, not to the type: in
           // 'int* p, q' only p is a pointer, so each declarator counts its own.
           let pointerDepth = 0;
-          while (match("punct", "*")) pointerDepth += 1;
+          while (match("punct", "*")) {
+            pointerDepth += 1;
+            // C99 §6.7.5.1: allow qualifiers directly on pointer declarators (e.g. int * restrict p).
+            if (c99) {
+              while (isTypeQualifier()) advance();
+            }
+          }
           const base = typeSpec?.baseTypeName || normalizeTypeName(typeSpec?.typeName || "int");
           const depth = native && functionTypedefNames.has(base) ? Math.max(0, pointerDepth - 1) : pointerDepth;
           const declaratorSpec = {
@@ -1966,6 +2162,11 @@
           offset += 2;
         } else if (token.type === "identifier" && isVisibleTypedef(String(token.value || "").trim())) {
           offset += 1;
+        } else if (c99 && token.type === "keyword" && (token.value === "float" || token.value === "double" || token.value === "_Complex" || token.value === "_Imaginary"
+          || (token.value === "long" && peekToken(offset + 1)?.value === "double"))) {
+          do {
+            token = peekToken(++offset);
+          } while (token && token.type === "keyword" && (token.value === "float" || token.value === "double" || token.value === "_Complex" || token.value === "_Imaginary" || token.value === "long" || isTypeQualifier(token)));
         } else if (native && token.type === "keyword" && INTEGER_SPECIFIERS.has(token.value)) {
           do {
             token = peekToken(++offset);
@@ -1977,6 +2178,25 @@
         }
 
         while (native && isTypeQualifier(peekToken(offset))) offset++;
+        if (c99 && peekToken(offset)?.type === "punct" && peekToken(offset)?.value === "(" && peekToken(offset + 1)?.value === "*") {
+          let depth = 0;
+          do {
+            const t = peekToken(offset++);
+            if (!t) return false;
+            if (t.value === "(") depth += 1;
+            else if (t.value === ")") depth -= 1;
+          } while (depth > 0);
+          while (peekToken(offset)?.value === "[") {
+            let b = 0;
+            do {
+              const t = peekToken(offset++);
+              if (!t) return false;
+              if (t.value === "[") b += 1;
+              else if (t.value === "]") b -= 1;
+            } while (b > 0);
+          }
+          return peekToken(offset)?.value === ")";
+        }
         while (true) {
           const pointerToken = peekToken(offset);
           if (!pointerToken || pointerToken.type !== "punct" || pointerToken.value !== "*") break;
@@ -1997,7 +2217,24 @@
           const literal = finishObjectDeclaration(typeSpec, token, arraySpec, "compound literal", false, false, true);
           return parsePostfixExpression(literal);
         }
-        if (!native || !isLargeStructTypeName(resolveConstantType(typeSpec.typeName)) || !check("punct", "{")) return null;
+        if (!native || !isLargeStructTypeName(resolveConstantType(typeSpec.typeName)) || !check("punct", "{")) {
+          if (c99 && !arraySpec && check("punct", "{")) {
+            const list = parseArrayInitializer(token);
+            if (list.elements.length !== 1 || list.elements[0].type === "array_initializer" || list.elements[0].type === "designated_initializer") {
+              diagnostics.push(createDiagnostic("A scalar compound literal must contain one expression.", list, "parse"));
+              return null;
+            }
+            return parsePostfixExpression({
+              type: "scalar_literal",
+              valueType: typeSpec.typeName,
+              isConst: typeSpec.isConst === true,
+              initializer: list.elements[0],
+              line: token.line,
+              column: token.column
+            });
+          }
+          return null;
+        }
         return parsePostfixExpression({
           type: "struct_literal", valueType: typeSpec.typeName, isConst: typeSpec.isConst === true,
           initializer: parseArrayInitializer(token), line: token.line, column: token.column
@@ -2022,6 +2259,10 @@
               typeSpec = parseTypeSpecifier({ allowVoid: hasVoid });
               if (native && typeSpec.typeName === "void") {
                 diagnostics.push(createDiagnostic("Cannot apply 'sizeof' to incomplete type 'void'.", typeSpec.typeToken, "parse"));
+              }
+              if (c99 && startsGroupedPointer()) {
+                const grouped = parseGroupedPointer(typeSpec, true);
+                typeSpec = { ...typeSpec, typeName: grouped.valueType };
               }
               const arraySpec = native && parseArrayLengthSpec(typeSpec.typeToken, "type name", { elementType: typeSpec.typeName });
               consume("punct", ")", "Expected ')' after the type in 'sizeof'.");
@@ -2078,7 +2319,11 @@
         }
         if (looksLikeCastExpression()) {
           const openToken = consume("punct", "(", "Expected '(' before cast type.");
-          const typeSpec = parseTypeSpecifier({ allowVoid: false, allowConst: true });
+          let typeSpec = parseTypeSpecifier({ allowVoid: false, allowConst: true });
+          if (c99 && startsGroupedPointer()) {
+            const grouped = parseGroupedPointer(typeSpec, true);
+            typeSpec = { ...typeSpec, typeName: grouped.valueType };
+          }
           const arraySpec = native && parseArrayLengthSpec(typeSpec.typeToken, "compound literal", { elementType: typeSpec.typeName });
           consume("punct", ")", "Expected ')' after cast type.");
           const literal = literalAfterType(typeSpec, openToken, arraySpec);
@@ -2273,6 +2518,51 @@
             literalType: converted.literalType || "int",
             highWord: converted.highWord,
             literalRadix: converted.radix,
+            line: token.line,
+            column: token.column
+          };
+        }
+        if (match("float")) {
+          const token = previous();
+          const rawValue = String(token.value || "0");
+          const isSingle = /[fF]$/.test(rawValue);
+          const numericText = rawValue.replace(/[fFlL]$/, "");
+          let numericValue;
+          if (/^0[xX]/.test(numericText)) {
+            const m = /^0[xX]([0-9a-fA-F]*)(?:\.([0-9a-fA-F]*))?[pP]([+-]?[0-9]+)$/.exec(numericText);
+            if (m) {
+              const intPart = m[1] ? parseInt(m[1], 16) : 0;
+              let fracPart = 0;
+              if (m[2]) {
+                for (let i = 0; i < m[2].length; i += 1) {
+                  fracPart += parseInt(m[2][i], 16) * Math.pow(16, -(i + 1));
+                }
+              }
+              numericValue = (intPart + fracPart) * Math.pow(2, parseInt(m[3], 10));
+            } else {
+              numericValue = NaN;
+            }
+          } else {
+            numericValue = Number(numericText);
+          }
+          const buffer = new ArrayBuffer(8);
+          const view = new DataView(buffer);
+          let lowWord = 0;
+          let highWord = 0;
+          if (isSingle) {
+            view.setFloat32(0, numericValue, true);
+            lowWord = view.getInt32(0, true);
+          } else {
+            view.setFloat64(0, numericValue, true);
+            lowWord = view.getInt32(0, true);
+            highWord = view.getInt32(4, true);
+          }
+          return {
+            type: "float_literal",
+            value: numericValue,
+            floatType: isSingle ? "float" : "double",
+            lowWord,
+            highWord,
             line: token.line,
             column: token.column
           };

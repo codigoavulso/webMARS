@@ -26,7 +26,8 @@
   }
 
   function createRuntimeIo({
-    messagesPane, translateText, runDialogPrompt, runDialogConfirm, postRunRaw, onInputReady, playMidiTone
+    messagesPane, translateText, runDialogPrompt, runDialogConfirm, postRunRaw, onInputReady, playMidiTone,
+    shouldForcePopup = null
   }) {
     const popupDialogState = {
       input: null,
@@ -51,8 +52,10 @@
     }
 
     function usePopup(kind, key, preferred) {
-      // Preferences can change while the simulator waits for an answer.
-      return popupDialogState[kind]?.key === key || (preferred && inlineRequestKey !== key);
+      // Preferences can change while the simulator waits for an answer, and a
+      // maximized tool window hides the inline Run I/O input field.
+      const forced = typeof shouldForcePopup === "function" && shouldForcePopup() === true;
+      return popupDialogState[kind]?.key === key || ((preferred || forced) && inlineRequestKey !== key);
     }
 
     function readInlineInput(key, prompt, keyboard) {

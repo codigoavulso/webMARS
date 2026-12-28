@@ -11,78 +11,43 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
-      .float-tool { display:flex; flex-direction:column; gap:10px; height:100%; box-sizing:border-box; padding:10px; font:12px "Segoe UI", Tahoma, sans-serif; }
-      .float-tool h2 { margin:0; text-align:center; font-size:40px; color:var(--text-heading); }
-      .float-hex-row { display:grid; grid-template-columns: 1fr auto; gap:12px; align-items:center; }
-      .float-hex { width:100%; box-sizing:border-box; border:1px solid var(--line); padding:6px 8px; font: 42px Consolas, monospace; color:var(--readout-red); text-align:center; letter-spacing:1px; }
-      .float-note { font-size:30px; color:var(--text-heading); }
-      .float-bin-row { display:grid; grid-template-columns: 80px 170px 1fr auto; gap:8px; align-items:center; }
-      .float-input { width:100%; box-sizing:border-box; border:1px solid var(--line); padding:4px 6px; font: 38px Consolas, monospace; text-align:center; }
-      .float-input.sign { font-size:30px; }
-      .float-label-row { display:grid; grid-template-columns: 80px 170px 1fr auto; gap:8px; color:var(--text-heading); font-weight:700; text-align:center; }
-      .float-expansion { font: 37px Consolas, monospace; color:var(--flat-text); padding:4px 0; }
-      .float-dec-row { display:grid; grid-template-columns: 1fr 1fr; gap:10px; align-items:center; }
-      .float-dec { width:100%; box-sizing:border-box; border:1px solid var(--line); padding:8px 10px; font: 38px Consolas, monospace; color:var(--readout-blue); text-align:right; }
-      .float-instructions { border:1px solid var(--line); padding:8px; background:var(--surface-raised); color:var(--text-heading); }
-      .float-attach { display:flex; align-items:center; gap:8px; }
-      .float-attach select { min-width:150px; }
-      .float-footer { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:auto; }
-      .float-footer .ctrl { flex:1; text-align:center; font-weight:700; color:var(--text); }
-      .float-footer .tool-btn { min-width:130px; }
+      .float-tool { display:flex; flex-direction:column; gap:8px; height:100%; box-sizing:border-box; padding:10px 12px; font:12px "Segoe UI", Tahoma, sans-serif; }
+      .float-tool h2 { margin:0; text-align:center; font-size:15px; font-weight:700; color:var(--text-heading); }
+      .float-hex-row { display:grid; grid-template-columns:minmax(0, 1fr) auto; gap:8px; align-items:center; }
+      .float-hex { width:100%; box-sizing:border-box; border:1px solid var(--line); border-radius:4px; padding:5px 8px; font:700 22px Consolas, monospace; color:var(--readout-red); background:var(--surface); text-align:center; letter-spacing:2px; }
+      .float-note { font-size:11.5px; color:var(--text-muted); white-space:nowrap; }
+      .float-bin-row { display:grid; grid-template-columns:42px 104px minmax(0, 1fr) auto; gap:6px; align-items:center; }
+      .float-input { width:100%; box-sizing:border-box; border:1px solid var(--line); border-radius:4px; padding:5px 6px; font:600 13.5px Consolas, monospace; background:var(--surface); text-align:center; letter-spacing:0.6px; }
+      .float-input.sign { border-bottom:3px solid #ef5350; }
+      .float-input[data-fr="exp"] { border-bottom:3px solid #29b6f6; }
+      .float-input[data-fr="frac"] { border-bottom:3px solid #66bb6a; }
+      .float-label-row { display:grid; grid-template-columns:42px 104px minmax(0, 1fr) auto; gap:6px; color:var(--text-muted); font-size:11px; font-weight:700; text-align:center; margin-top:-4px; }
+      .float-dec-row { display:grid; grid-template-columns:minmax(0, 1.3fr) minmax(0, 1fr); gap:8px; align-items:center; }
+      .float-expansion { font:12.5px Consolas, monospace; color:var(--flat-text); padding:6px 8px; border:1px solid var(--line); border-radius:4px; background:var(--surface-raised); overflow-x:auto; white-space:nowrap; }
+      .float-dec { width:100%; box-sizing:border-box; border:1px solid var(--line); border-radius:4px; padding:5px 8px; font:700 18px Consolas, monospace; color:var(--readout-blue); background:var(--surface); text-align:right; }
+      .float-instructions { border:1px solid var(--line); border-radius:4px; padding:6px 8px; background:var(--surface-raised); color:var(--text-heading); font-size:11.5px; }
+      .float-attach { display:flex; align-items:center; gap:8px; font-size:11.5px; }
+      .float-attach select { min-width:110px; }
+      .float-footer { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:auto; padding-top:4px; border-top:1px solid var(--line); }
+      .float-footer .ctrl { flex:1; text-align:center; font-size:11px; font-weight:600; color:var(--text-muted); }
+      .float-footer .tool-btn { min-width:100px; }
+      .float-footer .tool-btn[data-fr="connect"] { background:var(--accent); border-color:var(--accent-strong); color:var(--text-on-accent,#fff); font-weight:700; }
 
-      /* The desktop presentation deliberately uses display-sized type. On a
-         phone, preserve the IEEE-754 hierarchy without forcing horizontal
-         overflow or allowing annotations to compete with the values. */
       .desktop-stacked .float-tool { gap:7px; padding:7px; font-size:12px; }
       .desktop-stacked .float-tool h2 { font-size:21px; line-height:1.15; }
-      .desktop-stacked .float-hex-row {
-        grid-template-columns:minmax(0, 1fr);
-        gap:2px;
-      }
-      .desktop-stacked .float-hex { padding:5px 7px; font-size:24px; }
-      .desktop-stacked .float-note {
-        font-size:11px;
-        line-height:1.2;
-        text-align:center;
-        color:var(--text-muted);
-      }
-      .desktop-stacked .float-bin-row {
-        grid-template-columns:36px 82px minmax(0, 1fr);
-        gap:5px;
-      }
-      .desktop-stacked .float-bin-row .float-note {
-        grid-column:1 / -1;
-      }
-      .desktop-stacked .float-input {
-        min-width:0;
-        padding:5px 3px;
-        font-size:clamp(11px, 3.4vw, 16px);
-        letter-spacing:0;
-      }
-      .desktop-stacked .float-input.sign { font-size:16px; }
-      .desktop-stacked .float-label-row {
-        grid-template-columns:36px 82px minmax(0, 1fr);
-        gap:5px;
-        font-size:11px;
-      }
+      .desktop-stacked .float-hex-row { grid-template-columns:minmax(0, 1fr); gap:2px; }
+      .desktop-stacked .float-hex { padding:5px 7px; font-size:20px; }
+      .desktop-stacked .float-note { font-size:11px; line-height:1.2; text-align:center; }
+      .desktop-stacked .float-bin-row { grid-template-columns:36px 82px minmax(0, 1fr); gap:5px; }
+      .desktop-stacked .float-bin-row .float-note { grid-column:1 / -1; }
+      .desktop-stacked .float-input { min-width:0; padding:5px 3px; font-size:clamp(11px, 3.2vw, 13px); letter-spacing:0; }
+      .desktop-stacked .float-label-row { grid-template-columns:36px 82px minmax(0, 1fr); gap:5px; font-size:11px; }
       .desktop-stacked .float-label-row > :last-child { display:none; }
-      .desktop-stacked .float-dec-row {
-        grid-template-columns:minmax(0, 1fr);
-        gap:5px;
-      }
-      .desktop-stacked .float-expansion {
-        padding:2px 0;
-        font-size:13px;
-        line-height:1.35;
-        overflow-wrap:anywhere;
-      }
-      .desktop-stacked .float-dec { padding:6px 8px; font-size:20px; text-align:center; }
+      .desktop-stacked .float-dec-row { grid-template-columns:minmax(0, 1fr); gap:5px; }
+      .desktop-stacked .float-expansion { font-size:12px; white-space:normal; overflow-wrap:anywhere; }
+      .desktop-stacked .float-dec { padding:6px 8px; font-size:18px; text-align:center; }
       .desktop-stacked .float-instructions { padding:6px; line-height:1.3; }
-      .desktop-stacked .float-attach {
-        display:grid;
-        grid-template-columns:minmax(0, 1fr) auto;
-        gap:6px;
-      }
+      .desktop-stacked .float-attach { display:grid; grid-template-columns:minmax(0, 1fr) auto; gap:6px; }
       .desktop-stacked .float-attach select { min-width:86px; width:100%; }
       .desktop-stacked .float-footer { gap:5px; overflow-x:auto; }
       .desktop-stacked .float-footer .ctrl { display:none; }
@@ -143,7 +108,7 @@
     id: "float-representation",
     label: "Floating Point Representation",
     create(ctx) {
-      const shell = ctx.createToolWindowShell("float-representation", "Floating Point Representation", 760, 500, `
+      const shell = ctx.createToolWindowShell("float-representation", "Floating Point Representation", 620, 320, `
         <div class="float-tool">
           <h2>32-bit IEEE 754 Floating Point Representation</h2>
           <div class="float-hex-row">

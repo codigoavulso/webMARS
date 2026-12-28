@@ -349,6 +349,22 @@
             "id": "compiler-c1-native"
         },
         {
+            "label": "Mandelbrot fractal in C99",
+            "path": "c99_mandelbrot.c",
+            "category": "C and compilation",
+            "minSubset": "C99",
+            "languages": "*",
+            "id": "c99-mandelbrot"
+        },
+        {
+            "label": "Solar system radar in C99",
+            "path": "c99_solar_radar.c",
+            "category": "C and compilation",
+            "minSubset": "C99",
+            "languages": "*",
+            "id": "c99-solar-radar"
+        },
+        {
             "label": "Keyboard and display through MMIO",
             "path": "keyboard_display_mmio_echo.asm",
             "category": "Devices and system",

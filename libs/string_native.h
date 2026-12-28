@@ -203,3 +203,89 @@ char* memset(char* dst, int value, size_t count) {
   }
   return dst;
 }
+
+char* memchr(char* s, int ch, size_t count) {
+  int target = ch & 255;
+  size_t index = 0;
+  while (index < count) {
+    if (((int)s[index] & 255) == target) return s + index;
+    index = index + 1;
+  }
+  return NULL;
+}
+
+char* strchr(char* s, int ch) {
+  int target = ch & 255;
+  int index = 0;
+  while (true) {
+    int cur = (int)s[index] & 255;
+    if (cur == target) return s + index;
+    if (cur == 0) return NULL;
+    index = index + 1;
+  }
+  return NULL;
+}
+
+char* strrchr(char* s, int ch) {
+  int target = ch & 255;
+  char* last = NULL;
+  int index = 0;
+  while (true) {
+    int cur = (int)s[index] & 255;
+    if (cur == target) last = s + index;
+    if (cur == 0) return last;
+    index = index + 1;
+  }
+  return last;
+}
+
+char* strstr(char* haystack, char* needle) {
+  if (needle[0] == '\0') return haystack;
+  int h = 0;
+  while (haystack[h] != '\0') {
+    int n = 0;
+    while (needle[n] != '\0' && haystack[h + n] == needle[n]) {
+      n = n + 1;
+    }
+    if (needle[n] == '\0') return haystack + h;
+    h = h + 1;
+  }
+  return NULL;
+}
+
+size_t strspn(char* s, char* accept) {
+  size_t count = 0;
+  while (s[count] != '\0' && strchr(accept, (int)s[count]) != NULL) {
+    count = count + 1;
+  }
+  return count;
+}
+
+size_t strcspn(char* s, char* reject) {
+  size_t count = 0;
+  while (s[count] != '\0' && strchr(reject, (int)s[count]) == NULL) {
+    count = count + 1;
+  }
+  return count;
+}
+
+char* _string_strtok_state = NULL;
+
+char* strtok(char* str, char* delim) {
+  char* cur = str != NULL ? str : _string_strtok_state;
+  if (cur == NULL) return NULL;
+  cur = cur + strspn(cur, delim);
+  if (*cur == '\0') {
+    _string_strtok_state = NULL;
+    return NULL;
+  }
+  char* start = cur;
+  cur = cur + strcspn(cur, delim);
+  if (*cur != '\0') {
+    *cur = '\0';
+    _string_strtok_state = cur + 1;
+  } else {
+    _string_strtok_state = NULL;
+  }
+  return start;
+}

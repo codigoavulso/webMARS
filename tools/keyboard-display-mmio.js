@@ -134,18 +134,32 @@
       }
 
       .kd-options {
-        display: grid;
-        grid-template-columns: auto auto minmax(180px, 1fr);
-        gap: 6px 8px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 10px;
         align-items: center;
       }
 
+      .kd-options select {
+        max-width: 340px;
+      }
+
       .kd-options .kd-delay-group {
-        display: grid;
-        grid-template-columns: auto minmax(180px, 1fr);
-        gap: 6px 8px;
-        grid-column: 1 / -1;
+        display: inline-flex;
+        gap: 8px;
         align-items: center;
+      }
+
+      .kd-options .kd-delay-group input[type="range"] {
+        width: 180px;
+        max-width: 240px;
+      }
+
+      .kd-tool .tool-btn[data-kd="connect"] {
+        background: var(--accent);
+        border-color: var(--accent-strong);
+        color: var(--text-on-accent, #fff);
+        font-weight: 700;
       }
 
       .kd-options select,
@@ -180,7 +194,7 @@
     id: "keyboard-display-mmio",
     label: "Keyboard and Display MMIO Simulator",
     create(ctx) {
-      const shell = ctx.createToolWindowShell("keyboard-display-mmio", "Keyboard and Display MMIO Simulator", 980, 760, `
+      const shell = ctx.createToolWindowShell("keyboard-display-mmio", "Keyboard and Display MMIO Simulator", 680, 440, `
         <div class="mars-tool-shell kd-tool">
           <h2 class="mars-tool-heading">Keyboard and Display MMIO Simulator</h2>
           <div class="mars-tool-split-vertical kd-split" data-kd="split">

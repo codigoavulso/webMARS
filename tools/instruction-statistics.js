@@ -11,16 +11,22 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
-      .istats-tool { display:flex; flex-direction:column; gap:10px; height:100%; padding:10px; box-sizing:border-box; font:12px "Segoe UI", Tahoma, sans-serif; }
-      .istats-grid { display:grid; grid-template-columns:auto 1fr 1fr; gap:8px; align-items:center; }
-      .istats-grid label { font-weight:700; text-align:right; color:var(--text); }
-      .istats-grid input { width:100%; box-sizing:border-box; border:1px solid var(--line); background:var(--surface-raised); padding:4px 6px; font-family:Consolas, monospace; }
-      .istats-bar { border:1px solid var(--line); height:24px; position:relative; background:linear-gradient(var(--surface-raised), var(--surface-inset)); }
+      .istats-tool { display:flex; flex-direction:column; gap:8px; height:100%; padding:10px 12px; box-sizing:border-box; font:12px "Segoe UI", Tahoma, sans-serif; }
+      .istats-grid { display:grid; grid-template-columns:auto 84px minmax(0, 1fr); gap:6px 10px; align-items:center; }
+      .istats-grid label { font-weight:700; text-align:right; color:var(--text); white-space:nowrap; }
+      .istats-grid input { width:100%; box-sizing:border-box; border:1px solid var(--line); border-radius:3px; background:var(--surface-raised); padding:4px 6px; font:700 12px Consolas, monospace; text-align:right; }
+      .istats-bar { border:1px solid var(--line); border-radius:3px; height:22px; position:relative; overflow:hidden; background:var(--surface-muted); }
       .istats-fill { position:absolute; left:0; top:0; bottom:0; background:linear-gradient(90deg, var(--bar-hi), var(--bar-lo)); }
-      .istats-bar span { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-weight:700; color:var(--accent); }
-      .istats-footer { margin-top:auto; display:flex; gap:10px; align-items:center; justify-content:space-between; }
-      .istats-footer .ctrl { flex:1; text-align:center; font-weight:700; color:var(--text); }
-      .istats-footer .tool-btn { min-width:130px; }
+      .istats-fill[data-is-fill="alu"] { background:linear-gradient(90deg, #42a5f5, #1e88e5); }
+      .istats-fill[data-is-fill="jump"] { background:linear-gradient(90deg, #ab47bc, #8e24aa); }
+      .istats-fill[data-is-fill="branch"] { background:linear-gradient(90deg, #ffa726, #fb8c00); }
+      .istats-fill[data-is-fill="memory"] { background:linear-gradient(90deg, #ef5350, #e53935); }
+      .istats-fill[data-is-fill="other"] { background:linear-gradient(90deg, #78909c, #546e7a); }
+      .istats-bar span { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font:700 11px Consolas, monospace; color:var(--text); }
+      .istats-footer { margin-top:auto; display:flex; gap:8px; align-items:center; justify-content:space-between; padding-top:4px; border-top:1px solid var(--line); }
+      .istats-footer .ctrl { flex:1; text-align:center; font-size:11px; font-weight:600; color:var(--text-muted); }
+      .istats-footer .tool-btn { min-width:96px; }
+      .istats-footer .tool-btn[data-is="connect"] { background:var(--accent); border-color:var(--accent-strong); color:var(--text-on-accent,#fff); font-weight:700; }
     `;
     document.head.appendChild(style);
   }
@@ -67,7 +73,7 @@
     id: "instruction-statistics",
     label: "Instruction Statistics",
     create(ctx) {
-      const shell = ctx.createToolWindowShell("instruction-statistics", "Instruction Statistics", 580, 320, `
+      const shell = ctx.createToolWindowShell("instruction-statistics", "Instruction Statistics", 460, 260, `
         <div class="istats-tool">
           <div class="istats-grid">
             <label for="is-total">Total:</label>

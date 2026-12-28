@@ -4,7 +4,7 @@
   if (scope.WebMarsUsage?.version === 4) return;
   const config = scope.WebMarsConfig?.metrics;
   // Only shipped product resource identifiers may leave this boundary.
-  const TOOLS = new Set(["bht-simulator", "bitmap-display", "bitmap-terminal-tool", "cache-simulator", "digital-lab-sim", "float-representation", "instruction-counter", "instruction-statistics", "intro-to-tools", "keyboard-display-mmio", "mars-bot", "memory-reference-visualization", "mips-xray", "example-register-watch", "pipeline-lab", "scavenger-hunt", "screen-magnifier", "stack-visualizer", "system-clock", "tty-midi-daw", "tty-ansi-terminal"]);
+  const TOOLS = new Set(["bht-simulator", "bitmap-display", "bitmap-terminal-tool", "cache-simulator", "digital-lab-sim", "float-representation", "instruction-counter", "instruction-statistics", "intro-to-tools", "keyboard-display-mmio", "mars-bot", "memory-reference-visualization", "mips-xray", "example-register-watch", "pipeline-lab", "scavenger-hunt", "screen-magnifier", "stack-visualizer", "system-clock", "tty-ansi-terminal"]);
   const WINDOW_CATEGORIES = new Set(["help", "settings", "editor", "execute", "messages", "registers", "project_manager",
     ...Array.from(TOOLS, id => `tool_${id}`)]);
   const NATIVE_WINDOWS = { "window-messages": "messages", "window-registers": "registers", "window-project-manager": "project_manager" };

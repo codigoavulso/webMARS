@@ -10,7 +10,7 @@ const DEFAULT_SETTINGS = {
   startAtMain: false,
   strictMarsCompatibility: false,
   selfModifyingCode: false,
-  popupSyscallInput: false,
+  popupSyscallInput: true,
   programArguments: false,
   programArgumentsLine: "",
   maxMessageCharacters: 200000,

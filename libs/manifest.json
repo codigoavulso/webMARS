@@ -76,6 +76,74 @@
     {
       "name": "tty",
       "path": "tty.c0"
+    },
+    {
+      "name": "stdint",
+      "path": "stdint.h"
+    },
+    {
+      "name": "limits",
+      "path": "limits.h"
+    },
+    {
+      "name": "float",
+      "path": "float.h"
+    },
+    {
+      "name": "inttypes",
+      "path": "inttypes.h"
+    },
+    {
+      "name": "errno",
+      "path": "errno.h"
+    },
+    {
+      "name": "math",
+      "path": "math.h"
+    },
+    {
+      "name": "iso646",
+      "path": "iso646.h"
+    },
+    {
+      "name": "locale",
+      "path": "locale.h"
+    },
+    {
+      "name": "signal",
+      "path": "signal.h"
+    },
+    {
+      "name": "time",
+      "path": "time.h"
+    },
+    {
+      "name": "assert",
+      "path": "assert.h"
+    },
+    {
+      "name": "complex",
+      "path": "complex.h"
+    },
+    {
+      "name": "fenv",
+      "path": "fenv.h"
+    },
+    {
+      "name": "setjmp",
+      "path": "setjmp.h"
+    },
+    {
+      "name": "tgmath",
+      "path": "tgmath.h"
+    },
+    {
+      "name": "wchar",
+      "path": "wchar.h"
+    },
+    {
+      "name": "wctype",
+      "path": "wctype.h"
     }
   ]
 }

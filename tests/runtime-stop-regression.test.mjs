@@ -117,6 +117,49 @@ test("browser syscall hooks wait for Run I/O, and consume only the active popup 
   assert.equal(hooks.readInput(active).value, "42");
 });
 
+test("shouldForcePopup opens an input popup even when inline input is preferred", async () => {
+  const replies = [];
+  const opened = [];
+  const inputRequests = [];
+  let forcePopup = true;
+  let ready = 0;
+  const { hooks, hasPopupRequest } = createRuntimeIo({
+    messagesPane: {
+      consumeInput: () => undefined,
+      requestInput(label, keyboard) { inputRequests.push([label, keyboard]); },
+      clearInputRequest() {},
+      getRecentRunLines: () => "n = ",
+      postRun() {}
+    },
+    translateText: (template, values = {}) => template.replace(/\{(\w+)\}/g, (_, key) => values[key]),
+    runDialogPrompt: (options, dialog, signal) => new Promise((resolve) => {
+      opened.push({ ...options, id: dialog.windowIdPrefix, signal });
+      replies.push(resolve);
+    }),
+    runDialogConfirm: async () => ({ ok: true }),
+    postRunRaw() {},
+    onInputReady: () => { ready++; },
+    playMidiTone() {},
+    shouldForcePopup: () => forcePopup
+  });
+
+  const req = { service: 5, kind: "read-int", popup: false, label: "Enter integer" };
+  assert.equal(hooks.readInput(req).wait, true);
+  assert.equal(hasPopupRequest(), true);
+  assert.equal(opened.length, 1);
+  assert.equal(inputRequests.length, 0);
+  replies[0]({ ok: true, value: "5" });
+  await Promise.resolve();
+  assert.equal(ready, 1);
+  assert.equal(hooks.readInput(req).value, "5");
+  assert.equal(hasPopupRequest(), false);
+
+  forcePopup = false;
+  assert.equal(hooks.readInput({ ...req, label: "Another integer" }).wait, true);
+  assert.equal(opened.length, 1);
+  assert.equal(inputRequests.length, 1);
+});
+
 test("user Stop cancels a pending sleep, terminates the engine once and consumes the pending memory focus", async () => {
   const source = await readFile(runtimePath, "utf8");
   const resetSource = sourceBetween(

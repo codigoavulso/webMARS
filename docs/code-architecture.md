@@ -1,4 +1,4 @@
-# webMARS Code Architecture (v0.8.4)
+# webMARS Code Architecture (v0.8.5)
 
 webMARS is a static browser application. An ES module owns startup and
 composes the existing browser scripts in stages. The domain components
@@ -381,7 +381,7 @@ further parts of that orchestration:
 
 Names such as `core/syscalls` or `runtime/session` may be useful conceptual
 boundaries for future extraction, but they are not directories or modules in
-the v0.8.4 tree.
+the v0.8.5 tree.
 
 ## Theming
 

@@ -3445,6 +3445,84 @@ textarea {
     overflow: hidden;
   }
 
+  /* At landscape-phone heights, compress the navigation chrome so Project
+     keeps a readable file row. The selected toolbar mode still controls
+     whether the run toolbar is shown. */
+  @media (max-height: 320px) {
+    #main-panel-execute {
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior: contain;
+    }
+
+    #main-panel-execute .execute-wrap {
+      height: auto;
+      min-height: 180px;
+      grid-template-rows: minmax(90px, 1fr) 6px minmax(76px, 1fr);
+    }
+
+    #main-panel-execute .data-nav {
+      min-height: 34px;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      overflow-y: hidden;
+      overscroll-behavior-x: contain;
+      scrollbar-width: thin;
+    }
+
+    #main-panel-execute .data-nav > label {
+      flex: 0 0 auto;
+      white-space: nowrap;
+    }
+
+    #app:has(#window-main .main-tab-panel.active) .mobile-modes {
+      height: 32px;
+      min-height: 32px;
+      padding: 1px 3px;
+    }
+
+    #app:has(#window-main .main-tab-panel.active) .mobile-mode-btn {
+      min-height: 28px;
+      padding: 1px 5px;
+    }
+
+    #app:has(#window-main .main-tab-panel.active) .toolbar .tool-btn {
+      min-width: 32px;
+      min-height: 28px;
+    }
+
+    #app:has(#window-main .main-tab-panel.active) .toolbar {
+      height: 32px;
+      min-height: 32px;
+      padding: 1px 3px;
+    }
+
+    #window-main:has(.main-tab-panel.active) .mode-tabs {
+      min-height: 26px;
+      height: 26px;
+    }
+
+    #app:has(#window-main .main-tab-panel.active) #mobile-panel-tabs {
+      min-height: 32px;
+      height: 32px;
+      padding: 1px 3px;
+    }
+
+    #app:has(#window-main .main-tab-panel.active) #mobile-panel-tabs .panel-tab-btn {
+      min-height: 28px;
+      padding: 1px 5px;
+    }
+
+    #window-project-manager[data-location="local"] .pm-locations {
+      padding: 0 3px;
+    }
+
+    #window-project-manager[data-location="local"] .pm-location {
+      min-height: 24px;
+      padding: 1px 5px;
+    }
+  }
+
   /* The selected panel fills the desktop area; the others are detached from
      the flow entirely so no stray scroll height survives. Dialogs keep
      floating above and are excluded. */

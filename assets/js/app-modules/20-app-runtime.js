@@ -4126,12 +4126,20 @@ function tryResumeRunAfterInput() {
 const { unlockMidiAudio, playMidiTone } = moduleRegistry.midiAudio.createMidiAudio({
   getAudioContextConstructor: () => window.AudioContext || window.webkitAudioContext
 });
+function shouldForceRunInputPopup() {
+  return Boolean(
+    refs.messages?.runInput
+    && document.querySelector(".tool-window.window-maximized:not(.window-hidden):not(.window-minimized):not(.dialog-window)")
+  );
+}
+
 const {
   hooks: runtimeIoHooks, flushRunOutputMessages, hasPopupRequest: hasRunPopupRequest,
   discardPendingRequests: discardRunRequests
 } = moduleRegistry.runtimeIo.createRuntimeIo({
   messagesPane, translateText, runDialogPrompt, runDialogConfirm, postRunRaw,
-  onInputReady: tryResumeRunAfterInput, playMidiTone
+  onInputReady: tryResumeRunAfterInput, playMidiTone,
+  shouldForcePopup: shouldForceRunInputPopup
 });
 engine.setRuntimeHooks(runtimeIoHooks);
 
@@ -5290,7 +5298,8 @@ async function openMiniCCompilerPreferencesPanel() {
               { value: "C0-S2", label: translateText("C0-S2 (loop control profile)") },
               { value: "C0-S3", label: translateText("C0-S3 (array-centric profile)") },
               { value: "C0-S4", label: translateText("C0-S4 (full academic C0 layer)") },
-              { value: "C1-NATIVE", label: translateText("C1/native (byte-addressed char*, argv, native string helpers)") }
+              { value: "C1-NATIVE", label: translateText("C1/native (byte-addressed char*, argv, native string helpers)") },
+              { value: "C99", label: translateText("C99 (ISO C99 profile — experimental)") }
             ]
           }
         ]

@@ -37,10 +37,9 @@ As imagens `tool-<id>-light.png` mostram as ferramentas maximizadas:
 `instruction-statistics`, `intro-to-tools`, `keyboard-display-mmio`, `mars-bot`,
 `memory-reference-visualization`, `mips-xray`, `example-register-watch`,
 `pipeline-lab`, `scavenger-hunt`, `screen-magnifier`, `stack-visualizer`,
-`system-clock`, `tty-midi-daw` e `tty-ansi-terminal`.
+`system-clock` e `tty-ansi-terminal`.
 
-O editor MIDI mostra o primeiro movimento incluído no Piano MIPS. Outras
-ferramentas são mostradas no estado inicial, com os controlos disponíveis.
+As ferramentas são mostradas no estado inicial, com os controlos disponíveis.
 
 ## Verificação
 

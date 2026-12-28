@@ -35,7 +35,9 @@
 
       .cache-grid2 .mars-tool-row select,
       .cache-grid2 .mars-tool-row input {
-        width: 110px;
+        min-width: 148px;
+        width: auto;
+        max-width: 100%;
       }
 
       .cache-performance {
@@ -113,7 +115,8 @@
         border: 1px solid var(--flat-line);
         background: var(--surface);
         overflow: auto;
-        min-height: 180px;
+        min-height: 128px;
+        max-height: 220px;
       }
 
       .cache-block-row {
@@ -122,7 +125,7 @@
         gap: 6px;
         align-items: center;
         border-bottom: 1px solid var(--line-subtle);
-        padding: 2px 6px;
+        padding: 3px 6px;
         font-family: "Courier New", "Lucida Console", monospace;
         font-size: 11px;
       }
@@ -130,6 +133,7 @@
       .cache-dot {
         width: 10px;
         height: 10px;
+        border-radius: 2px;
         border: 1px solid var(--flat-line-strong);
         background: var(--flat-face);
       }
@@ -150,14 +154,22 @@
 
       .cache-log {
         width: 100%;
-        min-height: 110px;
-        resize: none;
+        min-height: 76px;
+        max-height: 120px;
+        resize: vertical;
         border: 1px solid var(--line-strong);
         background: var(--surface);
         padding: 4px;
         box-sizing: border-box;
         font-family: "Courier New", "Lucida Console", monospace;
         font-size: 11px;
+      }
+
+      .cache-tool .tool-btn[data-cache="connect"] {
+        background: var(--accent);
+        border-color: var(--accent-strong);
+        color: var(--text-on-accent, #fff);
+        font-weight: 700;
       }
 
       @media (max-width: 880px) {

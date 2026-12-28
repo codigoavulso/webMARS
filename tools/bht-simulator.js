@@ -11,28 +11,29 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
-      .bht-tool { display:flex; flex-direction:column; gap:8px; height:100%; padding:8px; box-sizing:border-box; font: 12px "Segoe UI", Tahoma, sans-serif; }
-      .bht-tool h2 { margin:0; text-align:center; font-size:42px; line-height:1; letter-spacing:0.5px; color:var(--text-heading); }
-      .bht-row { display:flex; gap:8px; align-items:center; }
-      .bht-row label { font-weight:600; display:flex; align-items:center; gap:6px; }
-      .bht-row select { min-width:76px; }
-      .bht-main { display:grid; grid-template-columns: 130px 1fr; gap:10px; min-height:0; flex:1; }
-      .bht-info { display:flex; flex-direction:column; gap:8px; }
-      .bht-info label { font-weight:700; color:var(--text); }
-      .bht-info input { width:100%; box-sizing:border-box; padding:3px 4px; border:1px solid var(--line); background:var(--surface-raised); font-family:Consolas, monospace; }
-      .bht-table-wrap { border:1px solid var(--line); background:var(--surface-raised); overflow:auto; min-height:0; }
+      .bht-tool { display:flex; flex-direction:column; gap:7px; height:100%; padding:8px 10px; box-sizing:border-box; font: 12px "Segoe UI", Tahoma, sans-serif; }
+      .bht-tool h2 { margin:0; text-align:center; font-size:15px; font-weight:700; line-height:1.2; color:var(--text-heading); }
+      .bht-row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:center; padding:4px 8px; border:1px solid var(--line); border-radius:4px; background:var(--surface-raised); }
+      .bht-row label { font-weight:600; font-size:11.5px; display:flex; align-items:center; gap:5px; }
+      .bht-row select { min-width:72px; }
+      .bht-main { display:grid; grid-template-columns:150px minmax(0, 1fr); gap:8px; min-height:0; flex:1; }
+      .bht-info { display:flex; flex-direction:column; gap:6px; padding:8px; border:1px solid var(--line); border-radius:4px; background:var(--surface-raised); align-self:start; }
+      .bht-info label { font-weight:700; font-size:11px; color:var(--text-muted); }
+      .bht-info input { width:100%; box-sizing:border-box; padding:3px 5px; border:1px solid var(--line); border-radius:3px; background:var(--surface); font:11px Consolas, monospace; }
+      .bht-table-wrap { border:1px solid var(--line); border-radius:4px; background:var(--surface-raised); overflow:auto; min-height:0; }
       .bht-table { width:100%; border-collapse:collapse; table-layout:fixed; font: 11px "Segoe UI", sans-serif; }
-      .bht-table th, .bht-table td { border:1px solid var(--line); padding:3px 5px; text-align:center; }
-      .bht-table th { background:var(--surface-inset); font-weight:700; }
+      .bht-table th, .bht-table td { border:1px solid var(--line); padding:2px 5px; text-align:center; }
+      .bht-table th { position:sticky; top:0; background:var(--surface-inset); font-weight:700; }
       .bht-table tbody tr.active { outline:2px solid var(--row-active-ring); outline-offset:-2px; }
       .bht-table tbody tr.ok { background:var(--row-good); }
       .bht-table tbody tr.bad { background:var(--row-bad); }
-      .bht-log-wrap { border:1px solid var(--line); min-height:110px; }
-      .bht-log-wrap .title { font-weight:700; padding:3px 6px; border-bottom:1px solid var(--line); background:var(--window-bg); }
-      .bht-log { width:100%; height:100%; min-height:86px; border:0; resize:none; padding:6px; box-sizing:border-box; font-family:Consolas, monospace; font-size:11px; background:var(--surface); }
-      .bht-footer { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:auto; }
-      .bht-footer .ctrl { flex:1; text-align:center; font-weight:700; color:var(--text); }
-      .bht-footer .tool-btn { min-width:130px; }
+      .bht-log-wrap { border:1px solid var(--line); border-radius:4px; display:flex; flex-direction:column; height:84px; flex:0 0 auto; overflow:hidden; }
+      .bht-log-wrap .title { font-weight:700; font-size:11px; padding:2px 6px; border-bottom:1px solid var(--line); background:var(--window-bg); }
+      .bht-log { width:100%; flex:1 1 auto; min-height:0; border:0; resize:none; padding:4px 6px; box-sizing:border-box; font-family:Consolas, monospace; font-size:11px; background:var(--surface); }
+      .bht-footer { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:4px; border-top:1px solid var(--line); }
+      .bht-footer .ctrl { flex:1; text-align:center; font-size:11px; font-weight:600; color:var(--text-muted); }
+      .bht-footer .tool-btn { min-width:96px; }
+      .bht-footer .tool-btn[data-bht="connect"] { background:var(--accent); border-color:var(--accent-strong); color:var(--text-on-accent,#fff); font-weight:700; }
 
       /* In the app's stacked/mobile mode the inputs form a compact header and
          the complete predictor table gets the full width below it. */
@@ -134,7 +135,7 @@
     id: "bht-simulator",
     label: "BHT Simulator",
     create(ctx) {
-      const shell = ctx.createToolWindowShell("bht-simulator", "BHT Simulator", 900, 760, `
+      const shell = ctx.createToolWindowShell("bht-simulator", "BHT Simulator", 760, 560, `
         <div class="bht-tool">
           <h2>Branch History Table Simulator</h2>
           <div class="bht-row">

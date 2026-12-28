@@ -45,6 +45,31 @@ int isxdigit(int ch) {
   return 0;
 }
 
+int isblank(int ch) {
+  if (ch == 32 || ch == 9) return 1;
+  return 0;
+}
+
+int iscntrl(int ch) {
+  if ((ch >= 0 && ch <= 31) || ch == 127) return 1;
+  return 0;
+}
+
+int isprint(int ch) {
+  if (ch >= 32 && ch <= 126) return 1;
+  return 0;
+}
+
+int isgraph(int ch) {
+  if (ch >= 33 && ch <= 126) return 1;
+  return 0;
+}
+
+int ispunct(int ch) {
+  if (isgraph(ch) != 0 && isalnum(ch) == 0) return 1;
+  return 0;
+}
+
 int tolower(int ch) {
   if (_ctype_is_upper(ch)) return ch + 32;
   return ch;

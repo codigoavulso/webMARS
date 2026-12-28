@@ -348,6 +348,14 @@
         #${MANAGER_ID}[data-location="local"] #project-tree-main .pm-export { display:none !important; }
         #${MANAGER_ID}[data-location="local"] #project-tree-main .pm-status-actions { flex-wrap:nowrap; justify-content:flex-end; gap:4px; }
         #${MANAGER_ID}[data-location="local"] #project-tree-main .pm-status-actions button { min-height:28px; }
+        @media (max-height:320px) {
+          #${MANAGER_ID}[data-location="local"] #project-tree-main > .fm-toolbar { grid-template-columns:auto minmax(0,1fr) auto; grid-template-rows:30px; align-items:center; }
+          #${MANAGER_ID}[data-location="local"] #project-tree-main .fm-toolbar > [data-fm-up] { grid-area:1 / 1 / 2 / 2; }
+          #${MANAGER_ID}[data-location="local"] #project-tree-main .fm-breadcrumb { display:none; }
+          #${MANAGER_ID}[data-location="local"] #project-tree-main .fm-search { display:flex; grid-area:1 / 2 / 2 / 3; min-height:28px; }
+          #${MANAGER_ID}[data-location="local"] #project-tree-main .fm-actions { grid-area:1 / 3 / 2 / 4; gap:2px; }
+          #${MANAGER_ID}[data-location="local"] #project-tree-main .fm-actions .fm-btn { min-width:28px; min-height:28px; padding:1px 4px; }
+        }
       }
     `;
     document.head.append(style);

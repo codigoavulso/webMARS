@@ -397,22 +397,182 @@
           if ((cursor + 1) >= formatText.length) {
             throw new Error("Format string cannot end with '%'.");
           }
-          const spec = formatText[cursor + 1];
-          if (spec === "%") {
+          if (formatText[cursor + 1] === "%") {
             appendOutput("%");
             cursor += 2;
             continue;
           }
-          if (argIndex >= safeArgCount) {
-            throw new Error("Insufficient arguments for format string.");
+          // Parse ISO C99 §7.19.6.1 format specification: %[flags][width][.precision][length]specifier
+          let pos = cursor + 1;
+          let flagLeft = false;
+          let flagPlus = false;
+          let flagSpace = false;
+          let flagAlt = false;
+          let flagZero = false;
+          while (pos < formatText.length) {
+            const fc = formatText[pos];
+            if (fc === "-") flagLeft = true;
+            else if (fc === "+") flagPlus = true;
+            else if (fc === " ") flagSpace = true;
+            else if (fc === "#") flagAlt = true;
+            else if (fc === "0") flagZero = true;
+            else break;
+            pos += 1;
           }
-          const rawValue = machine.readWord(((argAddress >>> 0) + (argIndex * 4)) >>> 0) | 0;
-          if (spec === "s") appendOutput(machine.readNullTerminatedString(rawValue >>> 0));
-          else if (spec === "d") appendOutput(String(rawValue | 0));
-          else if (spec === "c") appendOutput(String.fromCharCode(rawValue & 0xff));
-          else throw new Error(`Unsupported format specifier '%${spec}'.`);
-          argIndex += 1;
-          cursor += 2;
+          const readWord = () => {
+            if (argIndex >= safeArgCount) throw new Error("Insufficient arguments for format string.");
+            const w = machine.readWord(((argAddress >>> 0) + (argIndex * 4)) >>> 0) | 0;
+            argIndex += 1;
+            return w;
+          };
+          let width = -1;
+          if (formatText[pos] === "*") {
+            width = readWord();
+            if (width < 0) { flagLeft = true; width = -width; }
+            pos += 1;
+          } else {
+            let wStr = "";
+            while (pos < formatText.length && formatText[pos] >= "0" && formatText[pos] <= "9") {
+              wStr += formatText[pos++];
+            }
+            if (wStr.length) width = Number(wStr);
+          }
+          let precision = -1;
+          if (formatText[pos] === ".") {
+            pos += 1;
+            if (formatText[pos] === "*") {
+              precision = readWord();
+              pos += 1;
+            } else {
+              let pStr = "";
+              while (pos < formatText.length && formatText[pos] >= "0" && formatText[pos] <= "9") {
+                pStr += formatText[pos++];
+              }
+              precision = pStr.length ? Number(pStr) : 0;
+            }
+          }
+          let length = "";
+          if (formatText.startsWith("ll", pos) || formatText.startsWith("hh", pos)) {
+            length = formatText.slice(pos, pos + 2);
+            pos += 2;
+          } else if ("hlztjL".includes(formatText[pos] || "\0")) {
+            length = formatText[pos++];
+          }
+          if (pos >= formatText.length) throw new Error("Format string cannot end with '%'.");
+          const spec = formatText[pos];
+          const isWide = length === "ll" || length === "j";
+          const readDouble = () => {
+            const lo = readWord() >>> 0;
+            const hi = readWord() >>> 0;
+            const buf = new ArrayBuffer(8);
+            const view = new DataView(buf);
+            view.setUint32(0, lo, true);
+            view.setUint32(4, hi, true);
+            return view.getFloat64(0, true);
+          };
+          const padFormatted = (prefix, body) => {
+            const totalLen = prefix.length + body.length;
+            if (width <= totalLen) return prefix + body;
+            const padCount = width - totalLen;
+            if (flagLeft) return prefix + body + " ".repeat(padCount);
+            if (flagZero && precision < 0) return prefix + "0".repeat(padCount) + body;
+            return " ".repeat(padCount) + prefix + body;
+          };
+
+          if (spec === "s") {
+            const ptr = readWord() >>> 0;
+            let s = machine.readNullTerminatedString(ptr);
+            if (precision >= 0 && s.length > precision) s = s.slice(0, precision);
+            appendOutput(width > s.length ? (flagLeft ? s + " ".repeat(width - s.length) : " ".repeat(width - s.length) + s) : s);
+          } else if (spec === "c") {
+            const chOut = String.fromCharCode(readWord() & 0xff);
+            appendOutput(width > 1 ? (flagLeft ? chOut + " ".repeat(width - 1) : " ".repeat(width - 1) + chOut) : chOut);
+          } else if (spec === "d" || spec === "i") {
+            let neg = false;
+            let digits;
+            if (isWide) {
+              const lo = BigInt(readWord() >>> 0);
+              const hi = BigInt(readWord() | 0);
+              let v = (hi << 32n) | lo;
+              if (v < 0n) { neg = true; v = -v; }
+              digits = v.toString(10);
+            } else {
+              let v = readWord() | 0;
+              if (length === "hh") v = (v << 24) >> 24;
+              else if (length === "h") v = (v << 16) >> 16;
+              if (v < 0) { neg = true; digits = String(-v); }
+              else digits = String(v);
+            }
+            const prefix = neg ? "-" : (flagPlus ? "+" : (flagSpace ? " " : ""));
+            if (precision === 0 && digits === "0") digits = "";
+            else if (precision > digits.length) digits = "0".repeat(precision - digits.length) + digits;
+            appendOutput(padFormatted(prefix, digits));
+          } else if (spec === "u" || spec === "o" || spec === "x" || spec === "X" || spec === "p") {
+            const radix = spec === "o" ? 8 : (spec === "u" ? 10 : 16);
+            let digits;
+            let zero = false;
+            if (isWide) {
+              const lo = BigInt(readWord() >>> 0);
+              const hi = BigInt(readWord() >>> 0);
+              const v = (hi << 32n) | lo;
+              zero = v === 0n;
+              digits = v.toString(radix);
+            } else {
+              let v = readWord() >>> 0;
+              if (length === "hh") v &= 0xff;
+              else if (length === "h") v &= 0xffff;
+              zero = v === 0;
+              digits = v.toString(radix);
+            }
+            if (spec === "X") digits = digits.toUpperCase();
+            let prefix = "";
+            if (spec === "p") prefix = "0x";
+            else if (flagAlt && !zero) {
+              if (spec === "x") prefix = "0x";
+              else if (spec === "X") prefix = "0X";
+              else if (spec === "o") prefix = "0";
+            }
+            if (precision === 0 && zero) digits = "";
+            else if (precision > digits.length) digits = "0".repeat(precision - digits.length) + digits;
+            appendOutput(padFormatted(prefix, digits));
+          } else if ("fFeEgG".includes(spec)) {
+            const num = readDouble();
+            const isUpper = spec === "F" || spec === "E" || spec === "G";
+            const lowerSpec = spec.toLowerCase();
+            const prec = precision >= 0 ? precision : 6;
+            let prefix = "";
+            let body;
+            if (!Number.isFinite(num)) {
+              if (Number.isNaN(num)) body = isUpper ? "NAN" : "nan";
+              else {
+                prefix = num < 0 ? "-" : (flagPlus ? "+" : (flagSpace ? " " : ""));
+                body = isUpper ? "INF" : "inf";
+              }
+            } else {
+              const neg = num < 0 || Object.is(num, -0);
+              const abs = Math.abs(num);
+              prefix = neg ? "-" : (flagPlus ? "+" : (flagSpace ? " " : ""));
+              if (lowerSpec === "f") body = abs.toFixed(Math.min(20, prec));
+              else if (lowerSpec === "e") body = abs.toExponential(Math.min(20, prec));
+              else {
+                const sig = Math.max(1, Math.min(21, prec));
+                body = abs.toPrecision(sig);
+                if (!flagAlt && body.includes(".")) {
+                  body = body.replace(/(\.\d*?[1-9])0+(e|$)/i, "$1$2").replace(/\.0+(e|$)/i, "$1");
+                }
+              }
+              body = body.replace(/e([+-])(\d)$/i, "e$10$2");
+              if (isUpper) body = body.toUpperCase();
+              if (flagAlt && lowerSpec === "f" && !body.includes(".")) body += ".";
+              if (flagAlt && (lowerSpec === "e" || lowerSpec === "g") && !body.includes(".")) {
+                body = body.replace(/([eE]|$)/, ".$1");
+              }
+            }
+            appendOutput(padFormatted(prefix, body));
+          } else {
+            throw new Error(`Unsupported format specifier '%${spec}'.`);
+          }
+          cursor = pos + 1;
         }
         return output;
       };

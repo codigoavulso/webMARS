@@ -17,119 +17,176 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
-      .sv-tool { display:flex; flex-direction:column; gap:8px; height:100%; min-height:0; overflow:auto; box-sizing:border-box; padding:8px; font:12px "Segoe UI", Tahoma, sans-serif; color:var(--text); }
-      .sv-toolbar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-      .sv-toolbar .tool-btn { padding:4px 9px; }
-      .sv-navigation { display:flex; align-items:center; gap:4px; }
-      .sv-field { display:flex; align-items:center; gap:4px; font-weight:700; }
-      .sv-field select, .sv-field input { font:12px Consolas, "Courier New", monospace; padding:2px 4px; border:1px solid var(--line); background:var(--surface); color:var(--text); }
-      .sv-field select { max-width:128px; }
-      .sv-field input { width:104px; }
+      .sv-tool { display:flex; flex-direction:column; gap:10px; height:100%; min-height:0; overflow:auto; box-sizing:border-box; padding:10px 12px; font:12px "Segoe UI", Tahoma, sans-serif; color:var(--text); }
+      .sv-toolbar { display:flex; align-items:center; gap:4px 6px; flex-wrap:wrap; font-size:11px; padding:2px 0; }
+      .sv-toolbar .tool-btn { padding:2px 7px; font-size:11px; min-height:24px; border-radius:4px; }
+      .sv-navigation { display:flex; align-items:center; gap:3px; }
+      .sv-field { display:flex; align-items:center; gap:3px; font-weight:600; font-size:11px; color:var(--text-muted); }
+      .sv-field select, .sv-field input { font:11px Consolas, "Courier New", monospace; padding:2px 5px; border:1px solid var(--line); border-radius:4px; background:var(--surface); color:var(--text); }
+      .sv-field select { max-width:90px; }
+      .sv-field input { width:82px; }
       .sv-toolbar, .sv-exec, .sv-tabs, .sv-footer { flex-shrink:0; }
-      .sv-toolbar .tool-btn, .sv-tabs .tool-btn { min-height:28px; }
-      .sv-check { display:flex; align-items:center; gap:4px; white-space:nowrap; }
-      .sv-zoom { display:flex; align-items:center; gap:4px; }
-      .sv-zoom input[type="range"] { width:96px; }
-      .sv-zoom .sv-zoom-label { min-width:74px; font-weight:700; color:var(--text-muted); }
-      .sv-icon { min-width:26px; text-align:center; }
+      .sv-tabs .tool-btn { min-height:28px; }
+      .sv-check { display:flex; align-items:center; gap:3px; white-space:nowrap; font-size:11px; color:var(--text-muted); cursor:pointer; }
+      .sv-zoom { display:flex; align-items:center; gap:3px; }
+      .sv-zoom input[type="range"] { width:58px; }
+      .sv-zoom .sv-zoom-label { min-width:50px; font-weight:700; color:var(--text-muted); font-size:11px; }
+      .sv-icon { min-width:22px; text-align:center; }
 
-      .sv-exec { display:flex; align-items:center; gap:8px; flex-wrap:wrap; border:1px solid var(--line); background:var(--surface-raised); padding:4px 6px; }
-      .sv-exec-group { display:flex; align-items:center; gap:3px; }
-      .sv-advanced { flex-basis:100%; }
-      .sv-advanced summary { cursor:pointer; width:max-content; margin-bottom:4px; }
-      .sv-advanced .sv-exec-group { flex-wrap:wrap; }
+      .sv-exec { display:flex; align-items:center; gap:10px; flex-wrap:wrap; border:1px solid var(--line); border-radius:6px; background:var(--surface-raised); padding:6px 10px; position:relative; }
+      .sv-exec-group { display:flex; align-items:center; gap:4px; }
+      .sv-exec-sep { width:1px; height:20px; background:var(--line-soft); flex:0 0 1px; }
+      .sv-connect-btn { display:inline-flex; align-items:center; gap:6px; font-weight:700; border-radius:4px; }
+      .sv-exec .tool-btn.sv-connect-btn.is-primary { background:var(--accent); border-color:var(--accent); color:#ffffff; }
+      .sv-exec .tool-btn.sv-connect-btn.is-primary:hover { filter:brightness(1.06); }
+      .sv-connect-dot { width:8px; height:8px; border-radius:50%; background:currentColor; opacity:.75; flex:0 0 8px; }
+      .sv-connect-btn.is-connected .sv-connect-dot { background:#3fa06a; opacity:1; }
+      .sv-advanced { position:relative; flex-basis:auto; }
+      .sv-advanced summary { list-style:none; cursor:pointer; display:inline-flex; align-items:center; gap:4px; padding:4px 9px; border:1px solid var(--line); border-radius:4px; background:var(--surface); color:var(--text); font-size:12px; font-weight:600; user-select:none; }
+      .sv-advanced summary::-webkit-details-marker { display:none; }
+      .sv-advanced summary::after { content:"▾"; font-size:10px; opacity:.75; margin-left:2px; }
+      .sv-advanced[open] summary { border-color:var(--accent); background:var(--accent-soft); color:var(--accent); }
+      .sv-advanced[open] summary::after { content:"▴"; }
+      .sv-advanced .sv-exec-group {
+        position:absolute; top:calc(100% + 6px); left:0; z-index:30;
+        display:flex; flex-wrap:wrap; gap:6px; width:max-content; max-width:min(380px, 80vw);
+        padding:8px 10px; border:1px solid var(--line); border-radius:6px;
+        background:var(--surface); box-shadow:0 8px 24px rgba(0, 0, 0, 0.18);
+      }
       .sv-tabs { display:none; flex-wrap:wrap; gap:4px; border-bottom:1px solid var(--line); padding-bottom:4px; }
       .sv-tabs [aria-pressed="true"] { background:var(--accent-soft); border-color:var(--accent); font-weight:700; }
       .sv-workspaces {
-        display:grid; flex:1 0 445px; gap:8px; min-width:0; min-height:0;
-        grid-template-columns:minmax(170px, 18%) minmax(0, 1fr) minmax(218px, 25%);
-        grid-template-rows:minmax(300px, 1fr) minmax(137px, 29%);
+        display:grid; flex:1 0 470px; gap:12px; min-width:0; min-height:0;
+        grid-template-columns:minmax(188px, 19%) minmax(0, 1fr) minmax(282px, 29%);
+        grid-template-rows:minmax(360px, 1fr) minmax(134px, 24%);
         grid-template-areas:"map memory frames" "map activity activity";
       }
-      .sv-workspace { display:flex; flex-direction:column; gap:5px; min-height:0; min-width:0; }
+      .sv-workspace { display:flex; flex-direction:column; gap:8px; min-height:0; min-width:0; }
       .sv-workspace[data-sv-panel="map"] { grid-area:map; }
       .sv-workspace[data-sv-panel="memory"] { grid-area:memory; }
       .sv-workspace[data-sv-panel="frames"] { grid-area:frames; }
       .sv-workspace[data-sv-panel="activity"] { grid-area:activity; }
       .sv-workspace[hidden] { display:none; }
-      .sv-exec .tool-btn { padding:3px 8px; }
+      .sv-exec .tool-btn { padding:4px 9px; border-radius:4px; }
       .sv-exec .tool-btn[aria-pressed="true"] { border-color:var(--accent); background:var(--accent-soft); font-weight:700; }
-      .sv-exec .tool-btn:disabled { opacity:.5; }
-      .sv-exec-state { margin-left:auto; font:11px Consolas, "Courier New", monospace; color:var(--text-muted); }
-      .sv-exec-state.is-armed { color:var(--accent); font-weight:700; }
-      .sv-exec-state.is-stopped { color:var(--warn); font-weight:700; }
+      .sv-exec .tool-btn:disabled { opacity:.45; }
+      .sv-exec-state { margin-left:auto; font:11px Consolas, "Courier New", monospace; color:var(--text-muted); padding:2px 8px; border-radius:10px; background:var(--surface); border:1px solid var(--line-soft); }
+      .sv-exec-state:empty { display:none; }
+      .sv-exec-state.is-armed { color:var(--accent); border-color:var(--accent); background:var(--accent-soft); font-weight:700; }
+      .sv-exec-state.is-stopped { color:var(--warn); border-color:var(--warn); font-weight:700; }
 
       .sv-main { display:flex; flex:1; flex-direction:column; gap:6px; min-height:0; }
-      .sv-main .sv-detail-pane { flex:1; }
-      .sv-map-pane, .sv-detail-pane { display:flex; flex-direction:column; gap:4px; min-height:0; min-width:0; }
-      .sv-map-pane { border:1px solid var(--line); background:var(--surface); padding:4px; }
-      .sv-map-pane canvas[data-sv="map"] { flex:1 1 0; min-height:140px; width:100%; display:block; cursor:pointer; touch-action:none; }
-      .sv-pane-label { font-size:10px; text-transform:uppercase; letter-spacing:.04em; color:var(--text-faint); }
+      .sv-main .sv-detail-pane, .sv-main .sv-diagram-pane { flex:1; }
+      .sv-mode-bar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; flex-shrink:0; }
+      .sv-mode-switch { display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; background:var(--surface); }
+      .sv-mode-switch .tool-btn { border:0; border-right:1px solid var(--line); border-radius:0; min-height:28px; padding:4px 14px; font-weight:600; }
+      .sv-mode-switch .tool-btn:last-child { border-right:0; }
+      .sv-mode-switch .tool-btn[aria-pressed="true"] { background:var(--accent-soft); color:var(--accent); font-weight:700; }
+      .sv-legend-inline { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-left:auto; font:11px Consolas, "Courier New", monospace; color:var(--text-muted); }
+      .sv-legend-inline[hidden] { display:none; }
+      .sv-legend-chip { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+      .sv-legend-dot { width:9px; height:9px; border-radius:2px; flex:0 0 9px; }
+      .sv-diagram-pane { display:flex; flex-direction:column; gap:6px; min-height:0; min-width:0; }
+      .sv-diagram-pane[hidden], .sv-detail-pane[hidden], .sv-toolbar[hidden] { display:none; }
+      .sv-diagram-pane canvas { flex:1; min-height:0; width:100%; display:block; background:var(--surface); border:1px solid var(--line); border-radius:6px; cursor:default; touch-action:none; box-sizing:border-box; }
+      .sv-diagram-pane canvas:focus { outline:2px solid var(--accent); outline-offset:-2px; }
+      .sv-map-pane, .sv-detail-pane { display:flex; flex-direction:column; gap:6px; min-height:0; min-width:0; }
+      .sv-map-pane { border:1px solid var(--line); border-radius:6px; background:var(--surface-raised); padding:8px; }
+      .sv-map-pane canvas[data-sv="map"] { flex:1 1 0; min-height:160px; width:100%; display:block; cursor:pointer; touch-action:none; border-radius:4px; }
+      .sv-pane-label { font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.05em; color:var(--text-soft); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 
-      .sv-readout { flex:0 0 auto; min-width:0; display:flex; flex-direction:column; gap:4px; }
+      .sv-readout { flex:0 0 auto; min-width:0; display:flex; flex-direction:column; gap:8px; border:1px solid var(--line); border-radius:6px; background:var(--surface-raised); padding:8px; }
       /* A <dl> carries a 1em block margin by default, which alone cost this
          column more height than all five readings put together. */
-      .sv-vitals { margin:0; display:grid; grid-template-columns:1fr auto; gap:1px 6px; font:11px Consolas, "Courier New", monospace; }
-      .sv-vitals dt { color:var(--text-faint); margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .sv-vitals { margin:0; display:grid; grid-template-columns:1fr auto; gap:3px 8px; font:11px Consolas, "Courier New", monospace; }
+      .sv-vitals dt { color:var(--text-muted); margin:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .sv-vitals dd { margin:0; text-align:right; color:var(--text); font-weight:700; }
       .sv-vitals dd.is-warn { color:var(--warn); }
-      .sv-marks { display:grid; grid-template-columns:minmax(0, 1fr); gap:3px; }
+      .sv-marks { display:grid; grid-template-columns:minmax(0, 1fr); gap:4px; }
       .sv-mark {
-        display:flex; align-items:center; gap:3px; padding:1px 4px; cursor:pointer; min-width:0;
-        border:1px solid var(--line); background:var(--surface-raised);
-        font:10px Consolas, "Courier New", monospace; color:var(--text-muted);
+        display:flex; align-items:center; gap:5px; padding:3px 6px; cursor:pointer; min-width:0;
+        border:1px solid var(--line-soft); border-radius:4px; background:var(--surface);
+        font:10.5px Consolas, "Courier New", monospace; color:var(--text-muted);
       }
       .sv-mark:hover { border-color:var(--accent); color:var(--text); }
-      .sv-mark .sv-swatch { width:7px; height:7px; flex:0 0 7px; }
+      .sv-mark .sv-swatch { width:8px; height:8px; border-radius:2px; flex:0 0 8px; }
       .sv-mark b { margin-left:auto; color:var(--text); font-weight:700; overflow:hidden; text-overflow:ellipsis; }
 
-      .sv-detail-pane canvas { flex:1; min-height:0; width:100%; display:block; background:var(--surface); outline:1px solid var(--line); outline-offset:-1px; cursor:crosshair; touch-action:none; }
-      .sv-detail-pane canvas:focus { outline-color:var(--accent); }
-      .sv-hint { font-size:10px; color:var(--text-faint); }
+      .sv-detail-pane canvas { flex:1; min-height:0; width:100%; display:block; background:var(--surface); border:1px solid var(--line); border-radius:6px; cursor:crosshair; touch-action:none; box-sizing:border-box; }
+      .sv-detail-pane canvas:focus { outline:2px solid var(--accent); outline-offset:-2px; }
+      .sv-hint { font-size:10px; color:var(--text-faint); padding:0 2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       .sv-status { display:flex; flex-wrap:wrap; gap:4px 10px; font:11px Consolas, "Courier New", monospace; color:var(--text-muted); }
       .sv-tool:not(.sv-small) .sv-status { display:none; }
       .sv-status b { color:var(--text); font-weight:700; }
 
-      .sv-card { border:1px solid var(--line); background:var(--surface-raised); padding:6px; display:flex; flex-direction:column; gap:4px; min-height:0; }
-      .sv-card > h4 { margin:0; font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:var(--text-soft); }
-      .sv-card.sv-inspector { flex:0 0 40%; overflow:auto; }
+      .sv-card { border:1px solid var(--line); border-radius:6px; background:var(--surface-raised); padding:10px; display:flex; flex-direction:column; gap:8px; min-height:0; }
+      .sv-card > h4 { margin:0; font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.05em; color:var(--text-soft); }
+      .sv-card.sv-inspector { flex:0 0 auto; max-height:54%; overflow:auto; }
       .sv-card.sv-frames { flex:1; overflow:auto; }
+      .sv-frames [data-sv="frames"] { display:flex; flex-direction:column; gap:5px; }
       .sv-decode { margin:0; font:11px Consolas, "Courier New", monospace; white-space:pre-wrap; word-break:break-word; color:var(--text); user-select:text; }
-      .sv-frame-row { display:flex; gap:6px; align-items:baseline; width:100%; text-align:start; color:var(--text); background:var(--surface); padding:5px 6px; border:0; border-left:4px solid var(--line); cursor:pointer; font:11px Consolas, "Courier New", monospace; }
-      .sv-frame-row:hover { background:var(--surface-inset); }
-      .sv-frame-row.is-selected { background:var(--accent-soft); }
-      .sv-frame-row .sv-frame-name { font-weight:700; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-      .sv-frame-row .sv-frame-size { color:var(--text-muted); }
+      .sv-header-summary { display:flex; flex-direction:column; gap:8px; font:11px Consolas, "Courier New", monospace; }
+      .sv-header-title { display:flex; align-items:center; gap:8px; padding:6px 8px; border-left:4px solid var(--accent); border-radius:4px; background:var(--surface); font-weight:700; font-size:12px; }
+      .sv-header-title .sv-frame-size { margin-left:auto; color:var(--text-muted); font-weight:600; font-size:11px; }
+      .sv-comp-bar { display:flex; height:8px; width:100%; border-radius:4px; overflow:hidden; background:var(--surface-inset); border:1px solid var(--line-soft); }
+      .sv-comp-bar span { display:block; height:100%; }
+      .sv-chip-row { display:flex; flex-wrap:wrap; gap:5px; }
+      .sv-badge { display:inline-flex; align-items:center; gap:3px; padding:2px 7px; border-radius:4px; font:10.5px Consolas, "Courier New", monospace; font-weight:700; border:1px solid transparent; }
+      .sv-meta-grid { display:grid; grid-template-columns:auto 1fr; gap:4px 10px; margin:0; font:11px Consolas, "Courier New", monospace; }
+      .sv-meta-grid dt { color:var(--text-faint); margin:0; white-space:nowrap; }
+      .sv-meta-grid dd { margin:0; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .sv-meta-grid dd.sv-wrap { white-space:normal; word-break:break-word; }
+      .sv-args-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:4px 10px; font:10.5px Consolas, "Courier New", monospace; background:var(--surface); padding:6px 8px; border:1px solid var(--line-soft); border-radius:4px; }
+      .sv-args-grid span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .sv-args-grid b { color:var(--accent); font-weight:700; }
+      .sv-bits-box { display:flex; flex-direction:column; gap:2px; font:10.5px Consolas, "Courier New", monospace; color:var(--text-muted); background:var(--surface); padding:5px 8px; border:1px solid var(--line-soft); border-radius:4px; }
+      .sv-word-note { margin:0; padding-left:16px; font:11px "Segoe UI", Tahoma, sans-serif; color:var(--text-muted); display:flex; flex-direction:column; gap:3px; }
+      .sv-legend-card { display:flex; flex-direction:column; gap:8px; font:11.5px "Segoe UI", Tahoma, sans-serif; color:var(--text-muted); }
+      .sv-legend-card p { margin:0; color:var(--text); font-weight:600; line-height:1.35; }
+      .sv-legend-list { display:flex; flex-direction:column; gap:5px; }
+      .sv-legend-row { display:flex; align-items:center; gap:8px; font-size:11px; }
+      .sv-legend-row .sv-legend-dot { width:10px; height:10px; border-radius:2px; flex:0 0 10px; }
+      .sv-inspector-actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:2px; }
+      .sv-inspector-actions .tool-btn { min-height:26px; padding:3px 10px; font-size:11px; border-radius:4px; }
+      .sv-frame-row { display:flex; gap:8px; align-items:center; width:100%; text-align:start; color:var(--text); background:var(--surface); padding:7px 9px; border:1px solid var(--line-soft); border-left:4px solid var(--line); border-radius:4px; cursor:pointer; font:11.5px Consolas, "Courier New", monospace; }
+      .sv-frame-row:hover { background:var(--surface-inset); border-color:var(--line); }
+      .sv-frame-row.is-selected { background:var(--accent-soft); border-color:var(--accent); }
+      .sv-frame-row .sv-frame-main { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+      .sv-frame-row .sv-frame-name { font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .sv-frame-row .sv-frame-sub { font-size:10.5px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .sv-frame-row .sv-frame-size { color:var(--text-muted); flex-shrink:0; font-weight:600; }
       .sv-slot {
         display:flex; gap:6px; align-items:baseline; cursor:pointer;
-        width:100%; border:0; background:transparent; text-align:start; padding:4px 4px 4px 14px; font:11px Consolas, "Courier New", monospace; color:var(--text-muted);
+        width:100%; border:0; border-left:3px solid transparent; border-radius:3px; background:transparent; text-align:start; padding:4px 6px 4px 10px; font:10.5px Consolas, "Courier New", monospace; color:var(--text-muted);
       }
       .sv-slot:hover { background:var(--surface-inset); color:var(--text); }
-      .sv-slot.is-untouched { opacity:.5; }
-      .sv-slot .sv-slot-at { min-width:52px; color:var(--text-faint); }
-      .sv-slot .sv-slot-reg { min-width:34px; color:var(--text); font-weight:700; }
-      .sv-slot .sv-slot-value { min-width:74px; }
-      .sv-slot .sv-slot-note { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text-faint); }
+      .sv-slot.is-selected { background:var(--accent-soft); color:var(--text); }
+      .sv-slot.is-untouched { opacity:.55; }
+      .sv-slot .sv-slot-at { min-width:28px; color:var(--text-faint); }
+      .sv-slot .sv-slot-reg { min-width:28px; color:var(--text); font-weight:700; }
+      .sv-slot .sv-slot-value { min-width:68px; }
+      .sv-slot .sv-slot-note { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text-muted); }
       .sv-empty { color:var(--text-faint); font-style:italic; }
 
-      .sv-bottom { display:flex; gap:8px; flex:1; min-height:0; }
-      .sv-map-view { display:flex; flex-direction:column; flex:1; min-height:0; gap:6px; }
+      .sv-bottom { display:flex; gap:12px; flex:1; min-height:0; }
+      .sv-map-view { display:flex; flex-direction:column; flex:1; min-height:0; gap:10px; }
       .sv-map-view .sv-map-pane { flex:1 1 0; }
-      .sv-spark-pane { display:flex; flex-direction:column; gap:4px; flex:0 0 clamp(165px, 33%, 320px); min-width:0; min-height:0; }
-      .sv-spark-pane canvas { flex:1; min-height:0; width:100%; display:block; }
-      .sv-log-pane { display:flex; flex-direction:column; gap:4px; flex:1 1 auto; min-width:0; min-height:0; }
-      .sv-log-head { display:flex; align-items:center; flex-wrap:wrap; gap:5px; }
-      .sv-log-head strong { font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:var(--text-soft); }
-      .sv-log-head .sv-warn-count { color:var(--warn); font-weight:700; }
-      .sv-log-head .sv-filter { display:flex; gap:2px; margin-left:auto; }
-      .sv-log-head .sv-filter .tool-btn { margin-left:0; padding:2px 8px; }
-      .sv-log-head .tool-btn { margin-left:6px; padding:2px 8px; }
-      .sv-log-head .tool-btn[aria-pressed="true"] { border-color:var(--accent); background:var(--accent-soft); color:var(--text); font-weight:700; }
-      .sv-log { flex:1; min-height:0; overflow:auto; border:1px solid var(--line); background:var(--surface); font:11px Consolas, "Courier New", monospace; padding:2px; }
-      .sv-log-row { display:flex; gap:6px; padding:1px 4px; border-left:3px solid transparent; cursor:default; }
+      .sv-spark-pane { display:flex; flex-direction:column; gap:6px; flex:0 0 clamp(180px, 28%, 270px); min-width:0; min-height:0; border:1px solid var(--line); border-radius:6px; background:var(--surface-raised); padding:8px; }
+      .sv-spark-pane .sv-pane-label { display:block; height:24px; line-height:24px; }
+      .sv-spark-pane canvas { flex:1; min-height:0; width:100%; display:block; border-radius:4px; }
+      .sv-log-pane { display:flex; flex-direction:column; gap:6px; flex:1 1 auto; min-width:0; min-height:0; border:1px solid var(--line); border-radius:6px; background:var(--surface-raised); padding:8px; }
+      .sv-log-head { display:flex; align-items:center; flex-wrap:wrap; gap:6px; min-height:24px; }
+      .sv-log-head strong { font-size:10.5px; text-transform:uppercase; letter-spacing:.05em; color:var(--text-soft); }
+      .sv-log-head .sv-warn-count { color:var(--warn); font-weight:700; font-size:11px; }
+      .sv-log-head .sv-filter { display:flex; gap:3px; margin-left:auto; }
+      .sv-log-head .sv-filter .tool-btn { margin-left:0; padding:2px 8px; border-radius:4px; font-size:11px; }
+      .sv-log-head .tool-btn { margin-left:4px; padding:2px 8px; border-radius:4px; font-size:11px; }
+      .sv-log-head .tool-btn[aria-pressed="true"] { border-color:var(--accent); background:var(--accent-soft); color:var(--accent); font-weight:700; }
+      .sv-log { flex:1; min-height:0; overflow:auto; border:1px solid var(--line-soft); border-radius:4px; background:var(--surface); font:10.5px Consolas, "Courier New", monospace; padding:4px; display:flex; flex-direction:column; gap:2px; }
+      .sv-log-row { display:flex; gap:6px; padding:2px 6px; border-left:3px solid transparent; border-radius:2px; cursor:default; line-height:1.35; }
       button.sv-log-row { width:100%; border:0; border-left:3px solid transparent; background:transparent; color:inherit; text-align:start; cursor:pointer; font:inherit; }
       .sv-log-row:hover { background:var(--surface-inset); }
-      .sv-log-row .sv-log-step { color:var(--text-faint); min-width:56px; }
+      .sv-log-row .sv-log-step { color:var(--text-faint); min-width:48px; flex-shrink:0; }
       .sv-log-row .sv-log-text { flex:1; white-space:pre-wrap; word-break:break-word; }
       .sv-log-row.sv-kind-call { border-left-color:#3f8fd6; }
       .sv-log-row.sv-kind-return { border-left-color:#7d6fd1; }
@@ -139,8 +196,25 @@
       .sv-log-row.sv-kind-warn { border-left-color:var(--warn); background:var(--warn-bg); color:var(--warn); }
       .sv-log-row.sv-kind-stop { border-left-color:var(--accent); background:var(--accent-soft); font-weight:700; }
 
-      .sv-footer { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:5px; }
-      .sv-footer .tool-btn { min-width:110px; }
+      .sv-footer { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:6px; padding-top:2px; }
+      .sv-footer .tool-btn { min-width:96px; border-radius:4px; }
+
+      .sv-tooltip {
+        position:fixed; z-index:9999; pointer-events:none; max-width:310px;
+        padding:8px 10px; border:1px solid var(--line); border-left:4px solid var(--accent);
+        border-radius:6px; background:var(--surface); color:var(--text);
+        box-shadow:0 8px 24px rgba(0, 0, 0, 0.28);
+        font:11px "Segoe UI", Tahoma, sans-serif; line-height:1.4;
+      }
+      .sv-tooltip[hidden] { display:none; }
+      .sv-tip-head { display:flex; align-items:baseline; justify-content:space-between; gap:8px; font-weight:700; font-size:11.5px; margin-bottom:3px; color:var(--text); }
+      .sv-tip-tag { font:10px Consolas, "Courier New", monospace; color:var(--text-faint); font-weight:600; flex-shrink:0; }
+      .sv-tip-body { color:var(--text-muted); margin-bottom:4px; }
+      .sv-tip-body:last-child { margin-bottom:0; }
+      .sv-tip-meta { font:10.5px Consolas, "Courier New", monospace; color:var(--text); background:var(--surface-raised); border:1px solid var(--line-soft); border-radius:4px; padding:3px 6px; display:flex; flex-direction:column; gap:1px; }
+      .sv-legend-inline .sv-legend-chip { cursor:help; }
+      .sv-args-grid span[data-sv-arg-index] { cursor:help; padding:1px 3px; border-radius:2px; }
+      .sv-args-grid span[data-sv-arg-index]:hover { background:var(--surface-inset); }
 
       .sv-tool.sv-small .sv-tabs { display:flex; }
       .sv-tool.sv-small .sv-workspaces { display:flex; flex-basis:320px; }
@@ -184,6 +258,14 @@
   ];
 
   const FRAME_COLORS = ["#4f8fd6", "#3fa06a", "#d18f3a", "#b565c9", "#59b1a8", "#c9694f"];
+  const SLOT_COLORS = {
+    ra: "#7d6fd1",
+    fp: "#d18f3a",
+    saved: "#3fa06a",
+    arg: "#3f8fd6",
+    local: "#59b1a8",
+    empty: "#8a94a3"
+  };
   const SEGMENT_COLORS = {
     reserved: "#7b8794",
     text: "#4f8fd6",
@@ -370,15 +452,16 @@
       const shell = ctx.createToolWindowShell("stack-visualizer", "Stack Visualizer", 1060, 700, `
         <div class="sv-tool">
           <div class="sv-exec">
-            <button class="tool-btn" data-sv="connect" type="button">Connect to MIPS</button>
+            <button class="tool-btn sv-connect-btn is-primary" data-sv="connect" type="button">Connect to MIPS</button>
+            <span class="sv-exec-sep" aria-hidden="true"></span>
             <span class="sv-exec-group">
               <button class="tool-btn" data-sv-run="step" type="button">Step</button>
               <button class="tool-btn" data-sv-run="backstep" type="button">Back</button>
               <button class="tool-btn" data-sv-run="go" type="button">Run</button>
               <button class="tool-btn" data-sv-run="pause" type="button">Pause</button>
             </span>
-            <span class="sv-exec-state" data-sv="exec-state" role="status"></span>
-            <details class="sv-advanced">
+            <span class="sv-exec-sep" aria-hidden="true"></span>
+            <details class="sv-advanced" data-sv="advanced">
               <summary>Run until</summary>
               <div class="sv-exec-group">
                 <button class="tool-btn" data-sv-until="call" type="button" aria-pressed="false">next call</button>
@@ -389,6 +472,7 @@
                 <label class="sv-check"><input type="checkbox" data-sv="break-warn"><span>Pause on warning</span></label>
               </div>
             </details>
+            <span class="sv-exec-state" data-sv="exec-state" role="status"></span>
           </div>
           <div class="sv-tabs">
             <button class="tool-btn" data-sv-view="memory" type="button" aria-pressed="true" aria-controls="sv-view-memory">Memory</button>
@@ -399,7 +483,20 @@
           <div class="sv-status" data-sv="status"></div>
           <div class="sv-workspaces">
           <section class="sv-workspace" id="sv-view-memory" data-sv-panel="memory">
-          <div class="sv-toolbar">
+          <div class="sv-mode-bar">
+            <div class="sv-mode-switch" role="group" aria-label="View mode">
+              <button class="tool-btn" data-sv-mode="frames" type="button" aria-pressed="true">Frames</button>
+              <button class="tool-btn" data-sv-mode="memory" type="button" aria-pressed="false">Memory</button>
+            </div>
+            <div class="sv-legend-inline" data-sv="legend-inline">
+              <span class="sv-legend-chip" data-sv-legend="ra"><span class="sv-legend-dot" style="background:#7d6fd1"></span>$ra</span>
+              <span class="sv-legend-chip" data-sv-legend="fp"><span class="sv-legend-dot" style="background:#d18f3a"></span>$fp</span>
+              <span class="sv-legend-chip" data-sv-legend="saved"><span class="sv-legend-dot" style="background:#3fa06a"></span>$s*</span>
+              <span class="sv-legend-chip" data-sv-legend="arg"><span class="sv-legend-dot" style="background:#3f8fd6"></span>$a*</span>
+              <span class="sv-legend-chip" data-sv-legend="local"><span class="sv-legend-dot" style="background:#59b1a8"></span><span data-sv="leg-local">local</span></span>
+            </div>
+          </div>
+          <div class="sv-toolbar" data-sv="mem-toolbar" hidden>
             <label class="sv-field"><span>Region</span><select data-sv="segment"></select></label>
             <span class="sv-navigation">
             <label class="sv-field"><span>Address</span><input data-sv="goto" type="text" spellcheck="false" placeholder="0x7fffeffc" autocomplete="off"></label>
@@ -416,7 +513,11 @@
             <label class="sv-check"><input type="checkbox" data-sv="high-top" checked><span>High addresses on top</span></label>
           </div>
           <div class="sv-main">
-            <div class="sv-detail-pane">
+            <div class="sv-diagram-pane" data-sv="diagram-pane">
+              <canvas data-sv="diagram" tabindex="0" role="img" aria-label="Interactive call frame diagram"></canvas>
+              <div class="sv-hint" data-sv="diagram-hint">Click a frame or slot to inspect its header · double-click to open in Memory · wheel scrolls</div>
+            </div>
+            <div class="sv-detail-pane" data-sv="detail-pane" hidden>
               <canvas data-sv="detail" tabindex="0" role="img" aria-label="Memory window: use the arrow keys to scroll and plus or minus to zoom"></canvas>
               <div class="sv-hint" data-sv="hint">Wheel scrolls &middot; Ctrl+wheel zooms &middot; click inspects a word &middot; double-click follows it as a pointer</div>
             </div>
@@ -437,8 +538,9 @@
           </section>
           <section class="sv-workspace" id="sv-view-frames" data-sv-panel="frames" hidden>
             <div class="sv-card sv-inspector">
-              <h4>Word inspector</h4>
-              <pre class="sv-decode" data-sv="decode">Connect the tool and run a program, then click any word.</pre>
+              <h4 data-sv="inspector-title">Frame header / inspector</h4>
+              <div data-sv="header-summary"></div>
+              <pre class="sv-decode" data-sv="decode">Connect the tool and run a program, then click any frame or word.</pre>
             </div>
             <div class="sv-card sv-frames">
               <h4>Call stack</h4>
@@ -448,7 +550,7 @@
           <section class="sv-workspace" id="sv-view-activity" data-sv-panel="activity" hidden>
           <div class="sv-bottom">
           <div class="sv-spark-pane">
-            <div class="sv-pane-label">Stack depth over time</div>
+            <div class="sv-pane-label" data-sv="spark-label" title="Stack depth over time">Stack depth over time</div>
             <canvas data-sv="spark" role="img" aria-label="Stack depth over time"></canvas>
           </div>
           <div class="sv-log-pane">
@@ -473,6 +575,7 @@
             <button class="tool-btn" data-sv="help" type="button">Help</button>
             <button class="tool-btn" data-sv="close" type="button">Close</button>
           </div>
+          <div class="sv-tooltip" data-sv="tooltip" role="tooltip" hidden></div>
         </div>
       `);
 
@@ -490,6 +593,15 @@
       const mapCanvas = root.querySelector("[data-sv='map']");
       const sparkCanvas = root.querySelector("[data-sv='spark']");
       const detailCanvas = root.querySelector("[data-sv='detail']");
+      const diagramCanvas = root.querySelector("[data-sv='diagram']");
+      const diagramPane = root.querySelector("[data-sv='diagram-pane']");
+      const detailPane = root.querySelector("[data-sv='detail-pane']");
+      const memToolbar = root.querySelector("[data-sv='mem-toolbar']");
+      const modeButtons = [...root.querySelectorAll("[data-sv-mode]")];
+      const legendInline = root.querySelector("[data-sv='legend-inline']");
+      const diagramHintBox = root.querySelector("[data-sv='diagram-hint']");
+      const inspectorTitle = root.querySelector("[data-sv='inspector-title']");
+      const headerSummaryBox = root.querySelector("[data-sv='header-summary']");
       const execStateBox = root.querySelector("[data-sv='exec-state']");
       const breakWarnCheck = root.querySelector("[data-sv='break-warn']");
       const runButtons = new Map([...root.querySelectorAll("[data-sv-run]")]
@@ -509,6 +621,194 @@
       const resetButton = root.querySelector("[data-sv='reset']");
       const helpButton = root.querySelector("[data-sv='help']");
       const closeButton = root.querySelector("[data-sv='close']");
+      const tooltipEl = root.querySelector("[data-sv='tooltip']");
+
+      function hideTooltip() {
+        if (tooltipEl) tooltipEl.hidden = true;
+      }
+
+      function showTooltip(clientX, clientY, data) {
+        if (!tooltipEl || !data || !data.title) {
+          hideTooltip();
+          return;
+        }
+        const metaLines = Array.isArray(data.metaLines) ? data.metaLines.filter(Boolean) : [];
+        const headHtml = `<div class="sv-tip-head"><span>${escapeHtml(data.title)}</span>${data.tag ? `<span class="sv-tip-tag">${escapeHtml(data.tag)}</span>` : ""}</div>`;
+        const bodyHtml = data.body ? `<div class="sv-tip-body">${escapeHtml(data.body)}</div>` : "";
+        const metaHtml = metaLines.length
+          ? `<div class="sv-tip-meta">${metaLines.map((line) => `<span>${escapeHtml(line)}</span>`).join("")}</div>`
+          : "";
+        tooltipEl.innerHTML = headHtml + bodyHtml + metaHtml;
+        tooltipEl.style.borderLeftColor = data.color || "var(--accent)";
+        tooltipEl.hidden = false;
+        const rect = tooltipEl.getBoundingClientRect();
+        const pad = 8;
+        const offset = 14;
+        let left = clientX + offset;
+        let top = clientY + offset;
+        if (left + rect.width > window.innerWidth - pad) left = clientX - rect.width - offset;
+        if (top + rect.height > window.innerHeight - pad) top = clientY - rect.height - offset;
+        left = Math.max(pad, Math.min(window.innerWidth - rect.width - pad, left));
+        top = Math.max(pad, Math.min(window.innerHeight - rect.height - pad, top));
+        tooltipEl.style.left = `${Math.round(left)}px`;
+        tooltipEl.style.top = `${Math.round(top)}px`;
+      }
+
+      function registerRoleTooltip(reg, cat) {
+        if (cat === "arg" || /^\$a[0-3]$/.test(reg || "")) {
+          const argMatch = /^\$a([0-3])$/.exec(reg || "");
+          if (argMatch) {
+            const name = reg;
+            return {
+              title: t("{reg} · Argument #{num}", { reg: name, num: Number(argMatch[1]) + 1 }),
+              body: t("Saves incoming argument {reg} on the stack so nested calls can safely reuse {reg}.", { reg: name })
+            };
+          }
+          return {
+            title: t("$a0–$a3 · Arguments"),
+            body: t("Saves incoming function arguments on the stack so nested calls can safely reuse these registers.")
+          };
+        }
+        if (cat === "ra" || reg === "$ra") {
+          return {
+            title: t("$ra · Return address"),
+            body: t("Stores where execution resumes when this function runs jr $ra.")
+          };
+        }
+        if (cat === "fp" || reg === "$fp") {
+          return {
+            title: t("$fp · Saved frame pointer"),
+            body: t("Preserves the caller's frame pointer, linking the call chain together.")
+          };
+        }
+        if (cat === "saved" || /^\$s[0-7]$/.test(reg || "")) {
+          return {
+            title: t("{reg} · Saved register", { reg: reg || "$s0–$s7" }),
+            body: t("Callee-saved register preserved in the prologue and restored before returning (MIPS o32).")
+          };
+        }
+        if (cat === "empty") {
+          return {
+            title: t("Reserved stack word"),
+            body: t("Allocated when $sp moved down, not yet written by this frame.")
+          };
+        }
+        return {
+          title: reg ? t("{reg} · Local slot", { reg }) : t("Local stack slot"),
+          body: t("Stack memory written inside this frame for local variables or temporary values.")
+        };
+      }
+
+      function segmentRoleDescription(segment) {
+        const id = segment?.id || "";
+        if (id === "text") return t("Executable machine instructions of your program.");
+        if (id === "data") return t("Static and global variables declared in .data.");
+        if (id === "extern") return t("Extern global data addressed relative to $gp.");
+        if (id === "heap") return t("Dynamic memory allocated at runtime (sbrk / malloc).");
+        if (id === "stack") return t("Active call frames, saved registers, and local variables (grows down).");
+        if (id === "args") return t("Program argument strings and headroom above the initial $sp.");
+        if (id === "ktext") return t("Kernel and exception handler code.");
+        if (id === "kdata") return t("Kernel data structures.");
+        if (id === "mmio") return t("Memory-mapped I/O registers for devices like the terminal and keyboard.");
+        if (id === "free" || id === "free-upper") return t("Unallocated user address space between heap and stack.");
+        return t("Reserved or unmapped address range.");
+      }
+
+      function pointerChipDescription(id) {
+        if (id === "pc") return t("Program Counter: address of the next instruction to execute.");
+        if (id === "gp") return t("Global Pointer: base register for accessing .extern/.data globals.");
+        if (id === "fp") return t("Frame Pointer: stable anchor inside the current call frame (0 if unused).");
+        return t("Stack Pointer: points to the current top (lowest active address) of the stack.");
+      }
+
+      function slotTooltipData(address, region) {
+        const addr = wordAddress(address);
+        const value = readWord(addr);
+        const cell = cells.get(addr);
+        const segments = buildSegments();
+        const seg = segmentAt(addr, segments);
+        const sp = currentSp();
+        const fp = currentFp();
+        const cat = region ? classifySlot(cell, region.frame.id) : "local";
+        const pos = describeSpOffset(addr);
+        const role = region
+          ? registerRoleTooltip(cat === "empty" ? null : cell?.register, cat)
+          : {
+              title: seg ? t(seg.label) : t("unmapped"),
+              body: seg?.id === "stack" && addr < sp
+                ? t("below $sp — released memory, contents are leftovers")
+                : segmentRoleDescription(seg)
+            };
+        const metaLines = [
+          `${t("Address")}: ${toHex32(addr)}${pos ? ` (${pos})` : ""}`,
+          `${t("Word")}: ${toHex32(value)} (${value | 0})`
+        ];
+        if (region) {
+          const frameOff = -(region.frame.spAtCall - addr);
+          metaLines.push(`${t("Frame")}: #${region.frame.id} ${region.frame.name}() (${frameOff} B)`);
+        }
+        const meaning = describeSlotMeaning(value, region && cat !== "empty" ? cell?.register : null);
+        if (meaning && meaning !== String(value | 0)) metaLines.push(meaning);
+        if (addr === sp) metaLines.push(`$sp → ${t("top of stack")}`);
+        if (fp !== 0 && addr === fp) metaLines.push(`$fp → ${t("frame anchor")}`);
+        if (cell) {
+          metaLines.push(t("step {step} · {instruction}", {
+            step: cell.step,
+            instruction: cell.instruction || "?"
+          }));
+        }
+        return {
+          title: role.title,
+          tag: region ? `#${region.frame.id} ${region.frame.name}()` : (seg ? t(seg.label) : ""),
+          body: role.body,
+          metaLines,
+          color: region ? SLOT_COLORS[cat] : (seg ? (SEGMENT_COLORS[seg.id] || "var(--accent)") : "var(--line)")
+        };
+      }
+
+      function formatReturnValue(value) {
+        const v = value | 0;
+        return `${toHex32(v)} (${v})`;
+      }
+
+      function returnBannerTooltipData() {
+        if (!lastReturned) return null;
+        return {
+          title: t("$v0 · Return value"),
+          tag: `${lastReturned.name}()`,
+          body: t("In MIPS, return values travel in register $v0 (not on the stack). The caller reads $v0 and combines it with its own values saved in its stack frame."),
+          metaLines: [
+            `${t("Returned")}: ${formatReturnValue(lastReturned.returnValue)}`,
+            `$ra: ${toHex32(lastReturned.returnAddress)}`,
+            t("step {step} · {instruction}", { step: lastReturned.step, instruction: "jr $ra" })
+          ],
+          color: SLOT_COLORS.ra
+        };
+      }
+
+      function frameTooltipData(region) {
+        if (!region) return null;
+        const f = region.frame;
+        const summary = summarizeFrame(region);
+        const regList = summary.savedRegs.map((r) => r.reg).join(", ");
+        const metaLines = [
+          `${t("Caller")}: ${f.callerName || t("entry")}${f.callSite ? ` @ ${toHex32(f.callSite)}` : ""}`,
+          `$ra: ${toHex32(f.returnAddress)}${labelFor(f.returnAddress) ? ` (${labelFor(f.returnAddress)})` : ""}`,
+          `$sp: ${toHex32(f.spAtCall)} → ${region.size == null ? "—" : toHex32(region.low)}`
+        ];
+        if (Array.isArray(f.args)) {
+          metaLines.push(`${t("Args")}: $a0=${formatValueShort(f.args[0])}  $a1=${formatValueShort(f.args[1])}`);
+        }
+        return {
+          title: `#${f.id} ${f.name}()`,
+          tag: region.size == null ? "—" : `${region.size} B`,
+          body: regList
+            ? t("Saved on stack: {regs}. Click to inspect header.", { regs: regList })
+            : t("No saved registers yet. Click to inspect header."),
+          metaLines,
+          color: frameColor(f.id)
+        };
+      }
 
       const escapeHtml = typeof ctx.escapeHtml === "function"
         ? ctx.escapeHtml
@@ -522,6 +822,15 @@
       const memoryPane = root.querySelector(".sv-main");
       const framesPane = root.querySelector("[data-sv-panel='frames']");
       let activeView = "memory";
+      let displayMode = "frames";
+      let diagramScrollY = 0;
+      let diagramMaxScrollY = 0;
+      let diagramHitBoxes = [];
+      let diagramFrameBounds = new Map();
+      let hoveredDiagramKey = null;
+      let lastReturned = null;
+      let inspectorMode = "auto";
+      let headerSummaryMarkup = "";
       let compactLayout = false;
       let detailHeight = 320;
       let frameMarkup = "";
@@ -549,6 +858,7 @@
       let trackedSp = null;
       let trackedFp = null;
       let trackedRa = null;
+      let trackedV0 = null;
       let trackedPc = null;
       let pendingTransfer = null;
       let observerCallTarget = null;
@@ -766,6 +1076,7 @@
         trackedSp = readRegister(REG_SP) >>> 0;
         trackedFp = readRegister(REG_FP) >>> 0;
         trackedRa = readRegister(REG_RA) >>> 0;
+        trackedV0 = readRegister(2) | 0;
         trackedPc = (latestSnapshot?.pc ?? ctx.engine?.pc ?? 0) >>> 0;
         pendingTransfer = null;
         observerCallTarget = null;
@@ -775,6 +1086,10 @@
           spSamples.push({ step: Number(latestSnapshot?.steps) || 0, sp: trackedSp });
         }
         selectedFrameId = null;
+        lastReturned = null;
+        inspectorMode = "auto";
+        headerSummaryMarkup = "";
+        diagramScrollY = 0;
         renderedNarrationSeq = -1;
         renderedNarrationHead = null;
         if (!preserveView) {
@@ -799,11 +1114,13 @@
           trackedSp,
           trackedFp,
           trackedRa,
+          trackedV0: typeof trackedV0 === "undefined" ? null : trackedV0,
           trackedPc,
           pendingTransfer,
           deepestSp,
           warnCount,
-          lastWriteAddress
+          lastWriteAddress,
+          lastReturned: typeof lastReturned === "undefined" ? null : lastReturned
         };
       }
 
@@ -829,10 +1146,12 @@
         trackedSp = delta.trackedSp;
         trackedFp = delta.trackedFp;
         trackedRa = delta.trackedRa;
+        if (typeof trackedV0 !== "undefined" && typeof delta.trackedV0 !== "undefined") trackedV0 = delta.trackedV0;
         trackedPc = delta.trackedPc;
         pendingTransfer = delta.pendingTransfer;
         deepestSp = delta.deepestSp;
         lastWriteAddress = delta.lastWriteAddress;
+        if (typeof lastReturned !== "undefined" && typeof delta.lastReturned !== "undefined") lastReturned = delta.lastReturned;
         renderedNarrationSeq = -1;
       }
 
@@ -987,6 +1306,7 @@
         const spChange = findRegisterChange(event.registerChanges, REG_SP);
         const fpChange = findRegisterChange(event.registerChanges, REG_FP);
         const raChange = findRegisterChange(event.registerChanges, REG_RA);
+        const v0Change = findRegisterChange(event.registerChanges, 2);
         const accesses = Array.isArray(event.memoryAccesses) ? event.memoryAccesses : [];
         const segments = spChange || accesses.length || deepestSp == null ? buildSegments() : null;
         const spBefore = Number.isFinite(trackedSp) ? trackedSp >>> 0 : (spChange ? spChange.before >>> 0 : currentSp());
@@ -995,6 +1315,8 @@
         if (fpChange) trackedFp = fpChange.after >>> 0;
         if (raChange) trackedRa = raChange.after >>> 0;
         else if (!Number.isFinite(trackedRa)) trackedRa = readRegister(REG_RA) >>> 0;
+        if (v0Change) trackedV0 = v0Change.after | 0;
+        else if (typeof trackedV0 !== "undefined" && !Number.isFinite(trackedV0)) trackedV0 = readRegister(2) | 0;
         trackedPc = event.pcAfter >>> 0;
 
         const sp = currentSp();
@@ -1150,6 +1472,20 @@
             const removed = frames.splice(index);
             if (delta) delta.framesPopped.unshift(...removed);
             const returned = removed[0];
+            if (typeof readRegister === "function") {
+              lastReturned = {
+                id: returned.id,
+                name: returned.name,
+                returnValue: (typeof trackedV0 !== "undefined" && Number.isFinite(trackedV0))
+                  ? (trackedV0 | 0)
+                  : (readRegister(2) | 0),
+                returnAddress: target >>> 0,
+                callerId: returned.callerId || 0,
+                callerName: returned.callerName || "",
+                step,
+                spDelta: (sp - returned.spAtCall) | 0
+              };
+            }
             if (returned.spAtCall !== sp) {
               pushNarration(delta, {
                 step,
@@ -1166,10 +1502,11 @@
               step,
               kind: "return",
               address: sp,
-              text: t("{instruction} — returned from {name} to {address}; {count} frame(s) closed, depth is now {depth}", {
+              text: t("{instruction} — returned from {name} to {address} ($v0 = {val}); {count} frame(s) closed, depth is now {depth}", {
                 instruction: instruction || "return",
                 name: returned.name,
                 address: toHex32(target),
+                val: typeof lastReturned !== "undefined" && lastReturned ? formatReturnValue(lastReturned.returnValue) : toHex32(readRegister(2)),
                 count: removed.length,
                 depth: frames.length
               })
@@ -1192,6 +1529,10 @@
             return;
           }
           const returnAddress = transfer.returnAddress >>> 0;
+          const caller = frames.length ? frames[frames.length - 1] : null;
+          const capturedArgs = typeof readRegister === "function"
+            ? [readRegister(4) | 0, readRegister(5) | 0, readRegister(6) | 0, readRegister(7) | 0]
+            : null;
           frameSeq += 1;
           frames.push({
             id: frameSeq,
@@ -1199,7 +1540,11 @@
             target,
             callSite,
             returnAddress,
-            spAtCall: sp
+            spAtCall: sp,
+            callerId: caller?.id || 0,
+            callerName: caller?.name || "",
+            args: capturedArgs,
+            stepAtCall: step
           });
           if (delta) delta.framesPushed += 1;
           pushNarration(delta, {
@@ -1269,19 +1614,37 @@
         }
       }
 
+      function ensureSnapshot() {
+        if (!latestSnapshot && typeof ctx.engine?.getSnapshot === "function") {
+          const snap = ctx.engine.getSnapshot({ includeDataRows: false, shareMemoryWords: true });
+          if (snap) {
+            latestSnapshot = snap;
+            syncLabels(snap, true);
+            if (Number.isFinite(snap.runtimeRevision)) {
+              lastRuntimeRevision = snap.runtimeRevision >>> 0;
+            }
+          }
+        }
+        return latestSnapshot;
+      }
+
       function updateExecState() {
+        const snap = ensureSnapshot();
+        const assembled = snap?.assembled === true || Boolean(ctx.engine?.program);
+        const halted = snap?.halted === true || ctx.engine?.halted === true;
+        const backstepDepth = Number(snap?.backstepDepth ?? ctx.engine?.backstepDepth ?? 0);
         const running = ctx.runtimeControls?.isRunning?.() === true;
         untilButtons.forEach((button, kind) => {
           button.setAttribute("aria-pressed", armedStop?.kind === kind ? "true" : "false");
-          button.disabled = !connected || latestSnapshot?.assembled !== true || latestSnapshot.halted
+          button.disabled = !connected || !assembled || halted
             || (running && armedStop?.kind !== kind)
             || (kind === "finish" && !activeFrame())
             || (kind === "watch" && selectedAddress == null);
         });
         runButtons.forEach((button, kind) => {
           if (kind === "pause") button.disabled = !running;
-          else if (kind === "backstep") button.disabled = running || !(latestSnapshot?.backstepDepth > 0);
-          else button.disabled = running || latestSnapshot?.assembled !== true || latestSnapshot.halted;
+          else if (kind === "backstep") button.disabled = !connected || running || !(backstepDepth > 0);
+          else button.disabled = !connected || running || !assembled || halted;
         });
         if (armedStop) {
           execStateBox.className = "sv-exec-state is-armed";
@@ -1609,18 +1972,16 @@
       function prepareCanvas(canvas) {
         const ratio = window.devicePixelRatio || 1;
         const rect = canvas.getBoundingClientRect();
-        // The canvases have no border or padding, so this is also the drawing
-        // area. Rounding it in CSS pixels would make the browser rescale it.
-        const width = Math.max(1, rect.width);
-        const height = Math.max(1, rect.height);
-        const pixelWidth = Math.round(width * ratio);
-        const pixelHeight = Math.round(height * ratio);
+        const width = Math.max(1, canvas.clientWidth || Math.round(rect.width));
+        const height = Math.max(1, canvas.clientHeight || Math.round(rect.height));
+        const pixelWidth = Math.max(1, Math.round(width * ratio));
+        const pixelHeight = Math.max(1, Math.round(height * ratio));
         if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
           canvas.width = pixelWidth;
           canvas.height = pixelHeight;
         }
         const context = canvas.getContext("2d");
-        context.setTransform(pixelWidth / width, 0, 0, pixelHeight / height, 0, 0);
+        context.setTransform(ratio, 0, 0, ratio, 0, 0);
         context.clearRect(0, 0, width, height);
         return { context, width, height };
       }
@@ -1764,20 +2125,71 @@
         context.textBaseline = "middle";
 
         mapBands = [];
-        let cursor = 0;
         const ordered = highTop ? [...segments].reverse() : segments;
 
+        const linearX = 1;
+        const linearW = width >= 145 ? 12 : 0;
+        const bridgeW = linearW ? 10 : 0;
+        const bandLeft = linearW ? (linearX + linearW + bridgeW) : 0;
+        const mapTop = linearW ? 14 : 0;
+        const availHeight = Math.max(40, height - mapTop);
+        let cursor = mapTop;
+
         // Every band has to fit, however short the strip is on a phone: give each a
-        // floor, then rescale the whole column back to the available height.
-        const minBand = Math.min(20, height / ordered.length);
+        // small floor so tiny live regions stay clickable while large regions keep
+        // visually faithful proportions on the shared log scale.
+        const minBand = Math.min(13, availHeight / ordered.length);
         const shareTotal = ordered.reduce((sum, segment) => sum + bandShare(segment.end - segment.start), 0) || 1;
-        const remainingHeight = height - minBand * ordered.length;
+        const remainingHeight = Math.max(0, availHeight - minBand * ordered.length);
         const bandHeights = ordered.map((segment) =>
           minBand + bandShare(segment.end - segment.start) / shareTotal * remainingHeight
         );
         const markerLaneWidth = 6;
         const markerStart = width - MARKER_CHIPS.length * markerLaneWidth;
-        const stripX = markerStart - 13;
+        const stripX = markerStart - 12;
+        const linearY = (addr) => {
+          const frac = Math.max(0, Math.min(1, addr / ADDRESS_SPACE_END));
+          return highTop ? mapTop + availHeight * (1 - frac) : mapTop + availHeight * frac;
+        };
+
+        // Header micro-labels for the 4 GiB linear rail and log-scaled bands.
+        if (linearW) {
+          context.save();
+          context.font = "9px Consolas, 'Courier New', monospace";
+          context.fillStyle = colors.faint;
+          context.textAlign = "center";
+          context.fillText("4G", Math.round(linearX + linearW / 2), 7);
+          context.textAlign = "left";
+          context.fillText("log", bandLeft + 4, 7);
+          context.strokeStyle = withAlpha(colors.line, 0.45);
+          context.beginPath();
+          context.moveTo(0, mapTop - 0.5);
+          context.lineTo(width, mapTop - 0.5);
+          context.stroke();
+          context.restore();
+        }
+
+        // Left theoretical 4 GiB linear rail (0x00000000..0xFFFFFFFF).
+        if (linearW) {
+          context.fillStyle = colors.inset;
+          context.fillRect(linearX, mapTop, linearW, availHeight);
+          ordered.forEach((segment) => {
+            const color = SEGMENT_COLORS[segment.id] || colors.line;
+            const ly0 = linearY(highTop ? segment.end : segment.start);
+            const ly1 = linearY(highTop ? segment.start : segment.end);
+            context.fillStyle = withAlpha(color, segment.id === "free" || segment.id.startsWith("reserved") ? 0.2 : 0.72);
+            context.fillRect(linearX, Math.min(ly0, ly1), linearW, Math.max(1, Math.abs(ly1 - ly0)));
+          });
+          // Exact 2 GiB kernel/user boundary (0x80000000).
+          const midY = Math.round(linearY(0x80000000)) + 0.5;
+          context.strokeStyle = colors.text;
+          context.beginPath();
+          context.moveTo(linearX, midY);
+          context.lineTo(linearX + linearW, midY);
+          context.stroke();
+          context.strokeStyle = withAlpha(colors.line, 0.85);
+          context.strokeRect(linearX + 0.5, mapTop + 0.5, linearW - 1, availHeight - 1);
+        }
 
         ordered.forEach((segment, bandIndex) => {
           const y0 = cursor;
@@ -1791,12 +2203,26 @@
           const span = segment.end - segment.start;
           const yForAddress = (address) => mapYForAddress(band, address, highTop);
 
+          // Connector trapezoid from true 4 GiB linear position to log-scaled band.
+          if (linearW) {
+            const lyA = linearY(highTop ? segment.end : segment.start);
+            const lyB = linearY(highTop ? segment.start : segment.end);
+            context.fillStyle = withAlpha(color, 0.14);
+            context.beginPath();
+            context.moveTo(linearX + linearW, lyA);
+            context.lineTo(bandLeft, y0);
+            context.lineTo(bandLeft, y1);
+            context.lineTo(linearX + linearW, lyB);
+            context.closePath();
+            context.fill();
+          }
+
           // A band the program never touches stays nearly transparent; one it
           // fills goes solid. Colour and height then answer different questions:
           // how big the region is, and how much of it is really in use.
           const baseAlpha = occupancyAlpha(usage.touched[index] || 0, span);
           context.fillStyle = withAlpha(color, baseAlpha);
-          context.fillRect(0, y0, width, y1 - y0);
+          context.fillRect(bandLeft, y0, width - bandLeft, y1 - y0);
 
           // Inside the stack band, separate what the frames hold right now from the
           // ground the stack has given back: both are "stack", only one is live.
@@ -1806,17 +2232,17 @@
               const a = yForAddress(low);
               const b = yForAddress(high);
               context.fillStyle = withAlpha(color, alpha);
-              context.fillRect(0, Math.min(a, b), width, Math.abs(b - a));
+              context.fillRect(bandLeft, Math.min(a, b), width - bandLeft, Math.abs(b - a));
             };
-            if (deepestSp < liveStart) fillStackRange(deepestSp, liveStart, 0.2);
-            if (liveStart < initialSp) fillStackRange(liveStart, initialSp, 0.45);
+            if (deepestSp < liveStart) fillStackRange(deepestSp, liveStart, 0.14);
+            if (liveStart < initialSp) fillStackRange(liveStart, initialSp, 0.26);
           }
 
           context.fillStyle = color;
-          context.fillRect(0, y0, 4, y1 - y0);
-          context.strokeStyle = withAlpha(colors.line, 0.6);
+          context.fillRect(bandLeft, y0, 3, y1 - y0);
+          context.strokeStyle = withAlpha(colors.line, 0.55);
           context.beginPath();
-          context.moveTo(0, y1 + 0.5);
+          context.moveTo(bandLeft, y1 + 0.5);
           context.lineTo(width, y1 + 0.5);
           context.stroke();
 
@@ -1828,29 +2254,27 @@
             const intensity = Math.min(1, 0.25 + Math.log10(1 + buckets[bucket]) / 2.4);
             const position = highTop ? buckets.length - 1 - bucket : bucket;
             context.fillStyle = withAlpha(color, intensity);
-            context.fillRect(stripX, y0 + position * bucketHeight, 10, Math.min(y1 - y0 - position * bucketHeight, Math.max(1, bucketHeight)));
+            context.fillRect(stripX, y0 + position * bucketHeight, 9, Math.min(y1 - y0 - position * bucketHeight, Math.max(1, bucketHeight)));
           }
-          context.strokeStyle = withAlpha(colors.line, 0.8);
-          context.strokeRect(stripX + 0.5, y0 + 0.5, 9, Math.max(1, y1 - y0 - 1));
+          context.strokeStyle = withAlpha(colors.line, 0.75);
+          context.strokeRect(stripX + 0.5, y0 + 0.5, 8, Math.max(1, y1 - y0 - 1));
 
-          if (bandHeight >= 11) {
+          const textX = bandLeft + 6;
+          const textMaxW = Math.max(12, stripX - textX - 4);
+          if (bandHeight >= 15) {
             context.fillStyle = colors.text;
-            context.fillText(t(segment.label), 8, y0 + Math.min(10, bandHeight / 2), stripX - 12);
+            const titleY = bandHeight >= 34 ? Math.round(y0 + 11) : Math.round(y0 + bandHeight / 2);
+            context.fillText(t(segment.label), textX, titleY, textMaxW);
           }
-          if (bandHeight >= 26) {
-            // The start address and the span together let a reader confirm the
-            // heights: a band twice as tall covers far more than twice the bytes,
-            // because the axis is logarithmic, and the printed size says by how much.
-            context.fillStyle = colors.faint;
-            context.fillText(`${toHex32(segment.start)} · ${formatSpan(span)}`, 8, y0 + 22, stripX - 12);
+          if (bandHeight >= 34) {
+            context.fillStyle = segment.id === "stack" ? colors.text : colors.muted;
+            context.fillText(`${toHex32(segment.start)} · ${formatSpan(span)}`, textX, Math.round(y0 + 24), textMaxW);
           }
-          // How much of this band the program has really written into. Without it
-          // the density strip is the only clue, and it is nearly invisible.
-          if (bandHeight >= 38) {
+          if (bandHeight >= 48) {
             const occupancy = describeOccupancy(usage.touched[index] || 0, span);
             if (occupancy) {
               context.fillStyle = withAlpha(color, 0.95);
-              context.fillText(occupancy, 8, y0 + 34, stripX - 12);
+              context.fillText(occupancy, textX, Math.round(y0 + 37), textMaxW);
             }
           }
 
@@ -1864,22 +2288,24 @@
             context.setLineDash([3, 3]);
             context.strokeStyle = withAlpha(SEGMENT_COLORS.stack, 0.9);
             context.beginPath();
-            context.moveTo(4, y);
+            context.moveTo(bandLeft + 3, y);
             context.lineTo(stripX, y);
             context.stroke();
             context.restore();
           }
 
-          // Viewport indicator for the detail pane.
-          const overlapLow = Math.max(segment.start, viewLow);
-          const overlapHigh = Math.min(segment.end, viewHigh);
-          if (overlapHigh > overlapLow) {
-            const yA = yForAddress(highTop ? overlapHigh : overlapLow);
-            const yB = yForAddress(highTop ? overlapLow : overlapHigh);
-            context.strokeStyle = colors.accent;
-            context.lineWidth = 2;
-            context.strokeRect(1, Math.min(yA, yB) - 1, markerStart - 2, Math.max(3, Math.abs(yB - yA) + 2));
-            context.lineWidth = 1;
+          // Viewport indicator only applies to the zoomable Memory detail view.
+          if (displayMode === "memory") {
+            const overlapLow = Math.max(segment.start, viewLow);
+            const overlapHigh = Math.min(segment.end, viewHigh);
+            if (overlapHigh > overlapLow) {
+              const yA = yForAddress(highTop ? overlapHigh : overlapLow);
+              const yB = yForAddress(highTop ? overlapLow : overlapHigh);
+              context.strokeStyle = colors.accent;
+              context.lineWidth = 2;
+              context.strokeRect(bandLeft + 1, Math.min(yA, yB) - 1, markerStart - bandLeft - 2, Math.max(3, Math.abs(yB - yA) + 2));
+              context.lineWidth = 1;
+            }
           }
         });
 
@@ -1909,7 +2335,7 @@
 
         if (spSamples.length < 2) {
           context.fillStyle = colors.faint;
-          context.fillText(t("No $sp movement recorded yet."), 6, height / 2);
+          context.fillText(t("No $sp movement recorded yet."), 6, height / 2, Math.max(40, width - 12));
           return;
         }
 
@@ -1921,8 +2347,8 @@
         const firstStep = spSamples.get(0).step;
         const lastStep = Math.max(firstStep + 1, spSamples.get(spSamples.length - 1).step, Number(latestSnapshot?.steps) || 0);
         const stepX = (index) => (width - 2) * (spSamples.get(index).step - firstStep) / (lastStep - firstStep);
-        const headroom = 14;
-        const depthY = (depth) => height - 2 - (depth / maxDepth) * (height - headroom);
+        const headroom = 24;
+        const depthY = (depth) => height - 2 - (depth / maxDepth) * Math.max(8, height - headroom - 2);
 
         // With room to breathe the chart can carry a scale: without one a curve
         // says the stack moved but never how far.
@@ -1936,7 +2362,7 @@
           context.moveTo(1, y);
           context.lineTo(width - 1, y);
           context.stroke();
-          if (height >= 96) context.fillText(t("{bytes} B", { bytes: Math.round(depth) }), 4, y - 6);
+          if (height >= 96 && y >= 32) context.fillText(t("{bytes} B", { bytes: Math.round(depth) }), 4, y - 6);
         }
 
         context.beginPath();
@@ -1970,11 +2396,17 @@
         context.stroke();
         context.restore();
 
+        // Dedicated top header band keeps the summary clear of the peak line.
         const summary = `${t("max {bytes} B", { bytes: peakDepth })}   ${t("now {bytes} B", { bytes: depths[depths.length - 1] })}`;
         context.fillStyle = colors.surface;
-        context.fillRect(4, 2, context.measureText(summary).width + 6, 12);
+        context.fillRect(1, 1, width - 2, 16);
+        context.strokeStyle = withAlpha(colors.line, 0.3);
+        context.beginPath();
+        context.moveTo(1, 17.5);
+        context.lineTo(width - 1, 17.5);
+        context.stroke();
         context.fillStyle = colors.muted;
-        context.fillText(summary, 7, 8);
+        context.fillText(summary, 6, 9);
       }
 
       // ------------------------------------------------------------- detail canvas
@@ -2308,6 +2740,572 @@
         context.font = "12px Consolas, 'Courier New', monospace";
       }
 
+      // ------------------------------------------------------------- frame diagram
+
+      function classifySlot(cell, frameId) {
+        if (!cell || (frameId != null && cell.frameId !== frameId)) return "empty";
+        const reg = cell.register || "";
+        if (reg === "$ra") return "ra";
+        if (reg === "$fp") return "fp";
+        if (/^\$s[0-7]$/.test(reg)) return "saved";
+        if (/^\$a[0-3]$/.test(reg)) return "arg";
+        return "local";
+      }
+
+      function slotCategoryLabel(category) {
+        if (category === "ra") return t("return");
+        if (category === "fp") return t("frame link");
+        if (category === "saved") return t("saved reg");
+        if (category === "arg") return t("argument");
+        if (category === "local") return t("local");
+        return t("reserved");
+      }
+
+      function formatValueShort(value) {
+        return hexValues ? toHex32(value) : String(value | 0);
+      }
+
+      function summarizeFrame(region) {
+        const counts = { ra: 0, fp: 0, saved: 0, arg: 0, local: 0, empty: 0 };
+        const savedRegs = [];
+        const seenRegs = new Set();
+        const slots = [];
+        if (region.size != null && region.size > 0) {
+          const first = Math.ceil(region.low / 4) * 4;
+          for (let addr = first; addr <= region.high; addr += 4) {
+            const cell = cells.get(addr);
+            const cat = classifySlot(cell, region.frame.id);
+            counts[cat] += 1;
+            const reg = cat !== "empty" ? (cell?.register || "") : "";
+            if (reg && !seenRegs.has(reg) && (cat === "ra" || cat === "fp" || cat === "saved" || cat === "arg")) {
+              seenRegs.add(reg);
+              savedRegs.push({ reg, cat, address: addr });
+            }
+            if (slots.length < MAX_FRAME_SLOTS) {
+              slots.push({
+                address: addr,
+                offset: -(region.frame.spAtCall - addr),
+                cell,
+                cat,
+                value: readWord(addr)
+              });
+            }
+          }
+          slots.reverse();
+        }
+        const total = Math.max(1, counts.ra + counts.fp + counts.saved + counts.arg + counts.local + counts.empty);
+        return { counts, savedRegs, slots, total };
+      }
+
+      function drawRoundedRect(context, x, y, w, h, r) {
+        const radius = Math.min(r, w / 2, h / 2);
+        context.beginPath();
+        context.moveTo(x + radius, y);
+        context.lineTo(x + w - radius, y);
+        context.quadraticCurveTo(x + w, y, x + w, y + radius);
+        context.lineTo(x + w, y + h - radius);
+        context.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+        context.lineTo(x + radius, y + h);
+        context.quadraticCurveTo(x, y + h, x, y + h - radius);
+        context.lineTo(x, y + radius);
+        context.quadraticCurveTo(x, y, x + radius, y);
+        context.closePath();
+      }
+
+      function renderDiagramEmptyState(context, colors, width, height) {
+        const pad = 18;
+        const cardW = Math.min(460, Math.max(240, width - pad * 2));
+        const cardX = Math.round((width - cardW) / 2);
+        let y = 18;
+
+        context.textBaseline = "middle";
+        context.font = "bold 13px 'Segoe UI', Tahoma, sans-serif";
+        context.fillStyle = colors.text;
+        context.fillText(connected ? t("Waiting for the first function call") : t("How a MIPS call frame looks"), cardX, y);
+        y += 18;
+        context.font = "11px 'Segoe UI', Tahoma, sans-serif";
+        context.fillStyle = colors.muted;
+        context.fillText(
+          connected
+            ? t("Step or run the program until a jal/jalr call executes.")
+            : t("Connect to MIPS, then Step or Run to watch live frames stack up here."),
+          cardX, y, cardW
+        );
+        y += 22;
+
+        // Educational anatomy diagram of a single MIPS o32 call frame.
+        const bands = [
+          { cat: "arg", label: "$a0–$a3", title: t("Incoming arguments / caller home"), offset: "+0..+12" },
+          { cat: "ra", label: "$ra", title: t("Saved return address (where jr $ra jumps)"), offset: "-4" },
+          { cat: "fp", label: "$fp", title: t("Saved caller frame pointer (chain link)"), offset: "-8" },
+          { cat: "saved", label: "$s0–$s7", title: t("Callee-saved registers preserved for caller"), offset: "-12.." },
+          { cat: "local", label: "local", title: t("Local variables, buffers & outgoing call args"), offset: "…" }
+        ];
+        const headerH = 28;
+        const rowH = 30;
+        const totalH = headerH + bands.length * rowH + 8;
+
+        context.fillStyle = withAlpha(colors.raised, 0.96);
+        drawRoundedRect(context, cardX, y, cardW, totalH, 6);
+        context.fill();
+        context.strokeStyle = colors.line;
+        context.lineWidth = 1.2;
+        context.stroke();
+
+        // Header bar.
+        context.fillStyle = withAlpha(FRAME_COLORS[0], 0.2);
+        context.fillRect(cardX + 1, y + 1, cardW - 2, headerH);
+        context.fillStyle = FRAME_COLORS[0];
+        context.fillRect(cardX + 1, y + 1, 5, headerH);
+        context.font = "bold 11px Consolas, 'Courier New', monospace";
+        context.fillStyle = colors.text;
+        context.fillText(`#1 ${t("function_name(args)")}`, cardX + 14, y + headerH / 2);
+        context.font = "10px Consolas, 'Courier New', monospace";
+        context.fillStyle = colors.muted;
+        const highTag = t("high addresses ↑");
+        context.fillText(highTag, cardX + cardW - context.measureText(highTag).width - 10, y + headerH / 2);
+
+        let ry = y + headerH + 4;
+        bands.forEach((band) => {
+          const color = SLOT_COLORS[band.cat];
+          context.fillStyle = withAlpha(color, 0.14);
+          context.fillRect(cardX + 8, ry + 2, cardW - 16, rowH - 4);
+          context.fillStyle = color;
+          context.fillRect(cardX + 8, ry + 2, 4, rowH - 4);
+
+          context.font = "10px Consolas, 'Courier New', monospace";
+          context.fillStyle = colors.faint;
+          context.fillText(band.offset, cardX + 18, ry + rowH / 2);
+          context.font = "bold 11px Consolas, 'Courier New', monospace";
+          context.fillStyle = color;
+          context.fillText(band.label, cardX + 70, ry + rowH / 2);
+          context.font = "11px 'Segoe UI', Tahoma, sans-serif";
+          context.fillStyle = colors.text;
+          context.fillText(band.title, cardX + 132, ry + rowH / 2, Math.max(40, cardW - 150));
+          diagramHitBoxes.push({
+            kind: "demo-band",
+            cat: band.cat,
+            label: band.label,
+            title: band.title,
+            offset: band.offset,
+            key: `demo:${band.cat}`,
+            x: cardX + 8, y: ry + 2, w: cardW - 16, h: rowH - 4
+          });
+          ry += rowH;
+        });
+
+        // $sp pointer marker at the bottom of the sample frame.
+        const spY = y + totalH + 14;
+        context.strokeStyle = SEGMENT_COLORS.stack;
+        context.lineWidth = 2;
+        context.beginPath();
+        context.moveTo(cardX, spY - 12);
+        context.lineTo(cardX + cardW, spY - 12);
+        context.stroke();
+        context.fillStyle = SEGMENT_COLORS.stack;
+        context.font = "bold 10px Consolas, 'Courier New', monospace";
+        context.fillText(`$sp = ${toHex32(currentSp())} (${t("stack grows down ↓")})`, cardX + 6, spY);
+
+        if (lastReturned) {
+          const banY = spY + 22;
+          if (banY + 26 < height) {
+            const hovered = hoveredDiagramKey === "return-banner";
+            context.fillStyle = withAlpha(SLOT_COLORS.ra, hovered ? 0.24 : 0.14);
+            drawRoundedRect(context, cardX, banY, cardW, 26, 4);
+            context.fill();
+            context.strokeStyle = withAlpha(SLOT_COLORS.ra, hovered ? 0.9 : 0.58);
+            context.lineWidth = hovered ? 1.5 : 1;
+            context.stroke();
+            const badgeText = t("via register $v0");
+            context.font = "bold 9px system-ui, -apple-system, sans-serif";
+            const badgeW = Math.min(120, context.measureText(badgeText).width + 12);
+            const badgeX = cardX + cardW - badgeW - 6;
+            context.fillStyle = withAlpha(SLOT_COLORS.ra, 0.22);
+            drawRoundedRect(context, badgeX, banY + 5, badgeW, 16, 3);
+            context.fill();
+            context.fillStyle = SLOT_COLORS.ra;
+            context.textAlign = "center";
+            context.fillText(badgeText, badgeX + badgeW / 2, banY + 13);
+            context.textAlign = "left";
+            context.fillStyle = colors.text;
+            context.font = "11px Consolas, 'Courier New', monospace";
+            context.fillText(
+              t("Last return: {name}() → $v0 = {val}", {
+                name: lastReturned.name,
+                val: formatReturnValue(lastReturned.returnValue)
+              }),
+              cardX + 10, banY + 13, Math.max(80, badgeX - cardX - 18)
+            );
+            diagramHitBoxes.push({
+              kind: "return-banner",
+              key: "return-banner",
+              x: cardX, y: banY, w: cardW, h: 26
+            });
+          }
+        }
+      }
+
+      function renderFrameDiagram() {
+        const { context, width, height } = prepareCanvas(diagramCanvas);
+        const colors = themeColors();
+        diagramHitBoxes = [];
+        diagramFrameBounds = new Map();
+        context.fillStyle = colors.surface;
+        context.fillRect(0, 0, width, height);
+
+        const regions = frameRegions();
+        if (!regions.length) {
+          diagramMaxScrollY = 0;
+          diagramScrollY = 0;
+          renderDiagramEmptyState(context, colors, width, height);
+          return;
+        }
+
+        const sp = currentSp();
+        const fp = currentFp();
+        const ordered = highTop ? [...regions].slice(-MAX_VISIBLE_FRAMES) : [...regions].slice(-MAX_VISIBLE_FRAMES).reverse();
+        const arrowGutter = 52;
+        const rightMargin = lastReturned ? 32 : 18;
+        const cardX = arrowGutter + 4;
+        const cardW = Math.max(220, width - cardX - rightMargin);
+        const headerH = 50;
+        const slotH = 26;
+        const cardGap = 22;
+        const topPad = 18;
+        const bottomPad = 48;
+
+        // Precompute layout boxes.
+        const laidOut = [];
+        let cursorY = topPad;
+        const activeId = regions[regions.length - 1].frame.id;
+        ordered.forEach((region) => {
+          const summary = summarizeFrame(region);
+          const displaySlots = highTop ? summary.slots : [...summary.slots].reverse();
+          const moreCount = region.size != null && region.size > MAX_FRAME_SLOTS * 4
+            ? Math.ceil(region.size / 4) - MAX_FRAME_SLOTS
+            : 0;
+          const bodyH = region.size == null || region.size === 0
+            ? 24
+            : displaySlots.length * slotH + (moreCount > 0 ? 18 : 0) + 6;
+          const totalH = headerH + bodyH;
+          laidOut.push({ region, summary, displaySlots, moreCount, x: cardX, y: cursorY, w: cardW, h: totalH, isActive: region.frame.id === activeId });
+          cursorY += totalH + cardGap;
+        });
+
+        const totalContentH = cursorY + bottomPad + (lastReturned ? 32 : 0);
+        diagramMaxScrollY = Math.max(0, Math.round(totalContentH - height));
+        diagramScrollY = Math.round(Math.max(0, Math.min(diagramMaxScrollY, diagramScrollY)));
+
+        context.save();
+        context.translate(0, -diagramScrollY);
+
+        const boxByFrameId = new Map();
+        laidOut.forEach((item) => {
+          boxByFrameId.set(item.region.frame.id, item);
+          diagramFrameBounds.set(item.region.frame.id, { y: Math.round(item.y), h: Math.round(item.h) });
+        });
+
+        // 1. Curved call chain arrows in the left gutter (caller -> callee).
+        laidOut.forEach((item) => {
+          const callerId = item.region.frame.callerId;
+          if (!callerId || !boxByFrameId.has(callerId)) return;
+          const caller = boxByFrameId.get(callerId);
+          const fromY = caller.y + headerH / 2;
+          const toY = item.y + headerH / 2;
+          const color = frameColor(item.region.frame.id);
+          const lane = 12 + ((item.region.frame.id - 1) % 3) * 9;
+          context.strokeStyle = withAlpha(color, 0.78);
+          context.lineWidth = 1.6;
+          context.beginPath();
+          context.moveTo(caller.x, fromY);
+          context.bezierCurveTo(lane, fromY, lane, toY, item.x - 4, toY);
+          context.stroke();
+          // Arrowhead.
+          context.fillStyle = color;
+          context.beginPath();
+          context.moveTo(item.x, toY);
+          context.lineTo(item.x - 6, toY - 3.5);
+          context.lineTo(item.x - 6, toY + 3.5);
+          context.closePath();
+          context.fill();
+        });
+
+        // 2. Draw each frame card.
+        laidOut.forEach((item) => {
+          const { region, summary, displaySlots, moreCount, x, y, w, h, isActive } = item;
+          const f = region.frame;
+          const color = frameColor(f.id);
+          const isSelected = selectedFrameId === f.id;
+          const isHovered = hoveredDiagramKey === `frame:${f.id}`;
+
+          // Skip cards completely outside viewport for fast drawing.
+          if (y + h < diagramScrollY - 40 || y > diagramScrollY + height + 40) return;
+
+          // Card container aligned to crisp integer pixels (no shadowBlur to keep text sharp).
+          const cx = Math.round(x);
+          const cy = Math.round(y);
+          const cw = Math.round(w);
+          const ch = Math.round(h);
+          context.fillStyle = isSelected ? withAlpha(color, 0.08) : colors.raised;
+          drawRoundedRect(context, cx, cy, cw, ch, 8);
+          context.fill();
+          context.strokeStyle = isSelected ? color : (isHovered ? withAlpha(color, 0.85) : (isActive ? color : colors.line));
+          context.lineWidth = isSelected || isActive ? 2 : 1;
+          drawRoundedRect(context, cx, cy, cw, ch, 8);
+          context.stroke();
+          context.lineWidth = 1;
+
+          // Header band (prologue / metadata).
+          context.fillStyle = withAlpha(color, isActive ? 0.18 : 0.11);
+          context.fillRect(cx + 1, cy + 1, cw - 2, headerH - 1);
+          context.fillStyle = color;
+          context.fillRect(cx + 1, cy + 1, 5, headerH - 1);
+
+          context.textBaseline = "middle";
+          context.font = "bold 13px Consolas, 'Courier New', monospace";
+          context.fillStyle = colors.text;
+          const titleText = `#${f.id} ${f.name}()`;
+          context.fillText(titleText, cx + 14, Math.round(cy + 16), Math.max(80, cw - 160));
+
+          // Active / Waiting pill + size badge on the right of the header.
+          const sizeLabel = region.size == null ? "—" : `${region.size} B`;
+          const statusLabel = isActive ? t("ACTIVE") : t("WAITING");
+          context.font = "bold 10px Consolas, 'Courier New', monospace";
+          const sizeW = Math.round(context.measureText(sizeLabel).width + 12);
+          const statusW = Math.round(context.measureText(statusLabel).width + 12);
+          const rightEdge = Math.round(cx + cw - 10);
+          context.fillStyle = withAlpha(color, isActive ? 0.24 : 0.14);
+          drawRoundedRect(context, rightEdge - sizeW, cy + 7, sizeW, 18, 4);
+          context.fill();
+          context.fillStyle = colors.text;
+          context.fillText(sizeLabel, rightEdge - sizeW + 6, Math.round(cy + 16));
+
+          context.fillStyle = isActive ? withAlpha(SEGMENT_COLORS.data, 0.22) : withAlpha(colors.line, 0.2);
+          drawRoundedRect(context, rightEdge - sizeW - statusW - 6, cy + 7, statusW, 18, 4);
+          context.fill();
+          context.fillStyle = isActive ? SEGMENT_COLORS.data : colors.muted;
+          context.fillText(statusLabel, rightEdge - sizeW - statusW, Math.round(cy + 16));
+
+          // Second line of header: caller, captured args, $ra.
+          context.font = "10.5px Consolas, 'Courier New', monospace";
+          context.fillStyle = colors.muted;
+          const argsText = Array.isArray(f.args)
+            ? `$a0=${formatValueShort(f.args[0])} $a1=${formatValueShort(f.args[1])}`
+            : "";
+          const raLabel = labelFor(f.returnAddress) || toHex32(f.returnAddress);
+          const subLine = [
+            f.callerName ? `${t("from")} ${f.callerName}` : null,
+            `$ra→${raLabel}`,
+            argsText
+          ].filter(Boolean).join("  ·  ");
+          context.fillText(subLine, cx + 14, Math.round(cy + 36), Math.max(80, cw - 26));
+
+          // Register header hit box.
+          diagramHitBoxes.push({
+            kind: "frame",
+            frameId: f.id,
+            key: `frame:${f.id}`,
+            x, y: y - diagramScrollY, w, h: headerH
+          });
+
+          // Mini composition bar along bottom edge of header.
+          let bx = x + 1;
+          const barW = w - 2;
+          const cats = ["ra", "fp", "saved", "arg", "local", "empty"];
+          cats.forEach((cat) => {
+            const count = summary.counts[cat];
+            if (!count) return;
+            const segW = (count / summary.total) * barW;
+            context.fillStyle = withAlpha(SLOT_COLORS[cat], cat === "empty" ? 0.2 : 0.85);
+            context.fillRect(bx, y + headerH - 3, segW, 3);
+            bx += segW;
+          });
+
+          // Body slots.
+          let sy = y + headerH + 3;
+          if (region.size == null) {
+            context.font = "italic 11px Consolas, 'Courier New', monospace";
+            context.fillStyle = colors.warn;
+            context.fillText(t("$sp is outside the stack region."), x + 12, sy + 10);
+            return;
+          }
+          if (region.size === 0) {
+            context.font = "italic 11px Consolas, 'Courier New', monospace";
+            context.fillStyle = colors.faint;
+            context.fillText(t("This frame reserves no stack space yet."), x + 12, sy + 10);
+            return;
+          }
+
+          displaySlots.forEach((slot) => {
+            const slotColor = SLOT_COLORS[slot.cat];
+            const isSlotSelected = selectedAddress === slot.address;
+            const isSlotHovered = hoveredDiagramKey === `slot:${slot.address}`;
+            const isSp = slot.address === sp;
+            const isFp = fp !== 0 && slot.address === fp;
+
+            context.fillStyle = isSlotSelected
+              ? withAlpha(colors.accent, 0.22)
+              : (isSlotHovered ? withAlpha(slotColor, 0.2) : withAlpha(slotColor, slot.cat === "empty" ? 0.05 : 0.12));
+            context.fillRect(x + 6, sy + 1, w - 12, slotH - 2);
+            context.fillStyle = withAlpha(slotColor, slot.cat === "empty" ? 0.35 : 0.95);
+            context.fillRect(x + 6, sy + 1, 4, slotH - 2);
+
+            if (isSlotSelected) {
+              context.strokeStyle = colors.accent;
+              context.strokeRect(x + 6.5, sy + 1.5, w - 13, slotH - 3);
+            }
+
+            const mid = sy + slotH / 2;
+            context.font = "10px Consolas, 'Courier New', monospace";
+            context.fillStyle = colors.faint;
+            context.fillText(`${slot.offset}`, x + 14, mid);
+
+            context.fillStyle = slot.cat === "empty" ? colors.faint : slotColor;
+            context.font = slot.cat === "empty" ? "10px Consolas, 'Courier New', monospace" : "bold 10px Consolas, 'Courier New', monospace";
+            const regText = slot.cat === "empty" ? "—" : (slot.cell?.register || slotCategoryLabel(slot.cat));
+            context.fillText(regText, x + 52, mid, 50);
+
+            context.font = "11px Consolas, 'Courier New', monospace";
+            context.fillStyle = slot.cat === "empty" ? colors.faint : colors.text;
+            context.fillText(formatValueShort(slot.value), x + 106, mid);
+
+            const meaning = describeSlotMeaning(slot.value, slot.cat === "empty" ? null : slot.cell?.register);
+            if (meaning && w > 280) {
+              context.font = "10px Consolas, 'Courier New', monospace";
+              context.fillStyle = colors.muted;
+              context.fillText(meaning, x + 194, mid, Math.max(20, w - 256));
+            }
+
+            // Right-edge live register pointer tags ($sp / $fp).
+            let tagX = x + w - 10;
+            if (isSp) {
+              const tw = context.measureText("$sp").width + 8;
+              tagX -= tw;
+              context.fillStyle = withAlpha(SEGMENT_COLORS.stack, 0.22);
+              drawRoundedRect(context, tagX, sy + 3, tw, 15, 2);
+              context.fill();
+              context.fillStyle = SEGMENT_COLORS.stack;
+              context.font = "bold 10px Consolas, 'Courier New', monospace";
+              context.fillText("$sp", tagX + 4, mid);
+              tagX -= 4;
+            }
+            if (isFp) {
+              const tw = context.measureText("$fp").width + 8;
+              tagX -= tw;
+              context.fillStyle = withAlpha(SEGMENT_COLORS.text, 0.22);
+              drawRoundedRect(context, tagX, sy + 3, tw, 15, 2);
+              context.fill();
+              context.fillStyle = SEGMENT_COLORS.text;
+              context.font = "bold 10px Consolas, 'Courier New', monospace";
+              context.fillText("$fp", tagX + 4, mid);
+            }
+
+            diagramHitBoxes.push({
+              kind: "slot",
+              frameId: f.id,
+              address: slot.address,
+              key: `slot:${slot.address}`,
+              x: x + 6, y: sy - diagramScrollY, w: w - 12, h: slotH
+            });
+            sy += slotH;
+          });
+
+          if (moreCount > 0) {
+            context.font = "italic 10px Consolas, 'Courier New', monospace";
+            context.fillStyle = colors.faint;
+            context.fillText(t("… +{count} more word(s) — double-click to open in Memory", { count: moreCount }), x + 14, sy + 9);
+          }
+        });
+
+        // 3. Current $sp line below the innermost frame.
+        const spBarY = cursorY - 6;
+        context.strokeStyle = SEGMENT_COLORS.stack;
+        context.lineWidth = 2;
+        context.beginPath();
+        context.moveTo(cardX, spBarY);
+        context.lineTo(cardX + cardW, spBarY);
+        context.stroke();
+        context.fillStyle = SEGMENT_COLORS.stack;
+        context.font = "bold 10px Consolas, 'Courier New', monospace";
+        context.fillText(`$sp = ${toHex32(sp)}`, cardX + 4, spBarY + 12);
+
+        if (lastReturned) {
+          const banY = spBarY + 26;
+          const banH = 26;
+          const hovered = hoveredDiagramKey === "return-banner";
+          context.fillStyle = withAlpha(SLOT_COLORS.ra, hovered ? 0.24 : 0.14);
+          drawRoundedRect(context, cardX, banY, cardW, banH, 4);
+          context.fill();
+          context.strokeStyle = withAlpha(SLOT_COLORS.ra, hovered ? 0.9 : 0.58);
+          context.lineWidth = hovered ? 1.5 : 1;
+          context.stroke();
+
+          const badgeText = t("via register $v0");
+          context.font = "bold 9px system-ui, -apple-system, sans-serif";
+          const badgeW = Math.min(120, context.measureText(badgeText).width + 12);
+          const badgeX = cardX + cardW - badgeW - 6;
+          context.fillStyle = withAlpha(SLOT_COLORS.ra, 0.22);
+          drawRoundedRect(context, badgeX, banY + 5, badgeW, 16, 3);
+          context.fill();
+          context.fillStyle = SLOT_COLORS.ra;
+          context.textAlign = "center";
+          context.fillText(badgeText, badgeX + badgeW / 2, banY + 13);
+          context.textAlign = "left";
+
+          context.fillStyle = colors.text;
+          context.font = "10.5px Consolas, 'Courier New', monospace";
+          context.fillText(
+            t("Last return: {name}() → $v0 = {val}", {
+              name: lastReturned.name,
+              val: formatReturnValue(lastReturned.returnValue)
+            }),
+            cardX + 10, banY + 13, Math.max(80, badgeX - cardX - 18)
+          );
+          diagramHitBoxes.push({
+            kind: "return-banner",
+            key: "return-banner",
+            x: cardX, y: banY - diagramScrollY, w: cardW, h: banH
+          });
+
+          // Dashed return arrow from the $v0 banner back into the active frame.
+          const activeLayout = laidOut.find((item) => item.region.frame.id === activeId);
+          if (activeLayout) {
+            const sx = cardX + cardW;
+            const sy = Math.round(banY + banH / 2) + 0.5;
+            const ex = cardX + cardW + 2;
+            const ey = Math.round(activeLayout.y + activeLayout.h - 14) + 0.5;
+            const cx = Math.min(width - 6, cardX + cardW + 22);
+            context.save();
+            context.strokeStyle = withAlpha(SLOT_COLORS.ra, 0.85);
+            context.lineWidth = 1.6;
+            context.setLineDash([4, 3]);
+            context.beginPath();
+            context.moveTo(sx, sy);
+            context.bezierCurveTo(cx, sy, cx, ey, ex, ey);
+            context.stroke();
+            context.setLineDash([]);
+            context.fillStyle = SLOT_COLORS.ra;
+            context.beginPath();
+            context.moveTo(ex, ey);
+            context.lineTo(ex + 6, ey - 3.5);
+            context.lineTo(ex + 6, ey + 3.5);
+            context.closePath();
+            context.fill();
+            context.restore();
+          }
+        }
+
+        context.restore();
+
+        // Subtle scrollbar indicator when overflowing.
+        if (diagramMaxScrollY > 0) {
+          const barH = Math.max(24, (height / totalContentH) * height);
+          const barY = (diagramScrollY / diagramMaxScrollY) * (height - barH);
+          context.fillStyle = withAlpha(colors.line, 0.5);
+          context.fillRect(width - 5, barY, 3, barH);
+        }
+      }
+
       // ------------------------------------------------------------- side panels
 
       function describeWord(address) {
@@ -2402,8 +3400,174 @@
         ].join("\n");
       }
 
+      function renderHeaderSummary(region) {
+        if (!region) {
+          if (headerSummaryMarkup !== "") {
+            headerSummaryBox.innerHTML = "";
+            headerSummaryMarkup = "";
+          }
+          return;
+        }
+        const f = region.frame;
+        const summary = summarizeFrame(region);
+        const color = frameColor(f.id);
+        const cats = ["ra", "fp", "saved", "arg", "local", "empty"];
+        const compHtml = cats.map((cat) => {
+          const count = summary.counts[cat];
+          if (!count) return "";
+          const pct = (count / summary.total) * 100;
+          return `<span style="width:${pct.toFixed(2)}%;background:${SLOT_COLORS[cat]};opacity:${cat === "empty" ? 0.25 : 0.9}" data-sv-comp-cat="${cat}" data-sv-comp-count="${count}"></span>`;
+        }).join("");
+        const regBadges = summary.savedRegs.length
+          ? summary.savedRegs.map(({ reg, cat, address }) => (
+            `<button type="button" class="sv-badge" data-sv-jump-addr="${address}" style="background:${withAlpha(SLOT_COLORS[cat], 0.16)};color:${SLOT_COLORS[cat]};border-color:${withAlpha(SLOT_COLORS[cat], 0.5)};cursor:pointer">${escapeHtml(reg)}</button>`
+          )).join("")
+          : `<span class="sv-empty">${escapeHtml(t("No saved registers yet."))}</span>`;
+        const argsGrid = Array.isArray(f.args)
+          ? `<div class="sv-args-grid">${f.args.map((v, i) => `<span data-sv-arg-index="${i}" data-sv-arg-val="${v | 0}"><b>$a${i}</b> ${escapeHtml(formatValueShort(v))}</span>`).join("")}</div>`
+          : "";
+        const raLabel = labelFor(f.returnAddress);
+        const markup = `<div class="sv-header-summary">
+          <div class="sv-header-title" style="border-left-color:${color}">
+            <span>#${f.id} ${escapeHtml(f.name)}()</span>
+            <span class="sv-frame-size">${region.size == null ? "—" : `${region.size} B`}</span>
+          </div>
+          <div class="sv-comp-bar">${compHtml}</div>
+          <div class="sv-chip-row">${regBadges}</div>
+          <dl class="sv-meta-grid">
+            <dt>${escapeHtml(t("Caller"))}</dt><dd>${escapeHtml(f.callerName || t("entry"))}${f.callSite ? ` @ ${toHex32(f.callSite)}` : ""}</dd>
+            <dt>$ra</dt><dd>${toHex32(f.returnAddress)}${raLabel ? ` (${escapeHtml(raLabel)})` : ""}</dd>
+            <dt>$sp</dt><dd>${toHex32(f.spAtCall)} → ${region.size == null ? "—" : toHex32(region.low)}</dd>
+          </dl>
+          ${argsGrid}
+          <div class="sv-inspector-actions">
+            <button type="button" class="tool-btn" data-sv-open-mem="${region.low}">${escapeHtml(t("View in memory"))}</button>
+          </div>
+        </div>`;
+        if (headerSummaryMarkup !== markup) {
+          headerSummaryBox.innerHTML = markup;
+          headerSummaryMarkup = markup;
+        }
+      }
+
+      function renderWordSummary(address, activeRegion) {
+        const addr = wordAddress(address);
+        const value = readWord(addr);
+        const segments = buildSegments();
+        const segment = segmentAt(addr, segments);
+        const cell = cells.get(addr);
+        const region = frameForAddress(addr);
+        const sp = currentSp();
+        const pos = describeSpOffset(addr);
+        const bits = (value >>> 0).toString(2).padStart(32, "0");
+        const hiBits = `${bits.slice(0, 8)} ${bits.slice(8, 16)}`;
+        const loBits = `${bits.slice(16, 24)} ${bits.slice(24, 32)}`;
+        const bytesText = `${wordBytes(value).map(toHexByte).join(" ")}  '${asciiOfWord(value)}'`;
+        const cat = classifySlot(cell, region?.frame?.id ?? null);
+        const borderColor = region ? SLOT_COLORS[cat] : (segment ? (SEGMENT_COLORS[segment.id] || "var(--accent)") : "var(--line)");
+
+        const meaning = [];
+        const valueSegment = segmentAt(value >>> 0, segments);
+        const valueLabel = labelFor(value >>> 0);
+        if (valueSegment && valueSegment.label !== "reserved" && valueSegment.label !== "free space") {
+          meaning.push(t("Possible pointer to {segment}{label}.", {
+            segment: t(valueSegment.label),
+            label: valueLabel ? ` (${valueLabel})` : ""
+          }));
+        }
+        if ((value | 0) >= -1024 && (value | 0) <= 1024) {
+          meaning.push(t("It is a small number ({decimal}), the usual shape of a counter or an argument.", {
+            decimal: value | 0
+          }));
+        }
+        const owningFrame = frames.find((frame) => frame.returnAddress === (value >>> 0));
+        if (owningFrame) {
+          meaning.push(t("It is the return address of frame #{id} {name}.", {
+            id: owningFrame.id,
+            name: owningFrame.name
+          }));
+        }
+        if (wordBytes(value).every((byte) => byte >= 0x20 && byte <= 0x7e)) {
+          meaning.push(t("All four bytes are printable, so this may be text: '{text}'.", { text: asciiOfWord(value) }));
+        }
+
+        const frameText = region
+          ? `#${region.frame.id} ${region.frame.name}()`
+          : (segment?.id === "stack" && addr < sp ? t("released") : (segment ? t(segment.label) : t("unmapped")));
+        const writtenText = cell
+          ? `${t("step {step} by {instruction} at {pc}", {
+              step: cell.step,
+              instruction: cell.instruction || "?",
+              pc: toHex32(cell.pc)
+            })}${cell.register ? ` (${cell.register})` : ""}`
+          : t("Not written by the program while the tool was connected.");
+
+        const markup = `<div class="sv-header-summary">
+          <div class="sv-header-title" style="border-left-color:${borderColor}">
+            <span>${toHex32(addr)}${pos ? ` (${escapeHtml(pos)})` : ""}</span>
+            <span class="sv-frame-size">${escapeHtml(frameText)}</span>
+          </div>
+          <dl class="sv-meta-grid">
+            <dt>${escapeHtml(t("Word"))}</dt><dd><b>${toHex32(value)}</b> · ${value | 0} / ${value >>> 0}</dd>
+            <dt>${escapeHtml(t("bytes"))}</dt><dd>${escapeHtml(bytesText)}</dd>
+            <dt>${escapeHtml(t("Written"))}</dt><dd class="sv-wrap">${escapeHtml(writtenText)}</dd>
+          </dl>
+          <div class="sv-bits-box">
+            <span>31..16  ${hiBits}</span>
+            <span>15..00  ${loBits}</span>
+          </div>
+          ${meaning.length ? `<ul class="sv-word-note">${meaning.map((entry) => `<li>${escapeHtml(entry)}</li>`).join("")}</ul>` : ""}
+          <div class="sv-inspector-actions">
+            ${activeRegion ? `<button type="button" class="tool-btn" data-sv-show-header="1">${escapeHtml(t("Frame header"))}</button>` : ""}
+            <button type="button" class="tool-btn" data-sv-open-mem="${addr}">${escapeHtml(t("View in memory"))}</button>
+          </div>
+        </div>`;
+        if (headerSummaryMarkup !== markup) {
+          headerSummaryBox.innerHTML = markup;
+          headerSummaryMarkup = markup;
+        }
+      }
+
+      function renderLegendCard() {
+        const items = [
+          { color: SLOT_COLORS.ra, label: `$ra — ${t("return")}` },
+          { color: SLOT_COLORS.fp, label: `$fp — ${t("frame link")}` },
+          { color: SLOT_COLORS.saved, label: `$s0–$s7 — ${t("saved reg")}` },
+          { color: SLOT_COLORS.arg, label: `$a0–$a3 — ${t("argument")}` },
+          { color: SLOT_COLORS.local, label: `${t("local")} / ${t("value")}` }
+        ];
+        const markup = `<div class="sv-legend-card">
+          <p>${escapeHtml(connected ? t("Select a word to decode it.") : t("Connect the tool, then run or step a program."))}</p>
+          <div class="sv-legend-list">
+            ${items.map((item) => `<div class="sv-legend-row"><span class="sv-legend-dot" style="background:${item.color}"></span><span>${escapeHtml(item.label)}</span></div>`).join("")}
+          </div>
+        </div>`;
+        if (headerSummaryMarkup !== markup) {
+          headerSummaryBox.innerHTML = markup;
+          headerSummaryMarkup = markup;
+        }
+      }
+
       function renderInspector() {
-        decodeBox.textContent = selectedAddress == null ? legendText() : describeWord(selectedAddress);
+        const regions = frameRegions();
+        const targetRegion = selectedFrameId != null
+          ? regions.find((r) => r.frame.id === selectedFrameId)
+          : (regions.length ? regions[regions.length - 1] : null);
+        if (selectedAddress != null && inspectorMode !== "header") {
+          inspectorTitle.textContent = t("Word inspector");
+          renderWordSummary(selectedAddress, targetRegion);
+          decodeBox.hidden = true;
+          return;
+        }
+        if (targetRegion) {
+          inspectorTitle.textContent = t("Frame header");
+          renderHeaderSummary(targetRegion);
+          decodeBox.hidden = true;
+          return;
+        }
+        inspectorTitle.textContent = t("Frame header / inspector");
+        renderLegendCard();
+        decodeBox.hidden = true;
       }
 
       function renderStatus() {
@@ -2437,6 +3601,9 @@
           { label: t("words written"), value: String(stackWordCount) },
           { label: t("warnings"), value: String(warnCount), warn: warnCount > 0 }
         ];
+        if (lastReturned) {
+          rows.push({ label: t("return ($v0)"), value: formatReturnValue(lastReturned.returnValue) });
+        }
         vitalsBox.innerHTML = rows.map((row) => (
           `<dt>${escapeHtml(row.label)}</dt><dd${row.warn ? ' class="is-warn"' : ""}>${escapeHtml(row.value)}</dd>`
         )).join("");
@@ -2452,8 +3619,7 @@
       function renderMarks() {
         const markup = MARKER_CHIPS.map((chip) => {
           const address = chip.read() >>> 0;
-          const title = t("Go to {name} at {address}", { name: chip.label, address: toHex32(address) });
-          return `<button class="sv-mark" type="button" data-sv-mark="${chip.id}" title="${escapeHtml(title)}">
+          return `<button class="sv-mark" type="button" data-sv-mark="${chip.id}">
             <span class="sv-swatch" style="background:${chip.color()}"></span>${escapeHtml(chip.label)} <b>${toHex32(address)}</b>
           </button>`;
         }).join("");
@@ -2477,11 +3643,21 @@
       function renderFrames() {
         const regions = frameRegions();
         const markup = regions.length ? regions.slice(-MAX_VISIBLE_FRAMES).reverse().map((region) => {
-          const id = region.frame.id;
+          const f = region.frame;
+          const id = f.id;
           const selected = id === selectedFrameId;
+          const summary = summarizeFrame(region);
+          const regChips = summary.savedRegs.slice(0, 5).map(({ reg, cat }) => (
+            `<span style="color:${SLOT_COLORS[cat]};font-weight:700">${escapeHtml(reg)}</span>`
+          )).join(" ");
+          const callerText = f.callerName ? `${t("from")} ${escapeHtml(f.callerName)}` : escapeHtml(t("entry"));
+          const subLine = regChips ? `${callerText} · ${regChips}` : callerText;
           return `<button class="sv-frame-row${selected ? " is-selected" : ""}" type="button" data-frame-id="${id}"
             aria-expanded="${selected}" style="border-left-color:${frameColor(id)}">
-            <span class="sv-frame-name">#${id} ${escapeHtml(region.frame.name)}</span>
+            <span class="sv-frame-main">
+              <span class="sv-frame-name">#${id} ${escapeHtml(f.name)}()</span>
+              <span class="sv-frame-sub">${subLine}</span>
+            </span>
             <span class="sv-frame-size">${region.size == null ? "—" : `${region.size} B`}</span>
           </button>${selected ? describeFrameSlots(region) : ""}`;
         }).join("") + (regions.length > MAX_VISIBLE_FRAMES
@@ -2505,12 +3681,14 @@
           const cell = cells.get(addr);
           const value = readWord(addr);
           const offset = `-${region.frame.spAtCall - addr}`;
-          const written = cell?.frameId === region.frame.id;
+          const cat = classifySlot(cell, region.frame.id);
+          const written = cat !== "empty";
           const source = written ? cell.register : null;
-          rows.push(`<button type="button" class="sv-slot${written ? "" : " is-untouched"}" data-address="${addr}">
+          const isSlotSelected = selectedAddress === addr;
+          rows.push(`<button type="button" class="sv-slot${written ? "" : " is-untouched"}${isSlotSelected ? " is-selected" : ""}" data-address="${addr}" style="border-left-color:${withAlpha(SLOT_COLORS[cat], written ? 0.9 : 0.25)}">
             <span class="sv-slot-at">${escapeHtml(offset)}</span>
-            <span class="sv-slot-reg">${escapeHtml(source || (written ? t("value") : "—"))}</span>
-            <span class="sv-slot-value">${toHex32(value)}</span>
+            <span class="sv-slot-reg" style="color:${written ? SLOT_COLORS[cat] : ""}">${escapeHtml(source || (written ? t("value") : "—"))}</span>
+            <span class="sv-slot-value">${formatValueShort(value)}</span>
             <span class="sv-slot-note">${escapeHtml(describeSlotMeaning(value, source))}</span>
           </button>`);
         }
@@ -2524,7 +3702,7 @@
         const word = value >>> 0;
         if (register === "$ra") {
           const label = labelFor(word);
-          return t("return to {target}", { target: label || toHex32(word) });
+          return label ? t("→ {label}", { label }) : `→ ${toHex32(word)}`;
         }
         const label = labelFor(word);
         if (label) return t("→ {label}", { label });
@@ -2578,12 +3756,27 @@
         warnCountLabel.textContent = warnCount > 0 ? t("{count} warning(s)", { count: warnCount }) : "";
       }
 
+      function setDisplayMode(mode) {
+        displayMode = mode === "memory" ? "memory" : "frames";
+        modeButtons.forEach((button) => {
+          button.setAttribute("aria-pressed", String(button.dataset.svMode === displayMode));
+        });
+        diagramPane.hidden = displayMode !== "frames";
+        detailPane.hidden = displayMode !== "memory";
+        memToolbar.hidden = displayMode !== "memory";
+        if (legendInline) legendInline.hidden = displayMode !== "frames";
+        scheduleRender();
+      }
+
+      modeButtons.forEach((button) => button.addEventListener("click", () => setDisplayMode(button.dataset.svMode)));
+
       function renderAll() {
         renderStatus();
         updateExecState();
         if (!compactLayout || activeView === "memory") {
           if (followSp) centerView(currentSp());
-          renderDetail();
+          if (displayMode === "frames") renderFrameDiagram();
+          else renderDetail();
           syncRegionSelect();
           renderInspector();
         }
@@ -2650,9 +3843,153 @@
 
       function selectAddress(address) {
         selectedAddress = address == null ? null : wordAddress(address);
+        if (selectedAddress != null) inspectorMode = "word";
         updateExecState();
         scheduleRender();
       }
+
+      function hitTestDiagram(clientX, clientY) {
+        const rect = diagramCanvas.getBoundingClientRect();
+        const x = clientX - rect.left;
+        const y = clientY - rect.top;
+        for (let i = diagramHitBoxes.length - 1; i >= 0; i -= 1) {
+          const box = diagramHitBoxes[i];
+          if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) return box;
+        }
+        return null;
+      }
+
+      diagramCanvas.addEventListener("pointermove", (event) => {
+        const hit = hitTestDiagram(event.clientX, event.clientY);
+        const nextKey = hit ? hit.key : null;
+        diagramCanvas.style.cursor = hit ? ((hit.kind === "demo-band" || hit.kind === "return-banner") ? "help" : "pointer") : "default";
+        if (nextKey !== hoveredDiagramKey) {
+          hoveredDiagramKey = nextKey;
+          if (hit?.kind !== "demo-band") scheduleRender();
+        }
+        if (!hit) {
+          hideTooltip();
+          return;
+        }
+        if (hit.kind === "return-banner") {
+          showTooltip(event.clientX, event.clientY, returnBannerTooltipData());
+          return;
+        }
+        if (hit.kind === "demo-band") {
+          const role = registerRoleTooltip(hit.cat === "arg" ? "$a0–$a3" : (hit.cat === "saved" ? "$s0–$s7" : (hit.cat === "ra" ? "$ra" : (hit.cat === "fp" ? "$fp" : null))), hit.cat);
+          showTooltip(event.clientX, event.clientY, {
+            title: `${hit.label}`,
+            tag: hit.offset,
+            body: role.body,
+            color: SLOT_COLORS[hit.cat]
+          });
+          return;
+        }
+        const region = frameRegions().find((r) => r.frame.id === hit.frameId) || null;
+        if (hit.kind === "slot") {
+          showTooltip(event.clientX, event.clientY, slotTooltipData(hit.address, region));
+        } else if (hit.kind === "frame") {
+          showTooltip(event.clientX, event.clientY, frameTooltipData(region));
+        }
+      });
+
+      diagramCanvas.addEventListener("pointerleave", () => {
+        hideTooltip();
+        if (hoveredDiagramKey != null) {
+          hoveredDiagramKey = null;
+          scheduleRender();
+        }
+      });
+
+      diagramCanvas.addEventListener("click", (event) => {
+        diagramCanvas.focus({ preventScroll: true });
+        const hit = hitTestDiagram(event.clientX, event.clientY);
+        if (!hit) return;
+        if (hit.kind === "frame") {
+          selectedFrameId = hit.frameId;
+          selectedAddress = null;
+          inspectorMode = "header";
+        } else if (hit.kind === "slot") {
+          selectedFrameId = hit.frameId;
+          selectedAddress = wordAddress(hit.address);
+          inspectorMode = "word";
+        }
+        updateExecState();
+        scheduleRender();
+      });
+
+      diagramCanvas.addEventListener("dblclick", (event) => {
+        const hit = hitTestDiagram(event.clientX, event.clientY);
+        if (!hit) return;
+        const regions = frameRegions();
+        const targetRegion = regions.find((r) => r.frame.id === hit.frameId);
+        let targetAddr = hit.kind === "slot" ? wordAddress(hit.address) : (targetRegion ? targetRegion.low : currentSp());
+        if (hit.kind === "slot") {
+          const val = readWord(targetAddr) >>> 0;
+          const seg = segmentAt(val);
+          if (val && seg && seg.label !== "reserved" && seg.label !== "free space") {
+            targetAddr = wordAddress(val);
+          }
+        }
+        followSp = false;
+        followCheck.checked = false;
+        selectedAddress = targetAddr;
+        inspectorMode = "word";
+        setDisplayMode("memory");
+        centerView(targetAddr);
+        detailCanvas.focus({ preventScroll: true });
+      });
+
+      diagramCanvas.addEventListener("wheel", (event) => {
+        hideTooltip();
+        if (diagramMaxScrollY <= 0) return;
+        event.preventDefault();
+        diagramScrollY = Math.round(Math.max(0, Math.min(diagramMaxScrollY, diagramScrollY + event.deltaY * 0.8)));
+        scheduleRender();
+      }, { passive: false });
+
+      diagramCanvas.addEventListener("keydown", (event) => {
+        if (event.key === "ArrowDown") diagramScrollY += 28;
+        else if (event.key === "ArrowUp") diagramScrollY -= 28;
+        else if (event.key === "PageDown") diagramScrollY += 200;
+        else if (event.key === "PageUp") diagramScrollY -= 200;
+        else if (event.key === "Home") diagramScrollY = 0;
+        else if (event.key === "End") diagramScrollY = diagramMaxScrollY;
+        else return;
+        diagramScrollY = Math.round(Math.max(0, Math.min(diagramMaxScrollY, diagramScrollY)));
+        event.preventDefault();
+        scheduleRender();
+      });
+
+      headerSummaryBox.addEventListener("click", (event) => {
+        const openMem = event.target.closest?.("[data-sv-open-mem]");
+        if (openMem) {
+          const addr = Number.parseInt(openMem.dataset.svOpenMem, 10);
+          if (Number.isFinite(addr)) {
+            followSp = false;
+            followCheck.checked = false;
+            selectedAddress = wordAddress(addr);
+            setDisplayMode("memory");
+            centerView(selectedAddress);
+            detailCanvas.focus({ preventScroll: true });
+          }
+          return;
+        }
+        const jumpAddr = event.target.closest?.("[data-sv-jump-addr]");
+        if (jumpAddr) {
+          const addr = Number.parseInt(jumpAddr.dataset.svJumpAddr, 10);
+          if (Number.isFinite(addr)) {
+            selectedAddress = wordAddress(addr);
+            inspectorMode = "word";
+            scheduleRender();
+          }
+          return;
+        }
+        if (event.target.closest?.("[data-sv-show-header]")) {
+          inspectorMode = "header";
+          scheduleRender();
+        }
+      });
 
       function applyZoom(nextIndex, anchorAddress = null) {
         const clamped = Math.max(0, Math.min(ZOOM_LEVELS.length - 1, nextIndex));
@@ -2693,10 +4030,13 @@
       }
 
       function updateConnectLabel() {
-        connectButton.textContent = connected ? t("Disconnect from MIPS") : t("Connect to MIPS");
+        connectButton.classList.toggle("is-primary", !connected);
+        connectButton.classList.toggle("is-connected", connected);
+        connectButton.innerHTML = `<span class="sv-connect-dot" aria-hidden="true"></span><span>${escapeHtml(connected ? t("Disconnect from MIPS") : t("Connect to MIPS"))}</span>`;
       }
 
       detailCanvas.addEventListener("wheel", (event) => {
+        hideTooltip();
         event.preventDefault();
         if (event.ctrlKey) {
           applyZoom(zoomIndex + (event.deltaY < 0 ? 1 : -1), addressFromDetailPoint(event.clientX, event.clientY));
@@ -2742,7 +4082,13 @@
           }
           return;
         }
-        if (dragPointerId !== event.pointerId || !dragOrigin) return;
+        if (dragPointerId !== event.pointerId || !dragOrigin) {
+          const hoverAddr = addressFromDetailPoint(event.clientX, event.clientY);
+          if (hoverAddr == null) hideTooltip();
+          else showTooltip(event.clientX, event.clientY, slotTooltipData(hoverAddr, frameForAddress(hoverAddr)));
+          return;
+        }
+        hideTooltip();
         const level = ZOOM_LEVELS[zoomIndex];
         const movedRows = Math.round((event.clientY - dragOrigin.y) / level.rowHeight);
         if (movedRows === 0) return;
@@ -2763,6 +4109,7 @@
       };
       detailCanvas.addEventListener("pointerup", endDrag);
       detailCanvas.addEventListener("pointercancel", endDrag);
+      detailCanvas.addEventListener("pointerleave", hideTooltip);
 
       detailCanvas.addEventListener("dblclick", (event) => {
         const address = addressFromDetailPoint(event.clientX, event.clientY);
@@ -2804,6 +4151,8 @@
         followCheck.checked = false;
         segmentSelect.value = band.segment.id;
         selectedAddress = wordAddress(address);
+        inspectorMode = "word";
+        setDisplayMode("memory");
         centerView(address);
         scheduleRender();
       }
@@ -2815,10 +4164,47 @@
         navigateFromMap(event.clientY);
       });
 
-      // Dragging the map scrubs through the address space.
+      // Dragging the map scrubs through the address space; hovering shows region info.
       mapCanvas.addEventListener("pointermove", (event) => {
-        if (mapPointerId !== event.pointerId) return;
-        navigateFromMap(event.clientY);
+        if (mapPointerId === event.pointerId) {
+          hideTooltip();
+          navigateFromMap(event.clientY);
+          return;
+        }
+        const rect = mapCanvas.getBoundingClientRect();
+        const x = event.clientX - rect.left;
+        const y = event.clientY - rect.top;
+        let seg = null;
+        if (x <= 14 && mapBands.length) {
+          const mapTop = 14;
+          const availH = Math.max(40, rect.height - mapTop);
+          if (y >= mapTop) {
+            const frac = Math.max(0, Math.min(1, (y - mapTop) / availH));
+            const addr = (highTop ? (1 - frac) : frac) * ADDRESS_SPACE_END;
+            seg = segmentAt(Math.min(0xffffffff, Math.floor(addr)));
+          }
+        } else {
+          const band = mapBands.find((entry) => y >= entry.y0 && y < entry.y1);
+          seg = band?.segment || null;
+        }
+        if (!seg) {
+          hideTooltip();
+          return;
+        }
+        const span = seg.end - seg.start;
+        const segs = buildSegments();
+        const usage = densityCache;
+        const segIdx = segs.findIndex((s) => s.id === seg.id);
+        const occ = usage && segIdx >= 0 ? describeOccupancy(usage.touched[segIdx] || 0, span) : "";
+        const metaLines = [`${toHex32(seg.start)} – ${toHex32(seg.end - 1)}`];
+        if (occ) metaLines.push(occ);
+        showTooltip(event.clientX, event.clientY, {
+          title: t(seg.label),
+          tag: formatSpan(span),
+          body: segmentRoleDescription(seg),
+          metaLines,
+          color: SEGMENT_COLORS[seg.id] || "var(--line)"
+        });
       });
 
       const endMapDrag = (event) => {
@@ -2826,6 +4212,7 @@
       };
       mapCanvas.addEventListener("pointerup", endMapDrag);
       mapCanvas.addEventListener("pointercancel", endMapDrag);
+      mapCanvas.addEventListener("pointerleave", hideTooltip);
 
       logBox.addEventListener("click", (event) => {
         const row = event.target.closest?.("[data-address]");
@@ -2835,6 +4222,8 @@
         followSp = false;
         followCheck.checked = false;
         selectedAddress = wordAddress(address);
+        inspectorMode = "word";
+        setDisplayMode("memory");
         showView("memory");
         centerView(address);
         detailCanvas.focus({ preventScroll: true });
@@ -2849,8 +4238,10 @@
         // jump releases the follow lock exactly like the log and frame rows do.
         followSp = false;
         followCheck.checked = false;
+        setDisplayMode("memory");
         showView("memory");
         selectedAddress = wordAddress(chip.read());
+        inspectorMode = "word";
         centerView(selectedAddress);
         detailCanvas.focus({ preventScroll: true });
       });
@@ -2861,6 +4252,7 @@
           followSp = false;
           followCheck.checked = false;
           selectedAddress = wordAddress(Number(slot.dataset.address));
+          inspectorMode = "word";
           showView("memory");
           centerView(selectedAddress);
           detailCanvas.focus({ preventScroll: true });
@@ -2870,6 +4262,21 @@
         if (!row) return;
         const id = Number(row.dataset.frameId);
         selectedFrameId = selectedFrameId === id ? null : id;
+        if (selectedFrameId != null) {
+          selectedAddress = null;
+          inspectorMode = "header";
+          if (displayMode === "frames") {
+            const bounds = diagramFrameBounds.get(selectedFrameId);
+            const viewH = diagramCanvas.clientHeight || 0;
+            if (bounds && viewH > 0) {
+              if (bounds.y < diagramScrollY) {
+                diagramScrollY = Math.round(Math.max(0, bounds.y - 12));
+              } else if (bounds.y + bounds.h > diagramScrollY + viewH) {
+                diagramScrollY = Math.round(Math.min(diagramMaxScrollY, bounds.y + bounds.h - viewH + 12));
+              }
+            }
+          }
+        }
         scheduleRender();
       });
 
@@ -2928,6 +4335,7 @@
         connected = !connected;
         updateConnectLabel();
         if (connected) {
+          ensureSnapshot();
           resetTracking(false);
           populateSegmentSelect();
           centerView(currentSp());
@@ -2953,8 +4361,17 @@
         });
       });
 
+      const advancedDetails = root.querySelector("[data-sv='advanced']");
       untilButtons.forEach((button, kind) => {
-        button.addEventListener("click", () => armStop(kind));
+        button.addEventListener("click", () => {
+          armStop(kind);
+          if (advancedDetails) advancedDetails.open = false;
+        });
+      });
+      root.addEventListener("pointerdown", (event) => {
+        if (advancedDetails?.open && !advancedDetails.contains(event.target)) {
+          advancedDetails.open = false;
+        }
       });
 
       breakWarnCheck.addEventListener("change", () => {
@@ -3003,7 +4420,99 @@
         ctx.messagesPane.postMars(`${t("[tool] Stack Visualizer: the left strip is the whole address space, the middle pane is a zoomable window into memory (wheel scrolls, Ctrl+wheel zooms from blocks to bits) and the log explains every $sp movement, save, restore, call and return.")}\n`);
       });
 
-      closeButton.addEventListener("click", shell.close);
+      root.addEventListener("pointermove", (event) => {
+        const target = event.target;
+        if (!target || typeof target.closest !== "function") return;
+        if (target === diagramCanvas || target === detailCanvas || target === mapCanvas) return;
+
+        const leg = target.closest("[data-sv-legend]");
+        if (leg) {
+          const cat = leg.dataset.svLegend;
+          const rep = cat === "arg" ? "$a0–$a3" : (cat === "saved" ? "$s0–$s7" : (cat === "ra" ? "$ra" : (cat === "fp" ? "$fp" : null)));
+          const role = registerRoleTooltip(rep, cat);
+          showTooltip(event.clientX, event.clientY, {
+            title: role.title,
+            body: role.body,
+            color: SLOT_COLORS[cat]
+          });
+          return;
+        }
+
+        const badge = target.closest("[data-sv-jump-addr]");
+        if (badge) {
+          const addr = Number.parseInt(badge.dataset.svJumpAddr, 10);
+          if (Number.isFinite(addr)) {
+            showTooltip(event.clientX, event.clientY, slotTooltipData(addr, frameForAddress(addr)));
+            return;
+          }
+        }
+
+        const argCell = target.closest("[data-sv-arg-index]");
+        if (argCell) {
+          const idx = Number.parseInt(argCell.dataset.svArgIndex, 10);
+          const val = Number.parseInt(argCell.dataset.svArgVal, 10) | 0;
+          const reg = `$a${idx}`;
+          const role = registerRoleTooltip(reg, "arg");
+          showTooltip(event.clientX, event.clientY, {
+            title: role.title,
+            tag: `${toHex32(val)}`,
+            body: role.body,
+            metaLines: [`${reg} = ${toHex32(val)} (${val})`],
+            color: SLOT_COLORS.arg
+          });
+          return;
+        }
+
+        const compSeg = target.closest("[data-sv-comp-cat]");
+        if (compSeg) {
+          const cat = compSeg.dataset.svCompCat;
+          const count = Number.parseInt(compSeg.dataset.svCompCount, 10) || 0;
+          const role = registerRoleTooltip(cat === "ra" ? "$ra" : (cat === "fp" ? "$fp" : (cat === "saved" ? "$s0–$s7" : (cat === "arg" ? "$a0–$a3" : null))), cat);
+          showTooltip(event.clientX, event.clientY, {
+            title: slotCategoryLabel(cat),
+            tag: `${count * 4} B`,
+            body: role.body,
+            metaLines: [`${count} × 4 B`],
+            color: SLOT_COLORS[cat]
+          });
+          return;
+        }
+
+        const slotBtn = target.closest(".sv-slot[data-address]");
+        if (slotBtn && framesBox.contains(slotBtn)) {
+          const addr = Number.parseInt(slotBtn.dataset.address, 10);
+          if (Number.isFinite(addr)) {
+            showTooltip(event.clientX, event.clientY, slotTooltipData(addr, frameForAddress(addr)));
+            return;
+          }
+        }
+
+        const markBtn = target.closest("[data-sv-mark]");
+        if (markBtn) {
+          const chip = MARKER_CHIPS.find((entry) => entry.id === markBtn.dataset.svMark);
+          if (chip) {
+            const addr = chip.read() >>> 0;
+            showTooltip(event.clientX, event.clientY, {
+              title: chip.label,
+              tag: toHex32(addr),
+              body: pointerChipDescription(chip.id),
+              metaLines: [t("Go to {name} at {address}", { name: chip.label, address: toHex32(addr) })],
+              color: chip.color()
+            });
+            return;
+          }
+        }
+
+        hideTooltip();
+      });
+
+      root.addEventListener("pointerleave", hideTooltip);
+      window.addEventListener("blur", hideTooltip);
+
+      closeButton.addEventListener("click", () => {
+        hideTooltip();
+        shell.close();
+      });
 
       subscribeLanguageChange(() => {
         shell.refreshTranslations?.();
@@ -3049,6 +4558,15 @@
         hintBox.textContent = coarse
           ? t("Drag to scroll · pinch to zoom · tap a word to decode it · double-tap follows it as a pointer")
           : t("Wheel scrolls · Ctrl+wheel zooms · click inspects a word · double-click follows it as a pointer");
+        if (diagramHintBox) {
+          diagramHintBox.textContent = coarse
+            ? t("Tap a frame or slot to inspect its header · double-tap to open in Memory")
+            : t("Click a frame or slot to inspect its header · double-click to open in Memory · wheel scrolls");
+        }
+        const localLeg = root.querySelector("[data-sv='leg-local']");
+        if (localLeg) localLeg.textContent = t("local");
+        const sparkLabel = root.querySelector("[data-sv='spark-label']");
+        if (sparkLabel) sparkLabel.title = sparkLabel.textContent || t("Stack depth over time");
       }
 
       populateSegmentSelect();
@@ -3063,6 +4581,7 @@
         isConnected: () => connected,
         open() {
           shell.open();
+          ensureSnapshot();
           // The shell re-applies the static translations, so the labels this tool
           // writes itself have to be restored afterwards.
           updateConnectLabel();
@@ -3078,7 +4597,16 @@
           latestSnapshot = snapshot;
           const revision = snapshot.runtimeRevision >>> 0;
           syncLabels(snapshot, lastRuntimeRevision !== revision);
-          if (lastRuntimeRevision !== revision) {
+          if (lastRuntimeRevision === null) {
+            lastRuntimeRevision = revision;
+            populateSegmentSelect();
+            history.sync(snapshot);
+            trackedSp = readRegister(REG_SP) >>> 0;
+            trackedFp = readRegister(REG_FP) >>> 0;
+            trackedRa = readRegister(REG_RA) >>> 0;
+        trackedV0 = readRegister(2) | 0;
+            trackedPc = (snapshot.pc ?? ctx.engine?.pc ?? 0) >>> 0;
+          } else if (lastRuntimeRevision !== revision) {
             lastRuntimeRevision = revision;
             cancelArmedStop(true);
             pendingStopMessage = "";
@@ -3090,6 +4618,7 @@
             trackedSp = readRegister(REG_SP) >>> 0;
             trackedFp = readRegister(REG_FP) >>> 0;
             trackedRa = readRegister(REG_RA) >>> 0;
+        trackedV0 = readRegister(2) | 0;
             trackedPc = (snapshot.pc ?? ctx.engine?.pc ?? 0) >>> 0;
           }
           if (viewTopAddress == null) centerView(currentSp());

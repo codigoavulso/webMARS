@@ -446,6 +446,9 @@
     if (raw === "C1" || raw === "C1-" || raw === "C1-NATIVE-" || raw === "C1/NATIVE" || raw === "C1_NATIVE") {
       return "C1-NATIVE";
     }
+    if (raw === "C99" || raw === "C99-" || raw === "ISO-C99" || raw === "C99/ISO" || raw === "C99_ISO" || raw === "STDC99") {
+      return "C99";
+    }
     return raw;
   }
 
@@ -579,7 +582,7 @@
       // Global libraries from ./libs override fallback implementations.
       miniCGlobalLibrarySources.forEach((library, key) => { librarySources[key] = library; });
 
-      if (subset === "C1-NATIVE" && miniCGlobalLibrarySources.has("string_native")) {
+      if ((subset === "C1-NATIVE" || subset === "C99") && miniCGlobalLibrarySources.has("string_native")) {
         const nativeString = miniCGlobalLibrarySources.get("string_native");
         librarySources.string = nativeString;
         librarySources["string.h"] = nativeString;

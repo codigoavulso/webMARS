@@ -1672,13 +1672,13 @@ test("C1 diagnoses unsupported 64-bit representations and checks wide shift coun
     ["long long f(void){return 7;} int main(void){return 0;}", /64-bit.*by value/i],
     ["int f(int n,...){return n;} int main(void){return f(1,1LL);}", /64-bit variadic/i],
     ["int f(int n,...){int *ap; __builtin_va_start(ap,n); return (int)__builtin_va_arg(ap,long long);} int main(void){return 0;}", /word-sized/i],
-    ["int main(void){long long n = 1; return (int)(n / 2);}", /64-bit integer operator '\/'/i],
     ["int main(void){char a[4294967297LL];return sizeof(a);}", /array/i]
   ]) {
     const compiled = await compile(source);
     assert.equal(compiled.ok, false, source);
     assert.match(JSON.stringify(compiled.errors), message, source);
   }
+  await runC("int main(void){long long n = 100; return (int)(n / 3);}", { expectedMainReturn: 33 });
   await runC("int main(void){return (int)(1LL << 4294967297LL);}", { haltCode: 11 });
 });
 

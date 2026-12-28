@@ -39,13 +39,25 @@
     return JSON.stringify(spelling);
   }
 
-  const predefined = name => name === "__LINE__" || name === "__FILE__";
+  const basePredefined = name => name === "__LINE__" || name === "__FILE__";
+  const c99Predefined = Object.freeze({
+    __STDC__: "1",
+    __STDC_VERSION__: "199901L",
+    __STDC_HOSTED__: "0"
+  });
 
-  registry.createMiniCPreprocessor = function createMiniCPreprocessor(evaluateExpression) {
+  registry.createMiniCPreprocessor = function createMiniCPreprocessor(evaluateExpression, { c99 = false } = {}) {
     const macros = new Map();
     let generatedTokens = 0;
     let generatedChars = 0;
     let expandingLine = 0;
+    const isPredefined = name => basePredefined(name) || (c99 && Object.prototype.hasOwnProperty.call(c99Predefined, name));
+
+    function predefinedValue(name, token, file) {
+      if (name === "__LINE__") return String(token.sourceLine);
+      if (name === "__FILE__") return JSON.stringify(file);
+      return c99Predefined[name];
+    }
 
     function countReplacement(value) {
       generatedTokens++;
@@ -62,8 +74,24 @@
       while (pending.length) {
         const token = pending.pop();
         expandingLine = token.line || 0;
-        if (!token.trivia && predefined(token.value)) {
-          const value = token.value === "__LINE__" ? String(token.sourceLine) : JSON.stringify(file);
+        if (!token.trivia && c99 && token.value === "_Pragma") {
+          // C99 §6.10.9: _Pragma("...") acts like #pragma; consume operator and string literal.
+          let next = pending.length - 1;
+          while (next >= 0 && pending[next].trivia) next--;
+          if (pending[next]?.value === "(") {
+            let arg = next - 1;
+            while (arg >= 0 && pending[arg].trivia) arg--;
+            let close = arg - 1;
+            while (close >= 0 && pending[close].trivia) close--;
+            if (arg >= 0 && /^L?"(?:\\.|[^"\\])*"$/.test(pending[arg].value) && close >= 0 && pending[close].value === ")") {
+              pending.length = close;
+              output.push({ value: " ", trivia: true, line: token.line });
+              continue;
+            }
+          }
+        }
+        if (!token.trivia && isPredefined(token.value)) {
+          const value = predefinedValue(token.value, token, file);
           countReplacement(value);
           output.push({ ...token, value, generated: true });
           continue;
@@ -95,9 +123,26 @@
             args[args.length - 1].push(part);
           }
           if (!closingToken) throw Error("Unclosed argument list for macro '" + token.value + "'.");
-          if (!macro.params.length && args.length === 1 && !args[0].some(part => !part.trivia)) args.pop();
-          if (args.length !== macro.params.length) throw Error("Wrong number of arguments for macro '" + token.value + "'.");
-          for (let i = 0; i < args.length; i++) argumentsByName.set(macro.params[i], compact(args[i]));
+          if (macro.variadic) {
+            const fixedCount = macro.params.length;
+            if (!fixedCount && args.length === 1 && !args[0].some(part => !part.trivia)) {
+              args.length = 0;
+            }
+            if (args.length < fixedCount) {
+              throw Error("Wrong number of arguments for macro '" + token.value + "'.");
+            }
+            for (let i = 0; i < fixedCount; i++) argumentsByName.set(macro.params[i], compact(args[i]));
+            const rest = [];
+            for (let i = fixedCount; i < args.length; i++) {
+              if (i > fixedCount) rest.push({ value: ",", line: token.line, sourceLine: token.sourceLine });
+              for (const part of args[i]) rest.push(part);
+            }
+            argumentsByName.set("__VA_ARGS__", compact(rest));
+          } else {
+            if (!macro.params.length && args.length === 1 && !args[0].some(part => !part.trivia)) args.pop();
+            if (args.length !== macro.params.length) throw Error("Wrong number of arguments for macro '" + token.value + "'.");
+            for (let i = 0; i < args.length; i++) argumentsByName.set(macro.params[i], compact(args[i]));
+          }
           // A call may start in one expansion and consume ')' from the original input.
           // Only macros disabled at both boundaries stay disabled in its replacement.
           if (enclosing) enclosing = [...enclosing].filter(name => closingToken.hidden?.has(name));
@@ -153,36 +198,50 @@
 
     function define(text) {
       const name = /^[A-Za-z_]\w*/.exec(text)?.[0];
-      if (!name || name === "defined" || predefined(name)) throw Error("Expected a non-reserved macro name after #define.");
+      if (!name || name === "defined" || isPredefined(name)) throw Error("Expected a non-reserved macro name after #define.");
       let body = text.slice(name.length);
       let params = null;
+      let variadic = false;
       if (body.startsWith("(")) {
         const end = body.indexOf(")");
         if (end < 0) throw Error("Unclosed macro parameter list.");
         const list = body.slice(1, end).trim();
         params = list ? list.split(",").map(param => param.trim()) : [];
-        if (params.some(param => !identifier.test(param)) || new Set(params).size !== params.length) {
+        if (params.length && params[params.length - 1] === "...") {
+          if (!c99) throw Error("Variadic macros require the C99 profile.");
+          variadic = true;
+          params.pop();
+        }
+        if (params.includes("...")) {
+          throw Error("'...' must be the last parameter in a variadic macro.");
+        }
+        if (params.some(param => !identifier.test(param) || param === "__VA_ARGS__") || new Set(params).size !== params.length) {
           throw Error("Expected distinct, named macro parameters.");
         }
         body = body.slice(end + 1);
       }
       const replacement = compact(tokensOf(body));
+      const allowedStringify = variadic ? [...params, "__VA_ARGS__"] : params;
+      if (!variadic && replacement.some(item => item.value === "__VA_ARGS__")) {
+        throw Error("__VA_ARGS__ can only appear in the expansion of a C99 variadic macro.");
+      }
       for (let i = 0; i < replacement.length; i++) {
         if (replacement[i].value === "##" && (!i || i === replacement.length - 1 || replacement[i - 1].value === "##")) {
           throw Error("Token pasting requires an operand on each side of ##.");
         }
-        if (params && replacement[i].value === "#" && !params.includes(replacement[i + 1]?.value)) {
+        if (params && replacement[i].value === "#" && !allowedStringify.includes(replacement[i + 1]?.value)) {
           throw Error("Stringification requires a macro parameter after #.");
         }
       }
       const previous = macros.get(name);
-      if (previous && (JSON.stringify(params) !== JSON.stringify(previous.params)
+      if (previous && (previous.variadic !== variadic
+          || JSON.stringify(params) !== JSON.stringify(previous.params)
           || replacement.length !== previous.body.length
           || replacement.some((item, index) => item.value !== previous.body[index].value
             || (index > 0 && item.spaceBefore !== previous.body[index].spaceBefore)))) {
         throw Error("Incompatible redefinition of macro '" + name + "'.");
       }
-      macros.set(name, { params, body: replacement });
+      macros.set(name, { params, variadic, body: replacement });
     }
 
     function condition(text, file, line, continuations) {
@@ -195,7 +254,7 @@
         if (grouped) i++;
         const name = parts[++i]?.value || "";
         if (!identifier.test(name) || (grouped && parts[++i]?.value !== ")")) throw Error("Expected an identifier after defined.");
-        resolved.push({ ...part, value: macros.has(name) || predefined(name) ? "1" : "0" });
+        resolved.push({ ...part, value: macros.has(name) || isPredefined(name) ? "1" : "0" });
       }
       const expression = expand(resolved, file).map(part => identifier.test(part.value) ? "0" : part.value).join(" ");
       const value = evaluateExpression(expression);
@@ -213,6 +272,10 @@
       throw Error("Expected a quoted or bracketed header name after #include.");
     }
 
+    function expandText(text, file, line, continuations) {
+      return expand(tokensOf(text, text, 0, line, continuations), file).filter(part => !part.trivia);
+    }
+
     function handleDirective(name, text, stack, line, file, continuations) {
       const parent = stack[stack.length - 1];
       const active = parent?.active !== false;
@@ -225,7 +288,7 @@
         stack.push(frame);
         if (active) frame.active = name === "if"
           ? condition(text, file, line, continuations)
-          : (macros.has(macroName()) || predefined(text)) === (name === "ifdef");
+          : (macros.has(macroName()) || isPredefined(text)) === (name === "ifdef");
         frame.taken = frame.active;
       } else if (name === "elif" || name === "else" || name === "endif") {
         if (!parent) throw Error("Unmatched #" + name + ".");
@@ -240,9 +303,10 @@
       } else if (!active) return true;
       else if (name === "define") define(text);
       else if (name === "undef") {
-        if (predefined(macroName())) throw Error("Cannot undefine a predefined macro.");
+        if (isPredefined(macroName())) throw Error("Cannot undefine a predefined macro.");
         macros.delete(text);
       } else if (name === "error") throw Error("#error " + text);
+      else if (c99 && name === "pragma") return true;
       else return false;
       return true;
     }
@@ -251,7 +315,7 @@
       const tokens = [];
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        for (const token of tokensOf(line.code, line.raw, i, line.line, line.continuations)) tokens.push(token);
+        for (const token of tokensOf(line.code, line.raw, i, line.logicalLine ?? line.line, line.continuations)) tokens.push(token);
         // Physical lines are rendered separately. This sentinel separates tokens during lookup.
         tokens.push({ value: "", trivia: true, line: i });
       }
@@ -266,6 +330,6 @@
       }
       return result.map(parts => parts.join(""));
     }
-    return { handleDirective, includeOperand, expandLines, hasMacros: () => macros.size > 0 };
+    return { handleDirective, includeOperand, expandText, expandLines, hasMacros: () => macros.size > 0, hasPredefined: isPredefined };
   };
 })(typeof window !== "undefined" ? window : globalThis);

@@ -1,4 +1,4 @@
-# webMARS v0.8.4
+# webMARS v0.8.5
 
 **Write MIPS. Watch it run. Understand the machine.**
 
@@ -150,7 +150,9 @@ See the [self-hosting guide](docs/self-hosting.md) for deployment and optional
 Cloud configuration. The official installation's automatic usage statistics
 are explained in [Usage metrics and privacy](docs/usage-metrics.md).
 
-## Highlights in v0.8.4
+## Highlights in v0.8.5
+
+- `v0.8.5` adds the C99 Mini-C profile (full standard headers, complex numbers, VLAs, `setjmp`/`longjmp`, `offsetof` and two 20-language examples), redesigns the Stack Visualizer (HiDPI Frames/Memory views, educational tooltips, exact `$v0` return tracking and syscall popups above maximized windows), upgrades MIPS X-Ray to an interactive WebMIPS-style SVG datapath with live bus values, forwarding and hazard detection, connects Pipeline Lab to the real webMARS runtime by default with auto-scroll, compacts nine tools and removes the legacy MIDI editor.
 
 - `v0.8.4` improves first paint by loading startup assets earlier, reuses cached assets on return visits and defers administrative statistics until opened. Slow startup scripts time out sooner, and missing active-language catalogs are reported for diagnosis. The Nginx release template sets transport security, content type, referrer and frame headers. [Release notes](docs/release-v0.8.4.md).
 

@@ -41,7 +41,8 @@
     "C0-S2": 2,
     "C0-S3": 3,
     "C0-S4": 4,
-    "C1-NATIVE": 5
+    "C1-NATIVE": 5,
+    "C99": 6
   });
 
   const SUBSET_ALIASES = Object.freeze({
@@ -64,11 +65,17 @@
     "C1-": "C1-NATIVE",
     "C1-NATIVE-": "C1-NATIVE",
     "C1/NATIVE": "C1-NATIVE",
-    "C1_NATIVE": "C1-NATIVE"
+    "C1_NATIVE": "C1-NATIVE",
+    "C99-": "C99",
+    "ISO-C99": "C99",
+    "C99/ISO": "C99",
+    "C99_ISO": "C99",
+    "STDC99": "C99"
   });
 
   const FUNCTION_RETURN_TYPES = new Set(["void", "int", "bool", "char", "string"]);
   const DECLARATION_TYPES = new Set(["int", "void", "bool", "char", "string"]);
+  const C99_FLOAT_TYPES = new Set(["float", "double"]);
 
   const INTRINSICS = Object.freeze({
     print_int: { name: "print_int", params: 1, paramTypes: ["int"], returnType: "void", minSubset: "C0-S0" },
@@ -78,6 +85,10 @@
     read_char: { name: "read_char", params: 0, paramTypes: [], returnType: "char", minSubset: "C0-S1" },
     getchar: { name: "getchar", params: 0, paramTypes: [], returnType: "char", minSubset: "C0-S1" },
     print_bool: { name: "print_bool", params: 1, paramTypes: ["bool"], returnType: "void", minSubset: "C0-S4" },
+    print_float: { name: "print_float", params: 1, paramTypes: ["float"], returnType: "void", minSubset: "C99" },
+    print_double: { name: "print_double", params: 1, paramTypes: ["double"], returnType: "void", minSubset: "C99" },
+    read_float: { name: "read_float", params: 0, paramTypes: [], returnType: "float", minSubset: "C99" },
+    read_double: { name: "read_double", params: 0, paramTypes: [], returnType: "double", minSubset: "C99" },
     print_hex: { name: "print_hex", params: 1, paramTypes: [["int", "char", "bool"]], returnType: "void", minSubset: "C0-S0" },
     print_binary: { name: "print_binary", params: 1, paramTypes: [["int", "char", "bool"]], returnType: "void", minSubset: "C0-S0" },
     print_unsigned: { name: "print_unsigned", params: 1, paramTypes: [["int", "char", "bool"]], returnType: "void", minSubset: "C0-S0" },
@@ -318,6 +329,20 @@
       returnType: "string",
       minSubset: "C0-S4",
       variadic: true
+    },
+    __wm_setjmp: {
+      name: "__wm_setjmp",
+      params: 1,
+      paramTypes: ["int*"],
+      returnType: "int",
+      minSubset: "C99"
+    },
+    __wm_longjmp: {
+      name: "__wm_longjmp",
+      params: 2,
+      paramTypes: ["int*", "int"],
+      returnType: "void",
+      minSubset: "C99"
     }
   });
 
@@ -346,6 +371,14 @@
 
   function subsetLevel(value) {
     return SUBSET_LEVELS[normalizeSubsetName(value)] ?? 0;
+  }
+
+  function isNativeSubset(value) {
+    return subsetLevel(value) >= subsetLevel("C1-NATIVE");
+  }
+
+  function isC99Subset(value) {
+    return subsetLevel(value) >= subsetLevel("C99");
   }
 
   function normalizeTypeName(value) {
@@ -393,9 +426,25 @@
 
   // Object sizes in the supported Mini-C/o32 representation. A return value
   // of zero means the size needs the semantic type tables (or is unsupported).
+  function isFloatType(typeName) {
+    return C99_FLOAT_TYPES.has(normalizeTypeName(typeName));
+  }
+
+  function isDoubleType(typeName) {
+    return normalizeTypeName(typeName) === "double";
+  }
+
+  function floatBytes(typeName) {
+    const t = normalizeTypeName(typeName);
+    if (t === "float") return 4;
+    if (t === "double") return 8;
+    return 0;
+  }
+
   function builtinSizeofBytes(typeName) {
     const base = typeName.replace(/\*+$/, "");
-    if (base !== typeName && (nativeIntegerBytes(base) || base === "bool" || base === "void" || isStructTypeName(base))) return 4;
+    if (base !== typeName && (nativeIntegerBytes(base) || isFloatType(base) || base === "bool" || base === "void" || isStructTypeName(base))) return 4;
+    if (isFloatType(typeName)) return floatBytes(typeName);
     return typeName === "bool" ? 1 : nativeIntegerBytes(typeName);
   }
 
@@ -435,6 +484,13 @@
         members.push({ typeName, arrayShape, offsetBytes: Math.floor(start / unitBits) * element.sizeBytes,
           sizeBytes: element.sizeBytes, elementBytes: element.sizeBytes, alignBytes: element.alignBytes,
           bitField: { width, shift: start % unitBits, signed: typeName === "int" } });
+        continue;
+      }
+      if (field.flexibleArray) {
+        const offsetBytes = Math.ceil(extentBits / (8 * element.alignBytes)) * element.alignBytes;
+        alignment = Math.max(alignment, element.alignBytes);
+        extentBits = Math.max(extentBits, offsetBytes * 8);
+        members.push({ typeName, arrayShape: [0], offsetBytes, sizeBytes: 0, elementBytes: element.sizeBytes, alignBytes: element.alignBytes, flexibleArray: true });
         continue;
       }
       const sizeBytes = arrayShape.reduce((size, length) => size * length, element.sizeBytes);
@@ -576,7 +632,7 @@
 
   function isDeclarationTypeName(value) {
     const raw = normalizeTypeName(value);
-    if (DECLARATION_TYPES.has(raw) || nativeIntegerBytes(raw)) return true;
+    if (DECLARATION_TYPES.has(raw) || nativeIntegerBytes(raw) || isFloatType(raw)) return true;
     if (raw === "struct" || raw === "union" || raw === "enum") return true;
     if (isPointerTypeName(raw)) return true;
     if (isFunctionPointerTypeName(raw)) return true;
@@ -598,6 +654,13 @@
 
   function isNumericType(typeName) {
     return nativeIntegerBytes(normalizeTypeName(typeName)) !== 0;
+  }
+
+  function usualArithmeticType(left, right, c99Enabled = false) {
+    if (c99Enabled && (isFloatType(left) || isFloatType(right))) {
+      return isDoubleType(left) || isDoubleType(right) ? "double" : "float";
+    }
+    return usualIntegerType(left, right);
   }
 
   function promotedIntegerType(type) {
@@ -648,6 +711,65 @@
     if (isVoidPointerTypeName(normalized)) return true;
     if (isFunctionPointerTypeName(normalized)) return true;
     return false;
+  }
+
+  function parsePrintfFormatSpecifiersC99(formatText) {
+    const text = String(formatText || "");
+    const specifiers = [];
+    for (let i = 0; i < text.length; i += 1) {
+      if (text[i] !== "%") continue;
+      if ((i + 1) >= text.length) {
+        return { ok: false, message: "Format string cannot end with '%'." };
+      }
+      if (text[i + 1] === "%") {
+        i += 1;
+        continue;
+      }
+      let pos = i + 1;
+      while (pos < text.length && "-+ #0".includes(text[pos])) pos += 1;
+      if (text[pos] === "*") {
+        specifiers.push({ code: "*", expectedType: "int" });
+        pos += 1;
+      } else {
+        while (pos < text.length && text[pos] >= "0" && text[pos] <= "9") pos += 1;
+      }
+      if (text[pos] === ".") {
+        pos += 1;
+        if (text[pos] === "*") {
+          specifiers.push({ code: ".*", expectedType: "int" });
+          pos += 1;
+        } else {
+          while (pos < text.length && text[pos] >= "0" && text[pos] <= "9") pos += 1;
+        }
+      }
+      let length = "";
+      if (text.startsWith("ll", pos) || text.startsWith("hh", pos)) {
+        length = text.slice(pos, pos + 2);
+        pos += 2;
+      } else if ("hlztjL".includes(text[pos] || "\0")) {
+        length = text[pos++];
+      }
+      if (pos >= text.length) {
+        return { ok: false, message: "Format string cannot end with '%'." };
+      }
+      const next = text[pos];
+      const isWide = length === "ll" || length === "j";
+      if (next === "s") specifiers.push({ code: "s", expectedType: "string" });
+      else if (next === "c") specifiers.push({ code: "c", expectedType: "int" });
+      else if (next === "d" || next === "i") {
+        specifiers.push({ code: next, expectedType: isWide ? "long long" : "int" });
+      } else if (next === "u" || next === "o" || next === "x" || next === "X") {
+        specifiers.push({ code: next, expectedType: isWide ? "unsigned long long" : "int" });
+      } else if ("fFeEgG".includes(next)) {
+        specifiers.push({ code: next, expectedType: "double" });
+      } else if (next === "p") {
+        specifiers.push({ code: "p", expectedType: "void*" });
+      } else {
+        return { ok: false, message: translateText("Unsupported format specifier '%{next}'.", { next }) };
+      }
+      i = pos;
+    }
+    return { ok: true, specifiers };
   }
 
   function parsePrintfFormatSpecifiers(formatText) {
@@ -933,6 +1055,8 @@
 
   function preprocessUseDirectives(sourceText, options = {}) {
     const subset = normalizeSubsetName(options.subset || "C1-NATIVE");
+    const native = isNativeSubset(subset);
+    const c99 = isC99Subset(subset);
     const subsetIsS1OrHigher = subsetLevel(subset) >= subsetLevel("C0-S1");
     const includeResolver = typeof options.includeResolver === "function"
       ? options.includeResolver
@@ -941,7 +1065,7 @@
     for (const [name, library] of normalizeUseLibrarySourceMap(DEFAULT_USE_LIBRARIES)) {
       if (!useLibrarySources.has(name)) useLibrarySources.set(name, library);
     }
-    if (subset === "C1-NATIVE" && useLibrarySources.has("stdlib_native")) {
+    if (native && useLibrarySources.has("stdlib_native")) {
       useLibrarySources.set("stdlib", useLibrarySources.get("stdlib_native"));
       useLibrarySources.set("stdlib.h", useLibrarySources.get("stdlib_native"));
     }
@@ -952,14 +1076,14 @@
     const activeStack = new Set([normalizePathLike(sourceName) || sourceName]);
     const outputLines = [];
     const origins = [];
-    const preprocessor = subset === "C1-NATIVE" ? registry.createMiniCPreprocessor(expression => {
-      const lexed = tokenize(expression, { native: true, allowAnnotations: false });
+    const preprocessor = native ? registry.createMiniCPreprocessor(expression => {
+      const lexed = tokenize(expression, { native: true, c99, allowAnnotations: false });
       if (lexed.diagnostics.length) return NaN;
-      return createParser(lexed.tokens, { native: true }).parsePreprocessingConstant();
-    }) : null;
+      return createParser(lexed.tokens, { native: true, c99 }).parsePreprocessingConstant();
+    }, { c99 }) : null;
 
     function systemHeader(name) {
-      if (subset !== "C1-NATIVE" && (name === "stdarg.h" || name === "stdarg")) {
+      if (!native && (name === "stdarg.h" || name === "stdarg")) {
         return { error: "<stdarg.h> requires the C1-NATIVE profile." };
       }
       return useLibrarySources.get(name) ?? useLibrarySources.get(stripUseLibrarySuffix(name));
@@ -985,8 +1109,15 @@
       return null;
     };
 
+    const TRIGRAPH_MAP = { "=": "#", "/": "\\", "'": "^", "(": "[", ")": "]", "!": "|", "<": "{", ">": "}", "-": "~" };
     const processUnit = (unitSource, unitName) => {
-      const lines = String(unitSource ?? "").replace(/\r\n/g, "\n").split("\n");
+      const normalizedSource = c99
+        ? String(unitSource ?? "")
+          .replace(/\?\?([=\/'()!<>-])/g, (_, ch) => TRIGRAPH_MAP[ch])
+          .replace(/(^|\n)([ \t]*)%:/g, "$1$2#")
+          .replace(/%:%:/g, "##")
+        : String(unitSource ?? "");
+      const lines = normalizedSource.replace(/\r\n/g, "\n").split("\n");
       const unit = { sourceName: unitName, lines };
       const appendLine = (text, line) => {
         outputLines.push(text);
@@ -1000,13 +1131,15 @@
 
       let seenNonUseContent = false;
       let commentDepth = 0;
+      let logicalLineOffset = 0;
+      let logicalFileName = unitName;
       const conditions = [];
       const pendingLines = [];
       const active = () => conditions[conditions.length - 1]?.active !== false;
       function flushLines() {
         if (!pendingLines.length) return;
         try {
-          const expanded = preprocessor.expandLines(pendingLines, unitName);
+          const expanded = preprocessor.expandLines(pendingLines, logicalFileName);
           expanded.forEach((text, index) => appendLine(text, pendingLines[index].line));
         } catch (error) {
           diagnostics.push(directiveDiagnostic(error.message, pendingLines[error.macroLine || 0].line, 1));
@@ -1097,8 +1230,9 @@
         if (!trimmed.startsWith("#")) {
           if (!active()) continue;
           if (trimmed) seenNonUseContent = true;
-          if (preprocessor && (pendingLines.length || preprocessor.hasMacros() || /\b__(?:LINE|FILE)__\b/.test(scanned.code))) {
-            pendingLines.push({ raw: lineText, code: scanned.code, line, continuations });
+          if (preprocessor && (pendingLines.length || preprocessor.hasMacros()
+              || /\b(?:__(?:LINE|FILE|STDC|STDC_VERSION|STDC_HOSTED)__|_Pragma)\b/.test(scanned.code))) {
+            pendingLines.push({ raw: lineText, code: scanned.code, line, logicalLine: line + logicalLineOffset, continuations });
           }
           else appendLine(lineText, line);
           continue;
@@ -1116,9 +1250,30 @@
             const operandOffset = start + trimmed.length - rest.trimStart().length;
             const operandContinuations = continuations?.map(offset => offset - operandOffset);
             try {
-              if (!preprocessor.handleDirective(name, rest.trim(), conditions, line, unitName, operandContinuations)) {
-                const operand = name === "include" ? preprocessor.includeOperand(rest.trim(), unitName, line, operandContinuations) : rest;
-                processDirective("#" + name + operand, line, start + 1);
+              if (!preprocessor.handleDirective(name, rest.trim(), conditions, line, logicalFileName, operandContinuations)) {
+                if (c99 && name === "line") {
+                  const expanded = preprocessor.expandText(rest.trim(), logicalFileName, line + logicalLineOffset, operandContinuations);
+                  const lineNumText = expanded[0]?.value || "";
+                  if (!/^[1-9][0-9]*$/.test(lineNumText) || expanded.length > 2) {
+                    throw Error("Invalid #line directive operand.");
+                  }
+                  const targetLine = Number(lineNumText);
+                  if (!Number.isSafeInteger(targetLine) || targetLine > 2147483647) {
+                    throw Error("Invalid #line directive line number.");
+                  }
+                  if (expanded.length === 2) {
+                    if (!/^".*"$/.test(expanded[1].value)) throw Error("Expected a string literal filename in #line directive.");
+                    try {
+                      logicalFileName = JSON.parse(expanded[1].value);
+                    } catch {
+                      logicalFileName = expanded[1].value.slice(1, -1);
+                    }
+                  }
+                  logicalLineOffset = targetLine - (line + 1);
+                } else {
+                  const operand = name === "include" ? preprocessor.includeOperand(rest.trim(), logicalFileName, line + logicalLineOffset, operandContinuations) : rest;
+                  processDirective("#" + name + operand, line, start + 1);
+                }
               }
             } catch (error) {
               diagnostics.push(directiveDiagnostic(error.message, line, start + 1));
@@ -1288,9 +1443,10 @@
     const message = typeof diagnostic === "string"
       ? diagnostic
       : String(diagnostic?.message || "");
-    const match = message.match(/\brequires?\s+(?:compiler\s+)?subset\s+(C1(?:[\/_-]NATIVE)?|C0-S[0-4])\b/i);
+    const match = message.match(/\brequires?\s+(?:compiler\s+)?subset\s+(C99(?:\/ISO)?|C1(?:[\/_-]NATIVE)?|C0-S[0-4])\b/i);
     if (!match) return "";
     const required = String(match[1] || "").toUpperCase();
+    if (required.startsWith("C99")) return "C99";
     return required.startsWith("C1") ? "C1-NATIVE" : normalizeSubsetName(required);
   }
 
@@ -1333,7 +1489,7 @@
     );
     summary.requiredSubset = requiredSubset;
     summary.currentSubset = currentSubset;
-    const preservedDiagnostics = requiredSubset === "C1-NATIVE" ? [] : independentDiagnostics;
+    const preservedDiagnostics = isNativeSubset(requiredSubset) ? [] : independentDiagnostics;
     summary.suppressedDiagnosticCount = Math.max(0, entries.length - preservedDiagnostics.length - 1);
     return [summary, ...preservedDiagnostics];
   }
@@ -1388,6 +1544,7 @@
         return estimateExprTemps(node.expression);
       case "struct_literal":
       case "array_literal":
+      case "scalar_literal":
         return estimateExprTemps(node.initializer);
       case "member":
         return estimateExprTemps(node.target);
@@ -1424,7 +1581,9 @@
         for (let i = 0; i < args.length; i += 1) {
           peak = Math.max(peak, saved + estimateExprTemps(args[i]));
           const kind = node.signature?.paramKinds?.[i];
-          saved += !node.signature?.intrinsic && (kind === "array" || kind === "address") ? 2 : 1;
+          const printfType = i > 0 && Array.isArray(node._printfArgTypes) ? node._printfArgTypes[i - 1] : null;
+          const isWidePrintfArg = printfType === "double" || printfType === "long long" || printfType === "unsigned long long";
+          saved += isWidePrintfArg ? 2 : (!node.signature?.intrinsic && (kind === "array" || kind === "address") ? 2 : 1);
         }
         if (node.callIndirect) {
           peak = Math.max(peak, saved + estimateExprTemps(node.indirectCallee));
@@ -1455,7 +1614,11 @@
       case "block":
         return (node.statements || []).reduce((peak, stmt) => Math.max(peak, estimateStmtTemps(stmt)), 0);
       case "declaration":
-        return node.initializer ? estimateExprTemps(node.initializer) : 0;
+        return node.isVla
+          ? (Array.isArray(node.vlaDimExprs)
+            ? node.vlaDimExprs.reduce((peak, d) => Math.max(peak, d ? estimateExprTemps(d) : 0), 0)
+            : estimateExprTemps(node.lengthExpr))
+          : (node.initializer ? estimateExprTemps(node.initializer) : 0);
       case "return":
         return node.expression ? estimateExprTemps(node.expression) : 0;
       case "if":
@@ -1712,6 +1875,7 @@
     const activeSubset = normalizeSubsetName(options.subset || "C1-NATIVE");
     const activeSubsetLevel = subsetLevel(activeSubset);
     const nativeSubsetEnabled = activeSubsetLevel >= subsetLevel("C1-NATIVE");
+    const c99SubsetEnabled = activeSubsetLevel >= subsetLevel("C99");
     const signatureTable = new Map();
     const globalTable = new Map();
     const structTable = new Map();
@@ -1785,12 +1949,52 @@
       return true;
     };
 
+    const isComplexTypeName = (typeName) => {
+      if (!c99SubsetEnabled) return false;
+      const t = resolveAliasType(typeName);
+      return t === "struct __wm_cdouble" || t === "struct __wm_cfloat";
+    };
+
+    const promoteComplexPairType = (leftType, rightType) => {
+      const l = resolveAliasType(leftType);
+      const r = resolveAliasType(rightType);
+      if (l === "struct __wm_cdouble" || r === "struct __wm_cdouble") return "struct __wm_cdouble";
+      if (isDoubleType(l) || isDoubleType(r)) return "struct __wm_cdouble";
+      return "struct __wm_cfloat";
+    };
+
+    const makeComplexCoerceNode = (node, targetType, sourceType) => {
+      const target = resolveAliasType(targetType);
+      const source = resolveAliasType(sourceType);
+      if (!c99SubsetEnabled || !node || target === source) return node;
+      if (target === "struct __wm_cdouble") {
+        if (source === "struct __wm_cfloat") {
+          return { type: "call", callee: "__wm_cf_to_cd", args: [node], line: node.line, column: node.column };
+        }
+        if (isFloatType(source) || isNumericType(source) || source === "bool") {
+          return { type: "call", callee: "__wm_cfrom_d", args: [node], line: node.line, column: node.column };
+        }
+      } else if (target === "struct __wm_cfloat") {
+        if (source === "struct __wm_cdouble") {
+          return { type: "call", callee: "__wm_cd_to_cf", args: [node], line: node.line, column: node.column };
+        }
+        if (isFloatType(source) || isNumericType(source) || source === "bool") {
+          return { type: "call", callee: "__wm_cfrom_f", args: [node], line: node.line, column: node.column };
+        }
+      }
+      return node;
+    };
+
     const typeCompatibleProfile = (targetType, sourceType, sourceExpr) => {
       if (typeCompatible(targetType, sourceType)) return true;
       if (!nativeSubsetEnabled) return false;
 
       const target = resolveAliasType(targetType);
       const source = resolveAliasType(sourceType);
+      if (c99SubsetEnabled && isComplexTypeName(target)
+        && (isComplexTypeName(source) || isFloatType(source) || isNumericType(source) || source === "bool")) {
+        return true;
+      }
       if (acceptsNullPointer(target, source, sourceExpr)) return true;
       if (isFunctionPointerTypeName(target) && isFunctionPointerTypeName(source)) return sameDeclaredType(target, source);
       if ((target === "string" && source === "char*") || (target === "char*" && source === "string")) {
@@ -1801,20 +2005,25 @@
       if ((isNumericType(target) || target === "bool") && (isNumericType(source) || source === "bool")) {
         return true;
       }
+      if (c99SubsetEnabled
+        && (isFloatType(target) || isNumericType(target) || target === "bool")
+        && (isFloatType(source) || isNumericType(source) || source === "bool")) {
+        return true;
+      }
       return false;
     };
 
     // Native integer arithmetic promotes bool; C0 keeps it distinct.
     const isArithmeticOperand = (typeName) => {
       const type = nativeSubsetEnabled ? resolveAliasType(typeName) : typeName;
-      return isNumericType(type) || (nativeSubsetEnabled && isBooleanType(type));
+      return isNumericType(type) || (nativeSubsetEnabled && isBooleanType(type)) || (c99SubsetEnabled && isFloatType(type));
     };
 
     // C accepts scalar conditions, including pointers to functions.
     const isConditionType = (typeName) => {
       if (!nativeSubsetEnabled) return isBooleanType(typeName);
       const type = resolveAliasType(typeName);
-      return isBooleanType(type) || isNumericType(type) || isPointerTypeName(type)
+      return isBooleanType(type) || isNumericType(type) || (c99SubsetEnabled && isFloatType(type)) || isPointerTypeName(type)
         || isFunctionPointerTypeName(type) || isNullTypeName(type);
     };
 
@@ -1855,6 +2064,9 @@
         ? node.params.map((param) => (param?.declarationKind === "array"
           ? normalizeArrayShape(param?.arrayShape, [0])
           : []))
+        : [],
+      paramIsVla: Array.isArray(node?.params)
+        ? node.params.map((param) => param?.isVla === true)
         : [],
       returnType: resolveAliasType(node?.returnType || "int"),
       intrinsic: intrinsic === true,
@@ -1947,10 +2159,10 @@
         }
         const member = layout.members[index];
         const fieldType = member.typeName;
-        if (nativeIntegerBytes(fieldType) === 8) {
+        if (!c99SubsetEnabled && nativeIntegerBytes(fieldType) === 8) {
           diagnostics.push(createDiagnostic("64-bit integer members of records are not supported yet.", field, "semantic"));
         }
-        if (!entry.isUnion || !fields.size) {
+        if (!member.flexibleArray && (!entry.isUnion || !fields.size)) {
           defaultStrings += stringDefaultCount(fieldType, structTable) * arrayShapeProduct(member.arrayShape);
         }
         if (nativeSubsetEnabled && isLargeStructTypeName(fieldType) && !isDefinedStructType(fieldType)) {
@@ -2007,9 +2219,15 @@
     });
 
     for (const routine of [...prototypes, ...functions]) {
-      if (nativeIntegerBytes(resolveAliasType(routine.returnType)) === 8 || routine.params.some(
-        param => param.declarationKind !== "array" && nativeIntegerBytes(resolveAliasType(param.valueType)) === 8)) {
-        diagnostics.push(createDiagnostic("The calling convention does not yet support passing or returning a 64-bit integer by value.", routine, "semantic"));
+      if (!c99SubsetEnabled) {
+        if (nativeIntegerBytes(resolveAliasType(routine.returnType)) === 8 || routine.params.some(
+          param => param.declarationKind !== "array" && nativeIntegerBytes(resolveAliasType(param.valueType)) === 8)) {
+          diagnostics.push(createDiagnostic("The calling convention does not yet support passing or returning a 64-bit integer by value.", routine, "semantic"));
+        }
+        if (isDoubleType(resolveAliasType(routine.returnType)) || routine.params.some(
+          param => param.declarationKind !== "array" && isDoubleType(resolveAliasType(param.valueType)))) {
+          diagnostics.push(createDiagnostic("Passing or returning a double by value is not supported yet; use a pointer.", routine, "semantic"));
+        }
       }
     }
     prototypes.forEach((prototype) => {
@@ -2085,8 +2303,18 @@
       }
 
       if (nativeIntegerBytes(resolveAliasType(expr.literalType || expr.targetType || "")) === 8) {
-        diagnostics.push(createDiagnostic("64-bit integer constant expressions are not supported in static initializers yet.", expr, "semantic"));
-        return { ok: false, kind: "int", typeName: "int", value: 0 };
+        if (!c99SubsetEnabled) {
+          diagnostics.push(createDiagnostic("64-bit integer constant expressions are not supported in static initializers yet.", expr, "semantic"));
+          return { ok: false, kind: "int", typeName: "int", value: 0 };
+        }
+        if (expr.type === "literal") {
+          const typeName = normalizeTypeName(expr.literalType || "long long");
+          return { ok: true, kind: "wide", typeName, value: expr.value | 0, lowWord: expr.value | 0, highWord: expr.highWord | 0 };
+        }
+      }
+      if (expr.type === "float_literal" && c99SubsetEnabled) {
+        const typeName = expr.floatType === "float" ? "float" : "double";
+        return { ok: true, kind: "float", typeName, value: Number(expr.value), lowWord: expr.lowWord | 0, highWord: expr.highWord | 0 };
       }
       if (expr.type === "literal") {
         const typeName = normalizeTypeName(expr.literalType || "int");
@@ -2151,9 +2379,32 @@
           }
           return { ok: true, kind: "string", typeName: "string", value: String(inner.value || "") };
         }
+        if (inner.kind === "float") {
+          if (isFloatType(targetType)) {
+            const buf = new ArrayBuffer(8);
+            const view = new DataView(buf);
+            if (targetType === "float") {
+              view.setFloat32(0, inner.value, true);
+              return { ok: true, kind: "float", typeName: "float", value: inner.value, lowWord: view.getInt32(0, true), highWord: 0 };
+            }
+            view.setFloat64(0, inner.value, true);
+            return { ok: true, kind: "float", typeName: "double", value: inner.value, lowWord: view.getInt32(0, true), highWord: view.getInt32(4, true) };
+          }
+          return { ok: true, kind: "int", typeName: targetType, value: normalizeNativeInteger(Math.trunc(inner.value), targetType) };
+        }
         if (inner.kind !== "int") {
           diagnostics.push(createDiagnostic(translateText("Cannot cast string expression to '{targetType}'.", { targetType }), expr, "semantic"));
           return { ok: false, kind: "int", typeName: "int", value: 0 };
+        }
+        if (c99SubsetEnabled && isFloatType(targetType)) {
+          const buf = new ArrayBuffer(8);
+          const view = new DataView(buf);
+          if (targetType === "float") {
+            view.setFloat32(0, inner.value, true);
+            return { ok: true, kind: "float", typeName: "float", value: inner.value, lowWord: view.getInt32(0, true), highWord: 0 };
+          }
+          view.setFloat64(0, inner.value, true);
+          return { ok: true, kind: "float", typeName: "double", value: inner.value, lowWord: view.getInt32(0, true), highWord: view.getInt32(4, true) };
         }
         return { ok: true, kind: "int", typeName: targetType, value: normalizeNativeInteger(inner.value, targetType) };
       }
@@ -2161,6 +2412,30 @@
       if (expr.type === "unary") {
         const inner = evaluateStaticExpression(expr.argument, ownerNode, evaluated, lookupObject);
         if (!inner.ok) return inner;
+        if (inner.kind === "wide") {
+          const val = (BigInt.asUintN(32, BigInt(inner.highWord)) << 32n) | BigInt.asUintN(32, BigInt(inner.lowWord));
+          let nextVal = val;
+          if (expr.operator === "-") nextVal = BigInt.asUintN(64, -val);
+          else if (expr.operator === "~") nextVal = BigInt.asUintN(64, ~val);
+          else if (expr.operator !== "+") {
+            diagnostics.push(createDiagnostic(translateText("Unary '{operator}' is not valid for 64-bit constant expression.", { operator: expr.operator }), expr, "semantic"));
+            return { ok: false, kind: "int", typeName: "int", value: 0 };
+          }
+          const lo = Number(BigInt.asIntN(32, nextVal));
+          const hi = Number(BigInt.asIntN(32, nextVal >> 32n));
+          return { ok: true, kind: "wide", typeName: inner.typeName, value: lo, lowWord: lo, highWord: hi };
+        }
+        if (inner.kind === "float" && (expr.operator === "-" || expr.operator === "+")) {
+          const value = expr.operator === "-" ? -inner.value : inner.value;
+          const buf = new ArrayBuffer(8);
+          const view = new DataView(buf);
+          if (inner.typeName === "float") {
+            view.setFloat32(0, value, true);
+            return { ok: true, kind: "float", typeName: "float", value, lowWord: view.getInt32(0, true), highWord: 0 };
+          }
+          view.setFloat64(0, value, true);
+          return { ok: true, kind: "float", typeName: "double", value, lowWord: view.getInt32(0, true), highWord: view.getInt32(4, true) };
+        }
         if (inner.kind !== "int") {
           diagnostics.push(createDiagnostic(translateText("Unary '{operator}' is not valid for string constant expression.", { operator: expr.operator }), expr, "semantic"));
           return { ok: false, kind: "int", typeName: "int", value: 0 };
@@ -2364,7 +2639,7 @@
       const isArray = globalDecl.declarationKind === "array";
       const resolvedDeclType = resolveAliasType(declarationType);
       const nativeRecord = nativeSubsetEnabled && isLargeStructTypeName(resolvedDeclType);
-      if (nativeIntegerBytes(resolvedDeclType) === 8) {
+      if (!c99SubsetEnabled && nativeIntegerBytes(resolvedDeclType) === 8) {
         diagnostics.push(createDiagnostic("64-bit integers with static storage are not supported yet.", globalDecl, "semantic"));
       }
       const elementWordSize = Math.max(1, typeWordSize(resolvedDeclType));
@@ -2379,7 +2654,7 @@
         return;
       }
       const arraySlotCount = Math.ceil(objectBytes / 4);
-      const isAggregate = isArray || (!isArray && arraySlotCount > 1);
+      const isAggregate = isArray || (!isArray && arraySlotCount > 1 && !isDoubleType(resolvedDeclType) && !(c99SubsetEnabled && nativeIntegerBytes(resolvedDeclType) === 8));
       globalDecl.arrayShape = normalizedShape;
       globalDecl.arrayLength = normalizedShape[0] || 0;
       if (!isDeclarationTypeName(resolvedDeclType)) {
@@ -2674,6 +2949,10 @@
           fn.hasWideObjects = true;
           if (nextSlot % 2) nextSlot += 1;
         }
+        if (isDoubleType(resolvedType) && kind !== "array_ref") {
+          fn.hasWideObjects = true;
+          if (nextSlot % 2) nextSlot += 1;
+        }
         const info = {
           name,
           slot: nextSlot,
@@ -2766,7 +3045,8 @@
             if (record) {
               expr.recordBytes = record.sizeBytes;
               expr.nonLvalue = true;
-            } else if (!(nativeIntegerBytes(type) === 4 || isPointerTypeName(type) || isFunctionPointerTypeName(type) || type === "string")) {
+            } else if (!(nativeIntegerBytes(type) === 4 || isPointerTypeName(type) || isFunctionPointerTypeName(type) || type === "string"
+              || (c99SubsetEnabled && (nativeIntegerBytes(type) === 8 || isDoubleType(type))))) {
               diagnostics.push(createDiagnostic(`va_arg requires a promoted word-sized integer or pointer type, got '${type}'.`, expr, "semantic"));
             }
             expr.inferredType = type;
@@ -2786,6 +3066,25 @@
             expr.inferredType = arrayPointerTypeName(expr.valueType, expr.arrayShape.slice(1));
           }
           return expr.inferredType;
+        }
+        if (expr.type === "float_literal") {
+          expr.inferredType = expr.floatType === "float" ? "float" : "double";
+          return expr.inferredType;
+        }
+        if (expr.type === "scalar_literal") {
+          const type = resolveAliasType(expr.valueType);
+          const words = nativeIntegerBytes(type) === 8 ? 2 : 1;
+          if (words === 2) fn.hasWideObjects = true;
+          if (!unevaluatedOperandDepth && !Number.isFinite(expr.slot)) {
+            if (words === 2 && nextSlot % 2) nextSlot += 1;
+            expr.slot = nextSlot;
+            expr.slotCount = words;
+            nextSlot += words;
+          }
+          bindExpr(expr.initializer);
+          expr.memoryAccessBytes = storageBytes(type);
+          expr.inferredType = type;
+          return type;
         }
         if (expr.type === "struct_literal") {
           const type = resolveAliasType(expr.valueType);
@@ -2899,6 +3198,17 @@
                 expr.baseStorage = "pointer_slot";
                 expr.baseSlot = expr.target.slot;
               }
+              const vlaSym = lookup(expr.target.name, null);
+              if (vlaSym?.vlaStrideSlots?.length > 0) {
+                expr.vlaStrideSlots = vlaSym.vlaStrideSlots;
+                expr.vlaNextStrideSlots = vlaSym.vlaStrideSlots.slice(1);
+                expr.vlaElementBytes = vlaSym.vlaElementBytes;
+                expr.vlaElementType = vlaSym.vlaElementType;
+                expr.asArrayReference = true;
+                expr.symbolKind = "pointer";
+                expr.inferredType = pointerTypeName(vlaSym.vlaElementType, 1);
+                return expr.inferredType;
+              }
             } else if (expr.target.storage === "global") {
               expr.baseStorage = "global";
               expr.baseLabel = expr.target.globalLabel;
@@ -2906,6 +3216,16 @@
               expr.baseStorage = "local";
               expr.baseSlot = expr.target.slot;
             }
+          } else if (expr.target?.type === "index" && Array.isArray(expr.target.vlaNextStrideSlots) && expr.target.vlaNextStrideSlots.length > 0) {
+            expr.baseStorage = "computed_pointer";
+            expr.vlaStrideSlots = expr.target.vlaNextStrideSlots;
+            expr.vlaNextStrideSlots = expr.target.vlaNextStrideSlots.slice(1);
+            expr.vlaElementBytes = expr.target.vlaElementBytes;
+            expr.vlaElementType = expr.target.vlaElementType;
+            expr.asArrayReference = true;
+            expr.symbolKind = "pointer";
+            expr.inferredType = pointerTypeName(expr.target.vlaElementType, 1);
+            return expr.inferredType;
           } else if (pointerTarget) {
             expr.baseIsConst = expr.target?.baseIsConst === true;
             expr.baseStorage = "computed_pointer";
@@ -2955,8 +3275,9 @@
               : normalizeTypeName(targetType || expr.target.inferredType || "int");
             expr.memoryAccessBytes = storageBytes(targetResolvedType);
             const bound = Number.isFinite(targetShape[0]) ? (targetShape[0] | 0) : 0;
-            if (bound > 0) expr.boundLength = bound;
-            if (!bound && Number.isFinite(expr.target?.boundSlot)) expr.boundSlot = expr.target.boundSlot | 0;
+            const skipVlaParamBound = c99SubsetEnabled && expr.target?.type === "identifier" && lookup(expr.target.name, null)?.isVlaParam === true;
+            if (bound > 0 && !skipVlaParamBound) expr.boundLength = bound;
+            if (!bound && !skipVlaParamBound && Number.isFinite(expr.target?.boundSlot)) expr.boundSlot = expr.target.boundSlot | 0;
           }
           expr.structAddress = nativeSubsetEnabled && !nextShape.length && isLargeStructTypeName(expr.inferredType);
           return expr.inferredType;
@@ -2985,7 +3306,17 @@
             if (expr.operand.type === "identifier" && expr.operand.symbolKind === "array_ref") {
               // An array parameter is adjusted to a pointer in its declaration.
               measuredType = pointerTypeName(measuredType, 1);
-            } else if (shape.length) {
+            } else if (expr.operand.type === "identifier") {
+              const vlaSymbol = lookup(expr.operand.name, null);
+              if (vlaSymbol?.isVla) {
+                expr.vlaLengthSlot = vlaSymbol.vlaLengthSlot;
+                expr.vlaElementBytes = vlaSymbol.vlaElementBytes;
+                expr.sizeofBytes = vlaSymbol.vlaElementBytes;
+                expr.inferredType = "unsigned int";
+                return expr.inferredType;
+              }
+            }
+            if (!expr.vlaLengthSlot && shape.length) {
               if (shape[0] === 0 && expr.operand.symbolKind === "array") {
                 diagnostics.push(createDiagnostic("sizeof requires a complete array type.", expr, "semantic"));
               }
@@ -3105,7 +3436,8 @@
             expr.symbolKind = "array";
             expr.arrayShape = fieldInfo.arrayShape;
             expr.elementWordSize = typeWordSize(fieldInfo.typeName);
-            expr.boundLength = fieldInfo.arrayShape[0];
+            expr.boundLength = fieldInfo.flexibleArray ? 0 : fieldInfo.arrayShape[0];
+            expr.flexibleArray = fieldInfo.flexibleArray === true;
             expr.baseIsConst = expr.isConst;
             expr.asArrayReference = true;
             if (!exprOptions.allowArrayReference) {
@@ -3166,7 +3498,7 @@
               expr.inferredType = pointerTypeName(elementType, 1);
               expr.symbolKind = "pointer";
               return expr.inferredType;
-            } else if (expr.argument?.type === "member" || expr.argument?.type === "struct_literal") {
+            } else if (expr.argument?.type === "member" || expr.argument?.type === "struct_literal" || expr.argument?.type === "scalar_literal") {
               const fieldType = argType;
               if (expr.argument.symbolKind === "array") diagnostics.push(createDiagnostic("Taking the address of a whole array requires a pointer-to-array type.", expr, "semantic"));
               if (expr.argument.nonLvalue) diagnostics.push(createDiagnostic("Unary '&' requires an lvalue expression.", expr, "semantic"));
@@ -3189,10 +3521,30 @@
             return "int";
           }
           if (expr.operator === "-" || expr.operator === "+") {
+            if (c99SubsetEnabled && isComplexTypeName(argType)) {
+              const resolvedArg = resolveAliasType(argType);
+              if (expr.operator === "+") {
+                const inner = expr.argument;
+                Object.keys(expr).forEach((k) => { delete expr[k]; });
+                Object.assign(expr, inner);
+                return resolvedArg;
+              } else {
+                const callee = resolvedArg === "struct __wm_cdouble" ? "__wm_cneg_d" : "__wm_cneg_f";
+                const arg = expr.argument;
+                const line = expr.line;
+                const column = expr.column;
+                Object.keys(expr).forEach((k) => { delete expr[k]; });
+                Object.assign(expr, { type: "call", callee, args: [arg], line, column });
+                return bindExpr(expr);
+              }
+            }
             if (!isArithmeticOperand(argType)) {
               diagnostics.push(createDiagnostic(translateText("Unary '{operator}' requires int or char expression.", { operator: expr.operator }), expr, "semantic"));
             }
-            expr.inferredType = nativeSubsetEnabled ? promotedIntegerType(resolveAliasType(argType)) : "int";
+            const resolvedArg = resolveAliasType(argType);
+            expr.inferredType = (c99SubsetEnabled && isFloatType(resolvedArg))
+              ? resolvedArg
+              : (nativeSubsetEnabled ? promotedIntegerType(resolvedArg) : "int");
             return expr.inferredType;
           }
           if (expr.operator === "~") {
@@ -3243,6 +3595,40 @@
         if (expr.type === "cast") {
           const targetType = resolveAliasType(expr.targetType || "int");
           const sourceType = bindExpr(expr.expression);
+          if (c99SubsetEnabled && isComplexTypeName(targetType) && !isComplexTypeName(sourceType)
+            && (isFloatType(sourceType) || isNumericType(sourceType) || sourceType === "bool")) {
+            const wrapped = makeComplexCoerceNode(expr.expression, targetType, sourceType);
+            Object.keys(expr).forEach((k) => { delete expr[k]; });
+            Object.assign(expr, wrapped);
+            return bindExpr(expr);
+          }
+          if (c99SubsetEnabled && isComplexTypeName(targetType) && isComplexTypeName(sourceType)) {
+            if (targetType === sourceType) {
+              const inner = expr.expression;
+              Object.keys(expr).forEach((k) => { delete expr[k]; });
+              Object.assign(expr, inner);
+              return targetType;
+            }
+            const wrapped = makeComplexCoerceNode(expr.expression, targetType, sourceType);
+            Object.keys(expr).forEach((k) => { delete expr[k]; });
+            Object.assign(expr, wrapped);
+            return bindExpr(expr);
+          }
+          if (c99SubsetEnabled && isComplexTypeName(sourceType) && (isFloatType(targetType) || isNumericType(targetType) || targetType === "bool")) {
+            const reMember = {
+              type: "member",
+              target: expr.expression,
+              field: "re",
+              viaPointer: false,
+              line: expr.line,
+              column: expr.column
+            };
+            expr.expression = reMember;
+            bindExpr(reMember);
+            expr.targetType = targetType;
+            expr.inferredType = targetType;
+            return targetType;
+          }
           if (nativeSubsetEnabled && (isLargeStructTypeName(targetType) || isLargeStructTypeName(sourceType))) {
             diagnostics.push(createDiagnostic("C casts require scalar types.", expr, "semantic"));
           } else if (targetType === "string") {
@@ -3256,19 +3642,21 @@
               expr.voidPointerCast = null;
             } else if (!acceptsNullPointer(targetType, sourceType, expr.expression) && !isObjectPointerTypeName(sourceType)) {
               diagnostics.push(createDiagnostic("Cast to void* requires object pointer or NULL expression.", expr, "semantic"));
-            } else if (isObjectPointerTypeName(sourceType) && exprOptions.skipVoidTagBoxing !== true) {
+            } else if (isObjectPointerTypeName(sourceType) && exprOptions.skipVoidTagBoxing !== true && !c99SubsetEnabled) {
               expr.voidPointerCast = {
                 mode: "box",
                 tagType: resolveAliasType(sourceType),
                 tagId: runtimeVoidTagId(resolveAliasType(sourceType))
               };
             }
-          } else if (sourceType === "void*" && isObjectPointerTypeName(targetType)) {
+          } else if (sourceType === "void*" && isObjectPointerTypeName(targetType) && !c99SubsetEnabled) {
             expr.voidPointerCast = {
               mode: "unwrap",
               tagType: resolveAliasType(targetType),
               tagId: runtimeVoidTagId(resolveAliasType(targetType))
             };
+          } else if (sourceType === "void*" && isObjectPointerTypeName(targetType) && c99SubsetEnabled) {
+            expr.voidPointerCast = null;
           } else if (sourceType === "void*" && !isObjectPointerTypeName(targetType)) {
             diagnostics.push(createDiagnostic(translateText("Cannot cast void* to '{targetType}'.", { targetType }), expr, "semantic"));
           }
@@ -3319,7 +3707,7 @@
             } else if (expr.target.nonLvalue || expr.target.symbolKind === "array") {
               diagnostics.push(createDiagnostic("Assignment requires a modifiable struct member.", expr.target, "semantic"));
             }
-          } else if (expr.target?.type === "struct_literal") {
+          } else if (expr.target?.type === "struct_literal" || expr.target?.type === "scalar_literal") {
             targetType = bindExpr(expr.target);
             if (expr.target.isConst) diagnostics.push(createDiagnostic("Cannot assign to const compound literal.", expr.target, "semantic"));
           } else if (expr.target?.type === "unary" && expr.target.operator === "*") {
@@ -3350,6 +3738,13 @@
             ));
           }
           if (assignmentOperator === "=") {
+            if (c99SubsetEnabled && isComplexTypeName(targetType) && resolveAliasType(targetType) !== resolveAliasType(valueType)) {
+              const wrapped = makeComplexCoerceNode(expr.value, targetType, valueType);
+              if (wrapped !== expr.value) {
+                expr.value = wrapped;
+                bindExpr(expr.value);
+              }
+            }
             expr.value = convertNativeScalar(expr.value, targetType, valueType);
             if (!typeCompatibleProfile(targetType, valueType, expr.value)) {
               diagnostics.push(createDiagnostic(
@@ -3364,16 +3759,23 @@
               diagnostics.push(createDiagnostic(translateText("Unsupported assignment operator '{assignmentOperator}'.", { assignmentOperator }), expr, "semantic"));
             }
             if (["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"].includes(reducedOperator)) {
-              const compoundTargetOk = isArithmeticOperand(targetType);
-              const compoundValueOk = isArithmeticOperand(valueType);
-              const arithmeticType = integerOperationType(reducedOperator, resolveAliasType(targetType), resolveAliasType(valueType));
-              expr.unsignedOperation = nativeSubsetEnabled && arithmeticType.startsWith("unsigned");
-              if (!compoundTargetOk || !compoundValueOk) {
-                diagnostics.push(createDiagnostic(
-                  translateText("Operator '{assignmentOperator}' requires int/char operands.", { assignmentOperator }),
-                  expr,
-                  "semantic"
-                ));
+              const isPtrAddSub = c99SubsetEnabled && (reducedOperator === "+" || reducedOperator === "-")
+                && isPointerTypeName(resolveAliasType(targetType)) && isNumericType(resolveAliasType(valueType));
+              if (isPtrAddSub) {
+                expr.pointerArithmeticBytes = pointerElementAccessBytes(resolveAliasType(targetType));
+                expr.unsignedOperation = false;
+              } else {
+                const compoundTargetOk = isArithmeticOperand(targetType);
+                const compoundValueOk = isArithmeticOperand(valueType);
+                const arithmeticType = integerOperationType(reducedOperator, resolveAliasType(targetType), resolveAliasType(valueType));
+                expr.unsignedOperation = nativeSubsetEnabled && arithmeticType.startsWith("unsigned");
+                if (!compoundTargetOk || !compoundValueOk) {
+                  diagnostics.push(createDiagnostic(
+                    translateText("Operator '{assignmentOperator}' requires int/char operands.", { assignmentOperator }),
+                    expr,
+                    "semantic"
+                  ));
+                }
               }
             }
           }
@@ -3438,7 +3840,8 @@
           const resolvedTargetType = resolveAliasType(targetType);
           const pointerUpdateAllowed = isPointerTypeName(resolvedTargetType);
           const updateToBool = nativeSubsetEnabled && resolvedTargetType === "bool";
-          if (!isNumericType(targetType) && !pointerUpdateAllowed && !updateToBool) {
+          const updateToFloat = c99SubsetEnabled && isFloatType(resolvedTargetType);
+          if (!isNumericType(targetType) && !pointerUpdateAllowed && !updateToBool && !updateToFloat) {
             diagnostics.push(createDiagnostic(translateText("Operator '{updateOperator}' requires int/char or pointer target.", { updateOperator }), expr, "semantic"));
           }
           expr.operator = updateOperator === "--" ? "--" : "++";
@@ -3455,14 +3858,44 @@
           const rightType = bindExpr(expr.right);
           const resolvedLeftType = resolveAliasType(leftType);
           const resolvedRightType = resolveAliasType(rightType);
+          if (c99SubsetEnabled && (isComplexTypeName(resolvedLeftType) || isComplexTypeName(resolvedRightType))
+            && ["+", "-", "*", "/", "==", "!="].includes(expr.operator)) {
+            const targetComplex = promoteComplexPairType(resolvedLeftType, resolvedRightType);
+            const suffix = targetComplex === "struct __wm_cdouble" ? "d" : "f";
+            const leftArg = makeComplexCoerceNode(expr.left, targetComplex, resolvedLeftType);
+            const rightArg = makeComplexCoerceNode(expr.right, targetComplex, resolvedRightType);
+            const opMap = {
+              "+": `__wm_cadd_${suffix}`,
+              "-": `__wm_csub_${suffix}`,
+              "*": `__wm_cmul_${suffix}`,
+              "/": `__wm_cdiv_${suffix}`,
+              "==": `__wm_ceq_${suffix}`,
+              "!=": `__wm_ceq_${suffix}`
+            };
+            const isNeq = expr.operator === "!=";
+            const line = expr.line;
+            const column = expr.column;
+            const callNode = { type: "call", callee: opMap[expr.operator], args: [leftArg, rightArg], line, column };
+            Object.keys(expr).forEach((k) => { delete expr[k]; });
+            if (isNeq) {
+              Object.assign(expr, { type: "unary", operator: "!", argument: callNode, line, column });
+            } else {
+              Object.assign(expr, callNode);
+            }
+            return bindExpr(expr);
+          }
           const leftPointer = isPointerTypeName(resolvedLeftType);
           const rightPointer = isPointerTypeName(resolvedRightType);
           const compatibleObjectPointers = nativeSubsetEnabled && leftPointer && rightPointer
             && !isVoidPointerTypeName(resolvedLeftType) && sameDeclaredType(resolvedLeftType, resolvedRightType);
           const leftNumeric = isArithmeticOperand(leftType);
           const rightNumeric = isArithmeticOperand(rightType);
-          const arithmeticType = nativeSubsetEnabled ? integerOperationType(expr.operator, resolvedLeftType, resolvedRightType) : "int";
-          expr.unsignedOperation = arithmeticType.startsWith("unsigned");
+          const floatOp = c99SubsetEnabled && (isFloatType(resolvedLeftType) || isFloatType(resolvedRightType));
+          const arithmeticType = floatOp
+            ? usualArithmeticType(resolvedLeftType, resolvedRightType, true)
+            : (nativeSubsetEnabled ? integerOperationType(expr.operator, resolvedLeftType, resolvedRightType) : "int");
+          expr.unsignedOperation = !floatOp && arithmeticType.startsWith("unsigned");
+          expr.floatOperationType = floatOp ? arithmeticType : null;
           if (expr.operator === "&&" || expr.operator === "||") {
             if (!isConditionType(leftType) || !isConditionType(rightType)) {
               diagnostics.push(createDiagnostic(translateText("Operator '{operator}' requires bool operands.", { operator: expr.operator }), expr, "semantic"));
@@ -3502,7 +3935,7 @@
             return arithmeticType;
           }
           if (["&", "|", "^", "<<", ">>"].includes(expr.operator)) {
-            if (!isArithmeticOperand(leftType) || !isArithmeticOperand(rightType)) {
+            if (floatOp || !isArithmeticOperand(leftType) || !isArithmeticOperand(rightType)) {
               diagnostics.push(createDiagnostic(translateText("Operator '{operator}' requires int/char operands.", { operator: expr.operator }), expr, "semantic"));
             }
             expr.inferredType = arithmeticType;
@@ -3555,7 +3988,7 @@
           // C11 6.5.15: the arithmetic operands undergo integer promotions
           // regardless of which branch executes, including two char operands.
           if (nativeSubsetEnabled && isArithmeticOperand(trueType) && isArithmeticOperand(falseType)) {
-            expr.inferredType = usualIntegerType(resolveAliasType(trueType), resolveAliasType(falseType));
+            expr.inferredType = usualArithmeticType(resolveAliasType(trueType), resolveAliasType(falseType), c99SubsetEnabled);
             return expr.inferredType;
           }
           const falseConvertsToTrue = typeCompatibleProfile(trueType, falseType, expr.whenFalse);
@@ -3763,6 +4196,16 @@
             const result = abiRecord(signature.returnType);
             const records = args.map((arg, i) => expectedParamKinds[i] === "array"
               ? null : abiRecord(resolveAliasType(expectedParamTypes[i] || argTypes[i])));
+            const isWideType = t => nativeIntegerBytes(t) === 8 || isDoubleType(t);
+            const wideParamTypes = args.map((arg, i) => expectedParamKinds[i] === "array"
+              ? null : resolveAliasType(expectedParamTypes[i] || argTypes[i]));
+            const needsWideCall = c99SubsetEnabled && !result && !records.some(Boolean)
+              && (isWideType(resolveAliasType(signature.returnType)) || wideParamTypes.some(t => t && isWideType(t)));
+            if (needsWideCall) {
+              expr.hasWideArgs = true;
+              expr.wideParamTypes = wideParamTypes;
+              expr.argumentWords = wideParamTypes.reduce((count, t) => count + (t && isWideType(t) ? 2 : 1), 0);
+            }
             if (result || records.some(Boolean)) {
               expr.recordArguments = records;
               if (result) {
@@ -3772,7 +4215,11 @@
                   nextSlot += Math.ceil(result.sizeBytes / 4);
                 }
               }
-              const words = records.reduce((count, record) => count + (record ? Math.ceil(record.sizeBytes / 4) : 1), result ? 1 : 0);
+              const words = records.reduce((count, record, i) => {
+                if (record) return count + Math.ceil(record.sizeBytes / 4);
+                const t = wideParamTypes[i];
+                return count + (t && isWideType(t) ? 2 : 1);
+              }, result ? 1 : 0);
               expr.argumentWords = words;
               if (Math.ceil(words / 2) * 8 > MAX_O32_BYTES) {
                 diagnostics.push(createDiagnostic("Argument area exceeds the supported o32 size.", expr, "semantic"));
@@ -3782,9 +4229,29 @@
           if (signature.variadic && !signature.intrinsic) {
             for (let i = signature.params; i < args.length; i++) {
               const type = resolveAliasType(argTypes[i]);
-              if (nativeIntegerBytes(type) === 8) {
+              if (nativeIntegerBytes(type) === 8 && !c99SubsetEnabled) {
                 diagnostics.push(createDiagnostic("The calling convention does not yet support 64-bit variadic arguments.", args[i], "semantic"));
-              } else if (isArithmeticOperand(type)) {
+              } else if (c99SubsetEnabled && type === "float") {
+                // C99 §6.5.2.2p6: default argument promotions convert float to double.
+                const argument = args[i];
+                args[i] = { type: "cast", targetType: "double", inferredType: "double",
+                  expression: argument, line: argument.line, column: argument.column };
+                argTypes[i] = "double";
+                expr.hasWideArgs = true;
+                if (Array.isArray(expr.wideParamTypes)) expr.wideParamTypes[i] = "double";
+                else {
+                  expr.wideParamTypes = args.map((a, idx) => expectedParamKinds[idx] === "array"
+                    ? null : resolveAliasType(expectedParamTypes[idx] || argTypes[idx]));
+                  expr.wideParamTypes[i] = "double";
+                }
+              } else if (c99SubsetEnabled && (nativeIntegerBytes(type) === 8 || isDoubleType(type))) {
+                expr.hasWideArgs = true;
+                if (!Array.isArray(expr.wideParamTypes)) {
+                  expr.wideParamTypes = args.map((a, idx) => expectedParamKinds[idx] === "array"
+                    ? null : resolveAliasType(expectedParamTypes[idx] || argTypes[idx]));
+                }
+                expr.wideParamTypes[i] = type;
+              } else if (isArithmeticOperand(type) && !isFloatType(type)) {
                 const promoted = promotedIntegerType(type);
                 if (promoted !== type) {
                   const argument = args[i];
@@ -3807,9 +4274,22 @@
             if (expectedKind === "array") {
               const actualKind = String(argNode?.symbolKind || "");
               const isArrayLike = actualKind === "array" || actualKind === "array_ref";
+              const isVlaTarget = c99SubsetEnabled && signature.paramIsVla?.[i] === true;
+              const isVlaSource = isVlaTarget && isPointerTypeName(resolveAliasType(actual));
               const expectedElementType = Array.isArray(expected)
                 ? normalizeTypeName(expected[0] || "int")
                 : normalizeTypeName(expected);
+              if (isVlaSource) {
+                const elemFromPtr = dereferenceTypeName(resolveAliasType(actual));
+                if (!sameDeclaredType(expectedElementType, elemFromPtr)) {
+                  diagnostics.push(createDiagnostic(
+                    translateText("Argument {index} of '{callee}' expects '{expectedElementType}[]', got '{actual}[]'.", { index: i + 1, callee: expr.callee, expectedElementType, actual }),
+                    argNode,
+                    "semantic"
+                  ));
+                }
+                continue;
+              }
               if (!isArrayLike) {
                 diagnostics.push(createDiagnostic(
                   translateText("Argument {index} of '{callee}' must be an array reference.", { index: i + 1, callee: expr.callee }),
@@ -3822,7 +4302,7 @@
                   argNode,
                   "semantic"
                 ));
-              } else {
+              } else if (!isVlaTarget) {
                 const expectedShape = normalizeArrayShape(expectedParamArrayShapes[i], []);
                 const actualShape = normalizeArrayShape(argNode?.arrayShape || argNode?.remainingShape, []);
                 if (expectedShape.length && actualShape.length
@@ -3867,7 +4347,14 @@
                 "semantic"
               ));
             } else if (expectedKind === "scalar") {
-              args[i] = convertNativeScalar(argNode, expected, actual);
+              if (c99SubsetEnabled && isComplexTypeName(expected) && resolveAliasType(expected) !== resolveAliasType(actual)) {
+                const wrapped = makeComplexCoerceNode(argNode, expected, actual);
+                if (wrapped !== argNode) {
+                  args[i] = wrapped;
+                  bindExpr(args[i]);
+                }
+              }
+              args[i] = convertNativeScalar(args[i], expected, actual);
             }
           }
           if (signature.variadic === true && signature.intrinsic === true
@@ -3880,7 +4367,9 @@
                 "semantic"
               ));
             } else {
-              const parsedFormat = parsePrintfFormatSpecifiers(formatArg.value || "");
+              const parsedFormat = c99SubsetEnabled
+                ? parsePrintfFormatSpecifiersC99(formatArg.value || "")
+                : parsePrintfFormatSpecifiers(formatArg.value || "");
               if (!parsedFormat.ok) {
                 diagnostics.push(createDiagnostic(parsedFormat.message, formatArg, "semantic"));
               } else {
@@ -3894,15 +4383,27 @@
                   ));
                 } else {
                   for (let i = 0; i < expectedSpecs.length; i += 1) {
+                    const specCode = expectedSpecs[i]?.code || "";
                     const expectedType = normalizeTypeName(expectedSpecs[i]?.expectedType || "int");
                     const actualType = normalizeTypeName(argTypes[i + 1] || "int");
-                    if (!typeCompatibleProfile(expectedType, actualType)) {
+                    const resolvedActual = resolveAliasType(actualType);
+                    const pointerOk = specCode === "p" && (
+                      isPointerTypeName(resolvedActual)
+                      || isFunctionPointerTypeName(resolvedActual)
+                      || isNullTypeName(resolvedActual)
+                      || resolvedActual === "string"
+                      || (acceptsNullPointer("void*", resolvedActual, args[i + 1]))
+                    );
+                    if (!pointerOk && !typeCompatibleProfile(expectedType, actualType, args[i + 1])) {
                       diagnostics.push(createDiagnostic(
                         translateText("Format argument {index} of '{callee}' expects '{expectedType}', got '{actualType}'.", { index: i + 1, callee: expr.callee, expectedType, actualType }),
                         args[i + 1] || expr,
                         "semantic"
                       ));
                     }
+                  }
+                  if (c99SubsetEnabled) {
+                    expr._printfArgTypes = expectedSpecs.map((spec) => normalizeTypeName(spec?.expectedType || "int"));
                   }
                 }
               }
@@ -3952,6 +4453,48 @@
             ));
           }
           const isArray = stmt.declarationKind === "array";
+          if (stmt.isVla) {
+            const dimExprs = Array.isArray(stmt.vlaDimExprs) && stmt.vlaDimExprs.length
+              ? stmt.vlaDimExprs
+              : (stmt.colsExpr ? [stmt.lengthExpr, stmt.colsExpr] : [stmt.lengthExpr]);
+            for (const dimExpr of dimExprs) {
+              if (!dimExpr) continue;
+              const dimType = bindExpr(dimExpr);
+              if (!isArithmeticOperand(dimType)) {
+                diagnostics.push(createDiagnostic("Variable-length array size must have an integer type.", dimExpr, "semantic"));
+              }
+            }
+            const ptrType = pointerTypeName(resolvedDeclType, 1);
+            const symbol = declare(stmt.name, stmt, 1, "pointer", ptrType, stmt.isConst === true, null);
+            if (symbol) {
+              const dimSlots = dimExprs.map(() => {
+                const s = nextSlot;
+                if (!unevaluatedOperandDepth) nextSlot += 1;
+                return s;
+              });
+              symbol.isVla = true;
+              symbol.vlaElementBytes = storageBytes(resolvedDeclType);
+              symbol.vlaElementType = resolvedDeclType;
+              symbol.vlaLengthSlot = dimSlots[0];
+              symbol.vlaDimSlots = dimSlots;
+              if (dimSlots.length >= 2) {
+                symbol.isVla2D = true;
+                symbol.vlaColsSlot = dimSlots[1];
+                symbol.vlaStrideSlots = dimSlots.slice(1);
+                stmt.vlaColsSlot = dimSlots[1];
+                stmt.vlaStrideSlots = symbol.vlaStrideSlots;
+              }
+              stmt.vlaDimExprs = dimExprs;
+              stmt.vlaDimSlots = dimSlots;
+              stmt.slot = symbol.slot;
+              stmt.vlaSlot = symbol.slot;
+              stmt.vlaLengthSlot = symbol.vlaLengthSlot;
+              stmt.vlaElementBytes = symbol.vlaElementBytes;
+              stmt.symbolKind = "pointer";
+              stmt.valueType = ptrType;
+            }
+            return;
+          }
           const nativeStruct = nativeSubsetEnabled && !isArray && isLargeStructTypeName(resolvedDeclType);
           if (nativeSubsetEnabled && isLargeStructTypeName(resolvedDeclType) && !isDefinedStructType(resolvedDeclType)) {
             diagnostics.push(createDiagnostic(`Variable '${stmt.name}' has incomplete type '${resolvedDeclType}'.`, stmt, "semantic"));
@@ -3977,7 +4520,7 @@
             diagnostics.push(createDiagnostic("Stack frame exceeds the supported o32 size.", stmt, "semantic"));
             return;
           }
-          const isAggregate = isArray || (slotCount > 1 && nativeIntegerBytes(resolvedDeclType) !== 8);
+          const isAggregate = isArray || (slotCount > 1 && nativeIntegerBytes(resolvedDeclType) !== 8 && !isDoubleType(resolvedDeclType));
           stmt.arrayShape = normalizedShape;
           stmt.arrayLength = normalizedShape[0] || 0;
           if (requiresS4SubsetType(resolvedDeclType) && activeSubsetLevel < subsetLevel("C0-S4")) {
@@ -4017,6 +4560,11 @@
           }
           if (stmt.initializer) {
             if (nativeStruct && isDefinedStructType(resolvedDeclType)) {
+              if (c99SubsetEnabled && isComplexTypeName(resolvedDeclType) && stmt.initializer.type !== "array_initializer") {
+                const initType = bindExpr(stmt.initializer);
+                const wrapped = makeComplexCoerceNode(stmt.initializer, resolvedDeclType, initType);
+                if (wrapped !== stmt.initializer) stmt.initializer = wrapped;
+              }
               stmt._structInit = bindRecordInitializer(resolvedDeclType, stmt.initializer, 0, bindLocalRecordLeaf);
             } else if (isArray && nativeSubsetEnabled && isDefinedStructType(resolvedDeclType)) {
               stmt._structInit = bindRecordArray(resolvedDeclType, stmt.initializer, 0, bindLocalRecordLeaf, normalizedShape, stmt.name);
@@ -4092,6 +4640,13 @@
           }
           if (stmt.expression) {
             const returnedType = bindExpr(stmt.expression, { constPointerTarget: fn.returnIsConst && isPointerTypeName(fnReturnType) });
+            if (c99SubsetEnabled && isComplexTypeName(fnReturnType) && resolveAliasType(fnReturnType) !== resolveAliasType(returnedType)) {
+              const wrapped = makeComplexCoerceNode(stmt.expression, fnReturnType, returnedType);
+              if (wrapped !== stmt.expression) {
+                stmt.expression = wrapped;
+                bindExpr(stmt.expression);
+              }
+            }
             stmt.expression = convertNativeScalar(stmt.expression, fnReturnType, returnedType);
             if (fnReturnType !== "void" && !typeCompatibleProfile(fnReturnType, returnedType, stmt.expression)) {
               diagnostics.push(createDiagnostic(
@@ -4307,7 +4862,14 @@
           ));
         }
         const record = param.declarationKind !== "array" && abiRecord(paramType);
+        const wideScalar = c99SubsetEnabled && !record && param.declarationKind !== "array"
+          && (nativeIntegerBytes(paramType) === 8 || isDoubleType(paramType));
         if (record) param.recordLayout = record;
+        if (wideScalar) {
+          param.isWideScalar = true;
+          fn.hasWideAbi = true;
+          fn.hasWideObjects = true;
+        }
         if (!record && param.declarationKind !== "array" && isLargeStructTypeName(paramType)) {
           diagnostics.push(createDiagnostic(
             nativeSubsetEnabled ? `Parameter '${param.name}' requires complete type '${paramType}'.`
@@ -4332,7 +4894,7 @@
         const symbol = declare(
           param.name,
           param,
-          record ? Math.ceil(record.sizeBytes / 4) : 1,
+          record ? Math.ceil(record.sizeBytes / 4) : (wideScalar ? 2 : 1),
           paramKind === "array"
             ? "array_ref"
             : (isPointerTypeName(paramType) ? "pointer" : (isLargeStructTypeName(paramType) ? "struct" : "scalar")),
@@ -4342,6 +4904,34 @@
         );
         if (symbol) {
           param.slot = symbol.slot;
+          if (c99SubsetEnabled && param.isVla) {
+            symbol.isVlaParam = true;
+          }
+          if (c99SubsetEnabled && param.isVla && Array.isArray(param.vlaDimExprs) && param.vlaDimExprs.length >= 2) {
+            const innerExprs = param.vlaDimExprs.slice(1);
+            const strideSlots = [];
+            for (const dimExpr of innerExprs) {
+              if (!dimExpr) {
+                diagnostics.push(createDiagnostic("VLA parameter requires explicit inner dimension expressions.", param, "semantic"));
+                strideSlots.push(nextSlot++);
+                continue;
+              }
+              const dimType = bindExpr(dimExpr);
+              if (!isNumericType(dimType)) {
+                diagnostics.push(createDiagnostic("Variable-length array size must have an integer type.", dimExpr, "semantic"));
+              }
+              strideSlots.push(nextSlot++);
+            }
+            symbol.isVla = true;
+            symbol.isVlaParam = true;
+            symbol.isVla2D = true;
+            symbol.vlaElementType = paramType;
+            symbol.vlaElementBytes = storageBytes(paramType);
+            symbol.vlaStrideSlots = strideSlots;
+            symbol.vlaColsSlot = strideSlots[0];
+            param.vlaStrideExprs = innerExprs;
+            param.vlaStrideSlots = strideSlots;
+          }
           param.valueType = symbol.typeName;
           param.isConst = symbol.isConst === true;
           param.symbolKind = symbol.kind;
@@ -4740,7 +5330,7 @@
     ...phaseContext,
     COMPOUND_ASSIGN_TO_BINARY, VOID_PTR_TAG_MAGIC, isPointerTypeName, isFunctionPointerTypeName,
     isStructTypeName, aggregateTagName, collectStringDefaultWordOffsets, normalizeParamKind, pointerBound,
-    walkNode, containsRoutineCall, frameSizeBytes
+    walkNode, containsRoutineCall, frameSizeBytes, isFloatType, isDoubleType
   });
 
   function compile(sourceText, options = {}) {
@@ -4789,8 +5379,9 @@
         origin.unit.lines
       );
     };
-    const native = subset === "C1-NATIVE";
-    const tokenized = tokenize(preprocessed.source, { native });
+    const native = isNativeSubset(subset);
+    const c99 = isC99Subset(subset);
+    const tokenized = tokenize(preprocessed.source, { native, c99 });
     if (tokenized.diagnostics.length) {
       return {
         ok: false,
@@ -4806,8 +5397,41 @@
       };
     }
 
-    const parser = createParser(tokenized.tokens, { native });
+    const parser = createParser(tokenized.tokens, { native, c99 });
     const ast = parser.parseProgram();
+    if (c99 && !parser.diagnostics.length && /\b(?:_Complex|_Imaginary|__wm_c(?:double|float))\b/.test(preprocessed.source)) {
+      const COMPLEX_RUNTIME_C = `
+struct __wm_cdouble { double re; double im; };
+struct __wm_cfloat { float re; float im; };
+static inline struct __wm_cdouble __wm_cfrom_d(double r) { struct __wm_cdouble z = { r, 0.0 }; return z; }
+static inline struct __wm_cfloat __wm_cfrom_f(float r) { struct __wm_cfloat z = { r, 0.0f }; return z; }
+static inline struct __wm_cdouble __wm_cf_to_cd(struct __wm_cfloat a) { struct __wm_cdouble z = { (double)a.re, (double)a.im }; return z; }
+static inline struct __wm_cfloat __wm_cd_to_cf(struct __wm_cdouble a) { struct __wm_cfloat z = { (float)a.re, (float)a.im }; return z; }
+static inline struct __wm_cdouble __wm_cneg_d(struct __wm_cdouble a) { struct __wm_cdouble z = { -a.re, -a.im }; return z; }
+static inline struct __wm_cfloat __wm_cneg_f(struct __wm_cfloat a) { struct __wm_cfloat z = { -a.re, -a.im }; return z; }
+static inline struct __wm_cdouble __wm_cadd_d(struct __wm_cdouble a, struct __wm_cdouble b) { struct __wm_cdouble z = { a.re + b.re, a.im + b.im }; return z; }
+static inline struct __wm_cdouble __wm_csub_d(struct __wm_cdouble a, struct __wm_cdouble b) { struct __wm_cdouble z = { a.re - b.re, a.im - b.im }; return z; }
+static inline struct __wm_cdouble __wm_cmul_d(struct __wm_cdouble a, struct __wm_cdouble b) { struct __wm_cdouble z = { a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re }; return z; }
+static inline struct __wm_cdouble __wm_cdiv_d(struct __wm_cdouble a, struct __wm_cdouble b) { double d = b.re * b.re + b.im * b.im; struct __wm_cdouble z = { (a.re * b.re + a.im * b.im) / d, (a.im * b.re - a.re * b.im) / d }; return z; }
+static inline int __wm_ceq_d(struct __wm_cdouble a, struct __wm_cdouble b) { return a.re == b.re && a.im == b.im; }
+static inline struct __wm_cfloat __wm_cadd_f(struct __wm_cfloat a, struct __wm_cfloat b) { struct __wm_cfloat z = { a.re + b.re, a.im + b.im }; return z; }
+static inline struct __wm_cfloat __wm_csub_f(struct __wm_cfloat a, struct __wm_cfloat b) { struct __wm_cfloat z = { a.re - b.re, a.im - b.im }; return z; }
+static inline struct __wm_cfloat __wm_cmul_f(struct __wm_cfloat a, struct __wm_cfloat b) { struct __wm_cfloat z = { a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re }; return z; }
+static inline struct __wm_cfloat __wm_cdiv_f(struct __wm_cfloat a, struct __wm_cfloat b) { float d = b.re * b.re + b.im * b.im; struct __wm_cfloat z = { (a.re * b.re + a.im * b.im) / d, (a.im * b.re - a.re * b.im) / d }; return z; }
+static inline int __wm_ceq_f(struct __wm_cfloat a, struct __wm_cfloat b) { return a.re == b.re && a.im == b.im; }
+`;
+      const rtTokens = tokenize(COMPLEX_RUNTIME_C, { native: true, c99: true });
+      if (!rtTokens.diagnostics.length) {
+        const rtParser = createParser(rtTokens.tokens, { native: true, c99: true });
+        const rtAst = rtParser.parseProgram();
+        if (!rtParser.diagnostics.length) {
+          const existingStructs = new Set((ast.structs || []).map(s => s.name));
+          const existingFuncs = new Set((ast.functions || []).map(f => f.name));
+          ast.structs = [...(rtAst.structs || []).filter(s => !existingStructs.has(s.name)), ...(ast.structs || [])];
+          ast.functions = [...(ast.functions || []), ...(rtAst.functions || []).filter(f => !existingFuncs.has(f.name))];
+        }
+      }
+    }
     parser.warnings.forEach(warning => warnings.push(withSourceContext(warning)));
     lowerContractAnnotations(ast);
     if (parser.diagnostics.length) {
@@ -4885,12 +5509,66 @@
     }
   }
 
+  function compileUnits(units, options = {}) {
+    // Multi-TU C99 linker: validates each unit's syntax/semantics independently
+    // by mangling file-scope static symbols with a unique TU prefix, then
+    // merges the units into a single translation unit for emission.
+    if (!Array.isArray(units) || units.length === 0) {
+      return compile("", options);
+    }
+    if (units.length === 1) {
+      return compile(units[0].source, { ...options, sourceName: units[0].sourceName || options.sourceName || "program.c" });
+    }
+    const subset = normalizeSubsetName(options.subset || "C99");
+    const combined = [];
+    for (let i = 0; i < units.length; i += 1) {
+      const unit = units[i] || {};
+      const unitName = String(unit.sourceName || `unit_${i}.c`);
+      const prefix = `__tu${i}_`;
+      // Collect top-level static identifiers in this unit to prevent collisions.
+      const preprocessed = preprocessUseDirectives(String(unit.source ?? ""), {
+        sourceName: unitName,
+        subset,
+        includeResolver: options.includeResolver,
+        useLibrarySources: options.useLibrarySources
+      });
+      if (preprocessed.diagnostics.length) {
+        return {
+          ok: false, sourceName: unitName, generatedAsmName: deriveGeneratedAsmName(unitName),
+          asm: "", subset, targetAbi: "o32", logs: [], warnings: preprocessed.warnings,
+          failureStage: "include", errors: preprocessed.diagnostics
+        };
+      }
+      let unitText = preprocessed.source;
+      const staticNames = new Set();
+      const staticDeclRe = /(?:^|\n)[ \t]*static[ \t]+(?:inline[ \t]+)?(?:const[ \t]+)?(?:volatile[ \t]+)?(?:unsigned[ \t]+|signed[ \t]+)?(?:long[ \t]+long|long|short|char|int|float|double|_Bool|bool|void|struct[ \t]+\w+|union[ \t]+\w+)[ \t*\w]*?\b([A-Za-z_]\w*)[ \t]*(?=\(|=|;|\[)/g;
+      let match;
+      while ((match = staticDeclRe.exec(unitText)) !== null) {
+        const name = match[1];
+        if (name && name !== "main") staticNames.add(name);
+      }
+      if (staticNames.size > 0) {
+        const pattern = new RegExp(`\\b(${[...staticNames].join("|")})\\b`, "g");
+        unitText = unitText.replace(pattern, (name) => `${prefix}${name}`);
+      }
+      // Strip file-scope `static` keyword after mangling so combined TU compiles cleanly.
+      unitText = unitText.replace(/(^|\n)([ \t]*)static[ \t]+/g, "$1$2");
+      combined.push(`/* TU: ${unitName} */\n${unitText}`);
+    }
+    return compile(combined.join("\n\n"), {
+      ...options,
+      subset,
+      sourceName: units[0].sourceName || options.sourceName || "linked.c"
+    });
+  }
+
   registry.miniCCompiler = Object.freeze({
     isSourceFile(fileName = "") {
       return metadata.isSourceFile(fileName);
     },
     deriveGeneratedAsmName,
     defaultTemplate: DEFAULT_TEMPLATE,
-    compile
+    compile,
+    compileUnits
   });
 })(typeof window !== "undefined" ? window : globalThis);

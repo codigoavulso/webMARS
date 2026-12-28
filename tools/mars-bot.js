@@ -11,13 +11,14 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
-      .mbot-tool { display:flex; flex-direction:column; gap:8px; height:100%; box-sizing:border-box; padding:8px; font:12px "Segoe UI", Tahoma, sans-serif; }
-      .mbot-canvas-wrap { border:1px solid var(--line); background:#dcdcdc; padding:0; overflow:hidden; flex:1; }
-      .mbot-canvas { display:block; width:100%; height:100%; background:#dcdcdc; }
-      .mbot-footer { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-      .mbot-footer .ctrl { flex:1; text-align:center; font-weight:700; color:var(--text); }
-      .mbot-footer .tool-btn { min-width:120px; }
-      .mbot-info { border:1px solid var(--line); background:var(--surface); padding:6px; font-family:Consolas, monospace; white-space:pre-wrap; min-height:64px; }
+      .mbot-tool { display:flex; flex-direction:column; gap:7px; height:100%; box-sizing:border-box; padding:8px; font:12px "Segoe UI", Tahoma, sans-serif; }
+      .mbot-canvas-wrap { border:1px solid var(--line); border-radius:4px; background:var(--surface-muted,#dcdcdc); padding:0; overflow:hidden; flex:1; min-height:0; }
+      .mbot-canvas { display:block; width:100%; height:100%; background:#f0f2f5; }
+      .mbot-footer { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:4px; border-top:1px solid var(--line); }
+      .mbot-footer .ctrl { flex:1; text-align:center; font-size:11px; font-weight:600; color:var(--text-muted); }
+      .mbot-footer .tool-btn { min-width:96px; }
+      .mbot-footer .tool-btn[data-mb="connect"] { background:var(--accent); border-color:var(--accent-strong); color:var(--text-on-accent,#fff); font-weight:700; }
+      .mbot-info { border:1px solid var(--line); border-radius:4px; background:var(--surface-raised); padding:6px 8px; font:11px/1.4 Consolas, monospace; white-space:pre-wrap; min-height:52px; }
     `;
     document.head.appendChild(style);
   }
@@ -32,7 +33,7 @@
     id: "mars-bot",
     label: "Mars Bot",
     create(ctx) {
-      const shell = ctx.createToolWindowShell("mars-bot", "Mars Bot", 880, 680, `
+      const shell = ctx.createToolWindowShell("mars-bot", "Mars Bot", 640, 480, `
         <div class="mbot-tool">
           <div class="mbot-canvas-wrap"><canvas class="mbot-canvas" data-mb="canvas" width="760" height="560"></canvas></div>
           <div class="mbot-info" data-mb="info"></div>
@@ -138,6 +139,21 @@
         g.fillStyle = "#dcdcdc";
         g.fillRect(0, 0, canvas.width, canvas.height);
 
+        g.fillStyle = "#f0f2f5";
+        g.fillRect(0, 0, canvas.width, canvas.height);
+        g.strokeStyle = "rgba(0,0,0,0.06)";
+        g.lineWidth = 1;
+        g.beginPath();
+        for (let gx = 0; gx <= canvas.width; gx += 40) {
+          g.moveTo(gx + 0.5, 0);
+          g.lineTo(gx + 0.5, canvas.height);
+        }
+        for (let gy = 0; gy <= canvas.height; gy += 40) {
+          g.moveTo(0, gy + 0.5);
+          g.lineTo(canvas.width, gy + 0.5);
+        }
+        g.stroke();
+
         g.strokeStyle = "#1d5ec0";
         g.lineWidth = 2;
         g.beginPath();
@@ -147,8 +163,17 @@
         });
         g.stroke();
 
-        g.fillStyle = "#000";
+        const cx = Math.round(x) + 10;
+        const cy = Math.round(y) + 10;
+        const mathAngle = (((360 - heading) + 90) % 360) * (Math.PI / 180);
+        g.fillStyle = "#1f2937";
         g.fillRect(Math.round(x), Math.round(y), 20, 20);
+        g.strokeStyle = "#60a5fa";
+        g.lineWidth = 2;
+        g.beginPath();
+        g.moveTo(cx, cy);
+        g.lineTo(cx + Math.cos(mathAngle) * 12, cy - Math.sin(mathAngle) * 12);
+        g.stroke();
       }
 
       function stepMovement() {

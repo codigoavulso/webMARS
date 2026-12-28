@@ -16,7 +16,7 @@ const examplesRoot = resolve(projectRoot, "examples");
 const manifest = JSON.parse((await readFile(resolve(examplesRoot, "examples.json"), "utf8")).replace(/^\uFEFF/, ""));
 const languages = Array.isArray(manifest.languages) ? manifest.languages : [manifest.defaultLanguage || "en"];
 const entries = Array.isArray(manifest.examples) ? manifest.examples : [];
-const miniCSubsets = ["C0-S0", "C0-S1", "C0-S2", "C0-S3", "C0-S4", "C1-NATIVE"];
+const miniCSubsets = ["C0-S0", "C0-S1", "C0-S2", "C0-S3", "C0-S4", "C1-NATIVE", "C99"];
 
 async function pathExists(path) {
   try {
@@ -136,7 +136,7 @@ async function rawCompileCSource(source, sourceName, options = {}) {
   cachedLibrarySources ||= await loadMiniCLibraries();
   const subset = options.subset || "C1-NATIVE";
   const librarySources = { ...cachedLibrarySources };
-  if (subset === "C1-NATIVE" && librarySources.string_native) {
+  if ((subset === "C1-NATIVE" || subset === "C99") && librarySources.string_native) {
     librarySources.string = librarySources.string_native;
   }
   return cachedCompiler.compile(source, {

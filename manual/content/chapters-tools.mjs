@@ -230,18 +230,6 @@ export const TOOL_DATA = [
     limits: "Wall-clock depende do scheduler e não é reproduzível por backstep. Para aulas e testes, prefira contagem de instruções."
   },
   {
-    id: "tty-midi-daw",
-    name: "TTY MIDI DAW",
-    group: "Ecrãs e dispositivos",
-    purpose: "Criar, ouvir e editar sequências MIDI com precisão de evento.",
-    example: "Os quatro movimentos da Quinta Sinfonia de Beethoven incluídos no Piano MIPS.",
-    connect: "Abra a ferramenta e escolha uma partitura ou importe um ficheiro MIDI. A reprodução utiliza o áudio do browser.",
-    controls: "Notas e eventos, pistas, canais, transporte, repetição, desfazer/refazer, importação e exportação MIDI.",
-    interpretation: "Edite posição em ticks, duração, canal, altura e velocidade de cada nota. Os comandos permitem também eventos MIDI, tempo e compasso.",
-    protocol: "Lê e escreve ficheiros MIDI standard; os movimentos incluídos preservam os tempos e as notas do Piano MIPS.",
-    limits: "Guarde as alterações num ficheiro .mid. O som usa o sintetizador do browser e pode diferir de um instrumento MIDI externo."
-  },
-  {
     id: "tty-ansi-terminal",
     name: "TTY Device + ANSI Terminal",
     group: "Ecrãs e dispositivos",

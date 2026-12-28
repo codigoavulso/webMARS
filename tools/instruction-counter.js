@@ -11,21 +11,22 @@
     const style = document.createElement("style");
     style.id = STYLE_ID;
     style.textContent = `
-      .icount-tool { display:flex; flex-direction:column; gap:10px; height:100%; padding:10px; box-sizing:border-box; font:12px "Segoe UI", Tahoma, sans-serif; }
-      .icount-title { font-size:44px; font-weight:700; letter-spacing:0.5px; color:var(--text-heading); margin:0; }
-      .icount-grid { display:grid; grid-template-columns:auto 1fr auto 1fr; align-items:center; gap:8px 10px; }
-      .icount-grid label { font-weight:700; text-align:right; color:var(--text); }
-      .icount-grid input { width:100%; box-sizing:border-box; padding:4px 6px; border:1px solid var(--line); background:var(--surface-raised); font-family:Consolas, monospace; }
-      .icount-bar { width:100%; height:24px; border:1px solid var(--line); background:linear-gradient(var(--surface-muted), var(--surface-strong)); position:relative; overflow:hidden; }
+      .icount-tool { display:flex; flex-direction:column; gap:8px; height:100%; padding:10px 12px; box-sizing:border-box; font:12px "Segoe UI", Tahoma, sans-serif; }
+      .icount-title { font-size:14px; font-weight:700; color:var(--text-heading); margin:0; }
+      .icount-grid { display:grid; grid-template-columns:auto 84px minmax(0, 1fr); align-items:center; gap:7px 10px; }
+      .icount-grid label { font-weight:700; text-align:right; color:var(--text); white-space:nowrap; }
+      .icount-grid input { width:100%; box-sizing:border-box; padding:4px 6px; border:1px solid var(--line); border-radius:3px; background:var(--surface-raised); font:700 12px Consolas, monospace; text-align:right; }
+      .icount-bar { width:100%; height:22px; border:1px solid var(--line); border-radius:3px; background:var(--surface-muted); position:relative; overflow:hidden; }
       .icount-fill { position:absolute; left:0; top:0; bottom:0; background:linear-gradient(90deg, var(--bar-hi), var(--bar-lo)); }
-      .icount-bar span { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--accent); font-weight:700; }
-      .icount-footer { margin-top:auto; display:flex; align-items:center; justify-content:space-between; gap:8px; }
-      .icount-footer .ctrl { flex:1; text-align:center; font-weight:700; color:var(--text); }
-      .icount-footer .tool-btn { min-width:130px; }
+      .icount-fill[data-ic-fill="r"] { background:linear-gradient(90deg, #42a5f5, #1e88e5); }
+      .icount-fill[data-ic-fill="i"] { background:linear-gradient(90deg, #66bb6a, #43a047); }
+      .icount-fill[data-ic-fill="j"] { background:linear-gradient(90deg, #ffa726, #fb8c00); }
+      .icount-bar span { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--text); font:700 11px Consolas, monospace; }
+      .icount-footer { margin-top:auto; display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:4px; border-top:1px solid var(--line); }
+      .icount-footer .ctrl { flex:1; text-align:center; font-size:11px; font-weight:600; color:var(--text-muted); }
+      .icount-footer .tool-btn { min-width:96px; }
+      .icount-footer .tool-btn[data-ic="connect"] { background:var(--accent); border-color:var(--accent-strong); color:var(--text-on-accent,#fff); font-weight:700; }
 
-      /* The four-column grid squeezed the percentage bars into a sliver on a
-         phone, so they read as empty. Two columns, with each bar on its own
-         full-width row under its counter. */
       .desktop-stacked .icount-grid { grid-template-columns:auto 1fr; gap:5px 8px; }
       .desktop-stacked .icount-bar { grid-column:1 / -1; height:20px; }
       .desktop-stacked .icount-footer .tool-btn { min-width:0; flex:1 1 auto; }
@@ -55,21 +56,17 @@
     id: "instruction-counter",
     label: "Instruction Counter",
     create(ctx) {
-      const shell = ctx.createToolWindowShell("instruction-counter", "Instruction Counter", 650, 280, `
+      const shell = ctx.createToolWindowShell("instruction-counter", "Instruction Counter", 460, 260, `
         <div class="icount-tool">
           <h2 class="icount-title">Counting the number of instructions executed</h2>
           <div class="icount-grid">
-            <label for="ic-total">Instructions so far:</label><input id="ic-total" data-ic="total" readonly>
-            <div></div><div></div>
+            <label for="ic-total">Instructions so far:</label><input id="ic-total" data-ic="total" readonly><div></div>
             <label for="ic-r">R-type:</label><input id="ic-r" data-ic="r" readonly>
             <div class="icount-bar"><div class="icount-fill" data-ic-fill="r"></div><span data-ic-pct="r">0%</span></div>
-            <div></div>
             <label for="ic-i">I-type:</label><input id="ic-i" data-ic="i" readonly>
             <div class="icount-bar"><div class="icount-fill" data-ic-fill="i"></div><span data-ic-pct="i">0%</span></div>
-            <div></div>
             <label for="ic-j">J-type:</label><input id="ic-j" data-ic="j" readonly>
             <div class="icount-bar"><div class="icount-fill" data-ic-fill="j"></div><span data-ic-pct="j">0%</span></div>
-            <div></div>
           </div>
           <div class="icount-footer">
             <button class="tool-btn" data-ic="connect" type="button">Connect to MIPS</button>

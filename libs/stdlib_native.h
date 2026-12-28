@@ -245,3 +245,183 @@ int labs(int value) {
 void abort(void) {
   exit(EXIT_FAILURE);
 }
+
+int _stdlib_rand_state = 1;
+#define RAND_MAX 32767
+
+void srand(unsigned int seed) {
+  _stdlib_rand_state = (int)seed;
+}
+
+int rand(void) {
+  _stdlib_rand_state = _stdlib_rand_state * 1103515245 + 12345;
+  return (_stdlib_rand_state >> 16) & 32767;
+}
+
+typedef int (*_stdlib_cmp_fn)(void*, void*);
+
+void _stdlib_swap_bytes(char* a, char* b, size_t size) {
+  size_t i = 0;
+  while (i < size) {
+    char tmp = a[i];
+    a[i] = b[i];
+    b[i] = tmp;
+    i = i + 1;
+  }
+}
+
+void qsort(void* base, size_t count, size_t size, _stdlib_cmp_fn cmp) {
+  if (base == NULL || count <= 1 || size <= 0) return;
+  char* bytes = (char*)base;
+  size_t i = 1;
+  while (i < count) {
+    size_t j = i;
+    while (j > 0 && cmp((void*)(bytes + (j - 1) * size), (void*)(bytes + j * size)) > 0) {
+      _stdlib_swap_bytes(bytes + (j - 1) * size, bytes + j * size, size);
+      j = j - 1;
+    }
+    i = i + 1;
+  }
+}
+
+void* bsearch(void* key, void* base, size_t count, size_t size, _stdlib_cmp_fn cmp) {
+  if (key == NULL || base == NULL || count <= 0 || size <= 0) return NULL;
+  char* bytes = (char*)base;
+  int lo = 0;
+  int hi = (int)count - 1;
+  while (lo <= hi) {
+    int mid = lo + (hi - lo) / 2;
+    void* elem = (void*)(bytes + (size_t)mid * size);
+    int order = cmp(key, elem);
+    if (order == 0) return elem;
+    if (order < 0) hi = mid - 1;
+    else lo = mid + 1;
+  }
+  return NULL;
+}
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L
+typedef struct { int quot; int rem; } div_t;
+typedef struct { long quot; long rem; } ldiv_t;
+typedef struct { long long quot; long long rem; } lldiv_t;
+
+static inline long long llabs(long long v) {
+  return v < 0LL ? -v : v;
+}
+
+static inline div_t div(int numer, int denom) {
+  div_t r = { numer / denom, numer % denom };
+  return r;
+}
+
+static inline ldiv_t ldiv(long numer, long denom) {
+  ldiv_t r = { numer / denom, numer % denom };
+  return r;
+}
+
+static inline lldiv_t lldiv(long long numer, long long denom) {
+  lldiv_t r = { numer / denom, numer % denom };
+  return r;
+}
+
+static inline int _stdlib_digit_val(int ch) {
+  if (ch >= 48 && ch <= 57) return ch - 48;
+  if (ch >= 65 && ch <= 90) return ch - 55;
+  if (ch >= 97 && ch <= 122) return ch - 87;
+  return -1;
+}
+
+static inline long strtol(const char* nptr, char** endptr, int base) {
+  const char* s = nptr;
+  while (_stdlib_is_space((int)*s)) s++;
+  int neg = 0;
+  if (*s == '-') { neg = 1; s++; }
+  else if (*s == '+') { s++; }
+  if (base == 0) {
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) { base = 16; s += 2; }
+    else if (s[0] == '0') { base = 8; s++; }
+    else base = 10;
+  } else if (base == 16 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+    s += 2;
+  }
+  long acc = 0;
+  while (1) {
+    int d = _stdlib_digit_val((int)*s);
+    if (d < 0 || d >= base) break;
+    acc = acc * base + d;
+    s++;
+  }
+  if (endptr != NULL) *endptr = (char*)s;
+  return neg ? -acc : acc;
+}
+
+static inline unsigned long strtoul(const char* nptr, char** endptr, int base) {
+  return (unsigned long)strtol(nptr, endptr, base);
+}
+
+static inline long long strtoll(const char* nptr, char** endptr, int base) {
+  const char* s = nptr;
+  while (_stdlib_is_space((int)*s)) s++;
+  int neg = 0;
+  if (*s == '-') { neg = 1; s++; }
+  else if (*s == '+') { s++; }
+  if (base == 0) {
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) { base = 16; s += 2; }
+    else if (s[0] == '0') { base = 8; s++; }
+    else base = 10;
+  } else if (base == 16 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+    s += 2;
+  }
+  long long acc = 0LL;
+  while (1) {
+    int d = _stdlib_digit_val((int)*s);
+    if (d < 0 || d >= base) break;
+    acc = acc * (long long)base + (long long)d;
+    s++;
+  }
+  if (endptr != NULL) *endptr = (char*)s;
+  return neg ? -acc : acc;
+}
+
+static inline double strtod(const char* nptr, char** endptr) {
+  const char* s = nptr;
+  while (_stdlib_is_space((int)*s)) s++;
+  int neg = 0;
+  if (*s == '-') { neg = 1; s++; }
+  else if (*s == '+') { s++; }
+  double val = 0.0;
+  while (_stdlib_is_digit((int)*s)) {
+    val = val * 10.0 + (double)(*s - '0');
+    s++;
+  }
+  if (*s == '.') {
+    s++;
+    double scale = 0.1;
+    while (_stdlib_is_digit((int)*s)) {
+      val += (double)(*s - '0') * scale;
+      scale *= 0.1;
+      s++;
+    }
+  }
+  if (*s == 'e' || *s == 'E') {
+    s++;
+    int eneg = 0;
+    if (*s == '-') { eneg = 1; s++; }
+    else if (*s == '+') { s++; }
+    int exp = 0;
+    while (_stdlib_is_digit((int)*s)) {
+      exp = exp * 10 + (*s - '0');
+      s++;
+    }
+    double factor = 1.0;
+    for (int i = 0; i < exp; i++) factor *= 10.0;
+    val = eneg ? (val / factor) : (val * factor);
+  }
+  if (endptr != NULL) *endptr = (char*)s;
+  return neg ? -val : val;
+}
+
+static inline double atof(const char* nptr) {
+  return strtod(nptr, NULL);
+}
+#endif

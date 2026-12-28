@@ -301,6 +301,16 @@
       "id": "mips",
       "path": "mips.asm",
       "status": "active"
+    },
+    {
+      "id": "c99-mandelbrot",
+      "path": "c99_mandelbrot.c",
+      "status": "active"
+    },
+    {
+      "id": "c99-solar-radar",
+      "path": "c99_solar_radar.c",
+      "status": "active"
     }
   ]
 }

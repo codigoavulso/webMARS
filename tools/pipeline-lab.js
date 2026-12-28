@@ -1614,6 +1614,8 @@
       .pipeline-lab-bar { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
       .pipeline-lab-bar label { display:flex; align-items:center; gap:5px; font-weight:600; }
       .pipeline-lab-bar select,.pipeline-lab-bar input[type="number"] { min-height:28px; max-width:100%; border:1px solid var(--line); background:var(--surface); color:var(--text); }
+      .pipeline-lab-bar .tool-btn[data-plab="run"]:not(:disabled) { background:var(--accent); border-color:var(--accent-strong); color:var(--text-on-accent,#fff); font-weight:700; }
+      .pipeline-lab-bar .tool-btn[data-plab="run"]:hover:not(:disabled) { filter:brightness(1.06); }
       .pipeline-lab-bar input[type="number"] { width:6em; padding:2px 4px; }
       .pipeline-lab-spacer { flex:1 1 auto; min-width:0; }
       /* The two clocks side by side. Naming both is the point: a pipeline cycle
@@ -1720,14 +1722,31 @@
       .pipeline-lab-model { border:1px solid var(--line); background:var(--surface-raised); color:var(--text-muted); }
       .pipeline-lab-model summary { padding:5px 8px; cursor:pointer; font-weight:600; color:var(--text); }
       .pipeline-lab-model p { margin:0; padding:0 8px 8px; }
-      .pipeline-lab-views { display:flex; gap:4px; flex-wrap:wrap; }
+      .pipeline-lab-views { display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
       .pipeline-lab-views button[aria-selected="true"] { border-bottom:3px solid var(--accent-strong); font-weight:700; }
+      .pipeline-lab-legend { display:inline-flex; align-items:center; flex-wrap:wrap; gap:8px; margin-inline-start:auto; font-size:10.5px; color:var(--text-muted); }
+      .pipeline-lab-legend-item { display:inline-flex; align-items:center; gap:4px; cursor:help; padding:1px 3px; border-radius:3px; }
+      .pipeline-lab-legend-item:hover { background:var(--surface-raised); color:var(--text); }
+      .pipeline-lab-legend-swatch { width:9px; height:9px; border-radius:2px; display:inline-block; border:1px solid rgba(0,0,0,0.18); }
+      .pipeline-lab-legend-swatch.is-stall { background:color-mix(in srgb,var(--plab-id) var(--plab-tint),var(--surface)); border-color:var(--error); }
+      .pipeline-lab-metric { cursor:help; }
+      .pipeline-lab-metric:hover { background:var(--surface); }
+      .pipeline-lab-stage,.pipeline-lab-preg { cursor:help; }
+      .pipeline-lab-timeline td[data-value] { cursor:help; }
+      .pipeline-lab-datapath .plab-arch-block,.pipeline-lab-datapath .plab-arch-preg,.pipeline-lab-datapath .plab-arch-signal { cursor:help; }
+      .plab-tooltip { position:fixed; z-index:9999; pointer-events:none; max-width:320px; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:var(--surface-raised); color:var(--text); box-shadow:0 8px 24px rgba(0,0,0,0.22); font:11.5px/1.4 "Segoe UI",Tahoma,sans-serif; }
+      .plab-tooltip[hidden] { display:none; }
+      .plab-tip-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:4px; }
+      .plab-tip-head strong { font-size:12px; color:var(--text); }
+      .plab-tip-tag { font:600 10px Consolas,monospace; padding:1px 5px; border-radius:3px; background:var(--surface); border:1px solid var(--line); color:var(--text-muted); white-space:nowrap; }
+      .plab-tip-body { color:var(--text-muted); }
+      .plab-tip-meta { margin-top:6px; padding-top:5px; border-top:1px solid var(--line); font:10.5px/1.45 Consolas,monospace; color:var(--text); white-space:pre-line; }
       .pipeline-lab-view[hidden] { display:none; }
       .pipeline-lab-view { display:flex; flex-direction:column; gap:8px; flex:1 1 auto; min-height:0; }
       .pipeline-lab-signal-groups { display:flex; flex-wrap:wrap; gap:10px; }
       .pipeline-lab-signal-groups label { display:flex; align-items:center; gap:4px; font-weight:600; }
-      .pipeline-lab-datapath-wrap { flex:1 1 auto; min-height:200px; overflow:auto; border:1px solid var(--line); background:var(--surface); }
-      .pipeline-lab-datapath { display:block; min-width:1040px; width:100%; height:auto; direction:ltr; font-family:"Segoe UI",Tahoma,sans-serif; }
+      .pipeline-lab-datapath-wrap { flex:1 1 auto; min-height:200px; overflow:auto; border:1px solid var(--line); background:var(--surface); display:flex; align-items:center; justify-content:center; padding:6px; }
+      .pipeline-lab-datapath { display:block; width:100%; max-width:1040px; min-width:0; height:auto; direction:ltr; font-family:"Segoe UI",Tahoma,sans-serif; }
       .pipeline-lab-datapath .plab-arch-block rect { fill:var(--surface-raised); stroke:var(--line); stroke-width:1.5; }
       .pipeline-lab-datapath .plab-arch-block[data-active="true"] rect { stroke:var(--accent-strong); stroke-width:3; }
       .pipeline-lab-datapath .plab-arch-title { fill:var(--text); font-size:10px; text-anchor:middle; }
@@ -1857,12 +1876,12 @@
       </g>`).join("");
 
     return `
-      <svg class="pipeline-lab-datapath" viewBox="0 0 1040 400" role="img" data-plab="datapath"
+      <svg class="pipeline-lab-datapath" viewBox="0 0 1040 416" role="img" data-plab="datapath"
            aria-label="Five-stage MIPS datapath">
         <g class="plab-arch-lane">
-          ${[["IF", 10], ["ID", 200], ["EX", 400], ["MEM", 650], ["WB", 850]].map(([stage, x]) => `
+          ${[["IF", 14], ["ID", 200], ["EX", 402], ["MEM", 660], ["WB", 860]].map(([stage, x]) => `
             <text x="${x}" y="18" class="plab-arch-stage-name" data-arch="lane" data-stage="${stage}">${stage}</text>
-            <text x="${x}" y="356" class="plab-arch-occupant" data-arch="occupant" data-stage="${stage}"></text>`).join("")}
+            <text x="${x}" y="392" class="plab-arch-occupant" data-arch="occupant" data-stage="${stage}"></text>`).join("")}
         </g>
         ${registers}
         <g class="plab-arch-wires" data-arch="wires">
@@ -1882,18 +1901,18 @@
           <polyline points="644,170 664,170"></polyline>
           <polyline points="764,170 822,170"></polyline>
           <polyline points="844,170 866,170"></polyline>
-          <polyline points="888,170 906,170"></polyline>
-          <polyline points="950,196 950,300 255,300 255,240" data-arch="writeback"></polyline>
+          <polyline points="888,170 898,170"></polyline>
+          <polyline points="956,196 956,288 255,288 255,180" data-arch="writeback"></polyline>
         </g>
         <g class="plab-arch-group" data-group="forwarding" data-arch="forwarding-group">
-          <polyline data-arch="fwd-path" data-from="MEM" points="644,196 600,290 452,290 452,224"></polyline>
-          <polyline data-arch="fwd-path" data-from="WB" points="844,206 830,320 440,320 440,154"></polyline>
-          ${box(400, 336, 150, 40, "Forwarding unit", "forwarding-unit")}
-          <text x="475" y="368" class="plab-arch-note" data-arch="forwarding-text"></text>
+          <polyline data-arch="fwd-path" data-from="MEM" points="644,196 600,276 452,276 452,224"></polyline>
+          <polyline data-arch="fwd-path" data-from="WB" points="844,206 830,308 440,308 440,154"></polyline>
+          ${box(402, 326, 206, 36, "Forwarding unit", "forwarding-unit")}
+          <text x="505" y="376" class="plab-arch-note" data-arch="forwarding-text"></text>
         </g>
         <g class="plab-arch-group" data-group="hazard">
-          ${box(200, 300, 150, 40, "Hazard detection unit", "hazard-unit")}
-          <text x="275" y="332" class="plab-arch-note" data-arch="hazard-text"></text>
+          ${box(196, 314, 174, 36, "Hazard detection unit", "hazard-unit")}
+          <text x="283" y="364" class="plab-arch-note" data-arch="hazard-text"></text>
         </g>
         ${box(14, 150, 46, 40, "PC", "pc")}
         ${box(74, 130, 70, 80, "Instruction memory", "imem")}
@@ -1905,16 +1924,16 @@
         ${box(424, 190, 22, 40, "", "mux-b", ' data-mux="B"')}
         ${box(664, 130, 100, 80, "Data memory", "dmem")}
         ${box(866, 150, 22, 46, "", "mux-wb", ' data-mux="WB"')}
-        ${box(906, 150, 90, 46, "Write back", "writeback-block")}
+        ${box(898, 150, 118, 46, "Write back", "writeback-block")}
         <g class="plab-arch-group" data-group="control" data-arch="control-group">
           ${CONTROL_LINES.map((line, index) => `
-            <text x="${404 + (index % 4) * 100}" y="${44 + Math.floor(index / 4) * 16}"
+            <text x="${404 + (index % 2) * 108}" y="${48 + Math.floor(index / 2) * 15}"
                   class="plab-arch-signal" data-arch="signal" data-signal="${line}">${line}=0</text>`).join("")}
         </g>
         <g class="plab-arch-group" data-group="values">
-          <text x="475" y="243" class="plab-arch-note" data-arch="alu-operands"></text>
+          <text x="510" y="242" class="plab-arch-note" data-arch="alu-operands"></text>
           <text x="714" y="228" class="plab-arch-note" data-arch="mem-operands"></text>
-          <text x="951" y="212" class="plab-arch-note" data-arch="wb-operands"></text>
+          <text x="957" y="212" class="plab-arch-note" data-arch="wb-operands"></text>
         </g>
       </svg>`;
   }
@@ -1998,16 +2017,16 @@
             <button class="tool-btn" data-plab="run" type="button">Run pipeline</button>
             <span class="pipeline-lab-clock" data-plab="clock"></span>
             <span class="pipeline-lab-spacer"></span>
-            <button class="tool-btn pipeline-lab-toggle" data-plab-toggle="stream" aria-expanded="true" type="button">Instruction stream</button>
-            <button class="tool-btn pipeline-lab-toggle" data-plab-toggle="config" aria-expanded="true" type="button">Pipeline settings</button>
+            <button class="tool-btn pipeline-lab-toggle" data-plab-toggle="stream" aria-expanded="false" type="button">Instruction stream</button>
+            <button class="tool-btn pipeline-lab-toggle" data-plab-toggle="config" aria-expanded="false" type="button">Pipeline settings</button>
             <button class="tool-btn pipeline-lab-toggle" data-plab-toggle="actions" aria-expanded="false" type="button">Predict and export</button>
             <button class="tool-btn" data-plab="close" type="button">Close</button>
           </div>
           <div class="pipeline-lab-panel" data-plab-panel="stream">
             <label>Instruction stream
               <select data-plab="source">
+                <option value="execution" selected>Recorded execution (real branches and values)</option>
                 <option value="static">Assembled program (assumed branches)</option>
-                <option value="execution">Recorded execution (real branches and values)</option>
               </select>
             </label>
             <label><input type="checkbox" data-plab="follow" checked>Follow the running program</label>
@@ -2089,6 +2108,14 @@
                 <button class="tool-btn" data-plab-view-tab="learn" role="tab" aria-selected="true" type="button">Learn view</button>
                 <button class="tool-btn" data-plab-view-tab="registers" role="tab" aria-selected="false" type="button">Registers view</button>
                 <button class="tool-btn" data-plab-view-tab="architecture" role="tab" aria-selected="false" type="button">Architecture view</button>
+                <div class="pipeline-lab-legend" data-plab="legend">
+                  <span class="pipeline-lab-legend-item" data-plab-tip-stage="IF"><span class="pipeline-lab-legend-swatch" style="background:var(--plab-if)"></span>IF</span>
+                  <span class="pipeline-lab-legend-item" data-plab-tip-stage="ID"><span class="pipeline-lab-legend-swatch" style="background:var(--plab-id)"></span>ID</span>
+                  <span class="pipeline-lab-legend-item" data-plab-tip-stage="ID*"><span class="pipeline-lab-legend-swatch is-stall"></span>ID*</span>
+                  <span class="pipeline-lab-legend-item" data-plab-tip-stage="EX"><span class="pipeline-lab-legend-swatch" style="background:var(--plab-ex)"></span>EX</span>
+                  <span class="pipeline-lab-legend-item" data-plab-tip-stage="MEM"><span class="pipeline-lab-legend-swatch" style="background:var(--plab-mem)"></span>MEM</span>
+                  <span class="pipeline-lab-legend-item" data-plab-tip-stage="WB"><span class="pipeline-lab-legend-swatch" style="background:var(--plab-wb)"></span>WB</span>
+                </div>
               </div>
           <section class="pipeline-lab-view" data-plab-view="learn" role="tabpanel">
             <p class="pipeline-lab-note" data-plab="explanation"></p>
@@ -2138,6 +2165,7 @@
               </details>
             </div>
           </div>
+          <div class="plab-tooltip" data-plab="tooltip" role="tooltip" hidden></div>
         </div>
       `);
 
@@ -2173,6 +2201,140 @@
 
       const predictionInput = rootElement.querySelector("[data-plab='prediction-input']");
       const datapathNode = rootElement.querySelector("[data-plab='datapath']");
+      const tooltipNode = rootElement.querySelector("[data-plab='tooltip']");
+
+      function hideTooltip() {
+        if (tooltipNode) tooltipNode.hidden = true;
+      }
+
+      function showTooltip(clientX, clientY, data) {
+        if (!tooltipNode || !data || !data.body) {
+          hideTooltip();
+          return;
+        }
+        const tag = data.tag ? `<span class="plab-tip-tag">${String(data.tag).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c])}</span>` : "";
+        const title = String(data.title || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+        const body = String(data.body || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+        const meta = data.metaLines?.length
+          ? `<div class="plab-tip-meta">${data.metaLines.map((line) => String(line).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c])).join("\n")}</div>`
+          : "";
+        tooltipNode.innerHTML = `<div class="plab-tip-head"><strong>${title}</strong>${tag}</div><div class="plab-tip-body">${body}</div>${meta}`;
+        tooltipNode.hidden = false;
+        const rect = tooltipNode.getBoundingClientRect();
+        const pad = 12;
+        let x = clientX + 14;
+        let y = clientY + 14;
+        if (x + rect.width + pad > window.innerWidth) x = Math.max(pad, clientX - rect.width - 14);
+        if (y + rect.height + pad > window.innerHeight) y = Math.max(pad, clientY - rect.height - 14);
+        tooltipNode.style.left = `${Math.round(x)}px`;
+        tooltipNode.style.top = `${Math.round(y)}px`;
+      }
+
+      function stageTooltipData(stage) {
+        if (stage === "IF") return { title: t("IF · Instruction Fetch"), tag: t("Stage 1"), body: t("Reads the next instruction from memory using the Program Counter (PC).") };
+        if (stage === "ID") return { title: t("ID · Instruction Decode"), tag: t("Stage 2"), body: t("Decodes the opcode, reads source registers from the register file, and checks for hazards.") };
+        if (stage === "ID*") return { title: t("ID* · Stall (bubble)"), tag: t("Hazard"), body: t("The instruction is held in ID because an operand it needs is not ready yet; a bubble enters EX.") };
+        if (stage === "EX") return { title: t("EX · Execute"), tag: t("Stage 3"), body: t("Runs the ALU operation, computes effective memory addresses, or resolves branches.") };
+        if (stage === "MEM") return { title: t("MEM · Memory Access"), tag: t("Stage 4"), body: t("Reads from or writes to data memory for load/store instructions.") };
+        if (stage === "WB") return { title: t("WB · Write Back"), tag: t("Stage 5"), body: t("Writes the final result back into the destination register in the register file.") };
+        return null;
+      }
+
+      function pregTooltipData(id) {
+        if (id === "IF/ID") return { title: "IF/ID", tag: t("Latch"), body: t("Holds the fetched instruction and next PC between IF and ID until the next clock edge.") };
+        if (id === "ID/EX") return { title: "ID/EX", tag: t("Latch"), body: t("Passes decoded operands, immediate value, and control signals from ID into EX.") };
+        if (id === "EX/MEM") return { title: "EX/MEM", tag: t("Latch"), body: t("Buffers the ALU result, store data, and memory/WB control signals between EX and MEM.") };
+        if (id === "MEM/WB") return { title: "MEM/WB", tag: t("Latch"), body: t("Carries the ALU or loaded memory result and destination register into WB.") };
+        return null;
+      }
+
+      function metricTooltipData(key) {
+        if (key === "cycles") return { title: t("Pipeline cycles"), body: t("Total clock cycles simulated by the pipeline model.") };
+        if (key === "steps") return { title: t("webMARS steps replayed"), body: t("Number of real executed instructions replayed from the recorded webMARS run.") };
+        if (key === "completed") return { title: t("Completed"), body: t("Instructions that retired through WB without being discarded.") };
+        if (key === "stalls") return { title: t("Stalls"), body: t("Cycles lost waiting for data, structural, or exception hazards (bubbles inserted).") };
+        if (key === "flushes") return { title: t("Discarded instructions"), body: t("Speculatively fetched instructions flushed after a branch misprediction.") };
+        if (key === "mispredicted") return { title: t("Mispredicted branches"), body: t("Branches whose real outcome disagreed with the branch predictor.") };
+        if (key === "cpi") return { title: "CPI", tag: t("Cycles / Completed"), body: t("Average clock cycles per completed instruction. Ideal single-issue pipeline CPI is 1.00.") };
+        return null;
+      }
+
+      function archTooltipData(hook, signal) {
+        if (signal) {
+          const map = {
+            RegWrite: t("Enables writing the WB result back into the destination register."),
+            MemRead: t("Triggers a data memory read (load instruction)."),
+            MemWrite: t("Triggers a data memory write (store instruction)."),
+            MemToReg: t("Selects data memory output instead of the ALU result for WB."),
+            ALUSrc: t("Selects the sign-extended immediate instead of register rt as the ALU's second input."),
+            RegDst: t("Selects rd (R-type) instead of rt (I-type) as the destination register."),
+            Branch: t("Indicates a conditional branch instruction.")
+          };
+          return { title: signal, tag: t("Control signal"), body: map[signal] || "" };
+        }
+        const blocks = {
+          pc: { title: "PC", tag: "IF", body: t("Program Counter: holds the address of the instruction fetched in this cycle.") },
+          imem: { title: t("Instruction memory"), tag: "IF", body: t("Delivers the 32-bit machine instruction located at PC.") },
+          regfile: { title: t("Register file"), tag: "ID / WB", body: t("Reads two source registers in ID and writes the destination register in WB.") },
+          "sign-extend": { title: t("Sign extend"), tag: "ID", body: t("Extends the 16-bit immediate field to 32 bits for ALU and branch calculations.") },
+          "control-unit": { title: t("Control unit"), tag: "ID", body: t("Decodes the opcode to generate the control signals travelling with the instruction.") },
+          alu: { title: "ALU", tag: "EX", body: t("Arithmetic Logic Unit: performs arithmetic, logic, and address addition.") },
+          dmem: { title: t("Data memory"), tag: "MEM", body: t("Serves lw/lb loads and sw/sb stores using the address computed by the ALU.") },
+          "writeback-block": { title: t("Write back"), tag: "WB", body: t("Routes the final ALU or memory value back to the register file.") },
+          "forwarding-unit": { title: t("Forwarding unit"), tag: "EX", body: t("Bypasses fresh results from EX/MEM or MEM/WB straight into the ALU to avoid stalls.") },
+          "hazard-unit": { title: t("Hazard detection unit"), tag: "ID", body: t("Freezes PC and IF/ID and injects a bubble when an operand is not ready.") }
+        };
+        return blocks[hook] || null;
+      }
+
+      rootElement.addEventListener("pointermove", (event) => {
+        const target = event.target;
+        if (!(target instanceof Element)) { hideTooltip(); return; }
+        const leg = target.closest("[data-plab-tip-stage]");
+        if (leg) { showTooltip(event.clientX, event.clientY, stageTooltipData(leg.dataset.plabTipStage)); return; }
+        const stageSec = target.closest(".pipeline-lab-stage[data-stage]");
+        if (stageSec) {
+          const st = stageSec.dataset.stage;
+          const base = stageTooltipData(st);
+          const preText = stageNodes[st]?.textContent?.trim();
+          if (base && preText && preText !== "-") base.metaLines = [preText];
+          showTooltip(event.clientX, event.clientY, base);
+          return;
+        }
+        const pregEl = target.closest("[data-plab-preg], .plab-arch-preg[data-preg]");
+        if (pregEl) {
+          const id = pregEl.dataset.plabPreg || pregEl.dataset.preg;
+          const base = pregTooltipData(id);
+          const val = pregNodes[id]?.value?.textContent?.trim();
+          if (base && val) base.metaLines = [val];
+          showTooltip(event.clientX, event.clientY, base);
+          return;
+        }
+        const metricEl = target.closest(".pipeline-lab-metric");
+        if (metricEl) {
+          const strong = metricEl.querySelector("[data-plab-metric]");
+          if (strong) { showTooltip(event.clientX, event.clientY, metricTooltipData(strong.dataset.plabMetric)); return; }
+        }
+        const cell = target.closest(".pipeline-lab-timeline td[data-value]");
+        if (cell) {
+          const st = cell.dataset.value;
+          const base = stageTooltipData(st);
+          if (base) {
+            const labelText = cell.parentElement?.firstElementChild?.textContent?.trim() || "";
+            const aria = cell.getAttribute("aria-label") || "";
+            base.metaLines = [aria, labelText].filter(Boolean);
+            showTooltip(event.clientX, event.clientY, base);
+            return;
+          }
+        }
+        const sigEl = target.closest("[data-arch='signal'][data-signal]");
+        if (sigEl) { showTooltip(event.clientX, event.clientY, archTooltipData(null, sigEl.dataset.signal)); return; }
+        const archEl = target.closest(".plab-arch-block[data-arch]");
+        if (archEl) { showTooltip(event.clientX, event.clientY, archTooltipData(archEl.dataset.arch)); return; }
+        hideTooltip();
+      });
+      rootElement.addEventListener("pointerleave", hideTooltip);
+      rootElement.addEventListener("wheel", hideTooltip, { passive: true });
       const architectureNote = rootElement.querySelector("[data-plab='architecture-note']");
       const clockNode = rootElement.querySelector("[data-plab='clock']");
       const sourceSelect = rootElement.querySelector("[data-plab='source']");
@@ -2191,7 +2353,7 @@
       );
       const panelToggles = [...rootElement.querySelectorAll("[data-plab-toggle]")];
 
-      let simulator = coreApi.createSimulator([]);
+      let simulator = coreApi.createSimulator([], { source: "execution" });
       let latestSnapshot = null;
       let loadedSignature = "";
       let selectedUid = null;
@@ -2223,7 +2385,7 @@
       // Predict-and-export is an occasional errand rather than something read
       // cycle by cycle, so it starts folded and gives its height to the
       // pipeline. The two settings groups start open wherever they fit.
-      const panelDefaultOpen = { stream: "auto", config: "auto", actions: false };
+      const panelDefaultOpen = { stream: false, config: false, actions: false };
 
       function applyPanelVisibility() {
         const compact = widthClass === "narrow";
@@ -2403,6 +2565,22 @@
       // The same shape as the instruction timeline, with registers where the
       // instructions were: one row per register, one column per cycle, and the
       // new value written into the cycle that committed it.
+      let lastTimelineCycle = -1;
+      let lastTimelineRowCount = -1;
+      let lastRegHistoryCycle = -1;
+
+      function scrollToNewest(wrap, { horizontal = false, vertical = false, reset = false } = {}) {
+        if (!wrap) return;
+        if (reset) {
+          wrap.scrollLeft = 0;
+          wrap.scrollTop = 0;
+          return;
+        }
+        const rtl = typeof getComputedStyle === "function" && getComputedStyle(wrap).direction === "rtl";
+        if (horizontal) wrap.scrollLeft = rtl ? -wrap.scrollWidth : wrap.scrollWidth;
+        if (vertical) wrap.scrollTop = wrap.scrollHeight;
+      }
+
       function renderRegisterHistory(snapshot) {
         registerHistory.replaceChildren();
         const { first, last } = visibleCycleRange(snapshot);
@@ -2457,6 +2635,13 @@
           tbody.appendChild(row);
         });
         registerHistory.appendChild(tbody);
+        const regWrap = registerHistory.parentElement;
+        if (last === 0 && lastRegHistoryCycle !== 0) {
+          scrollToNewest(regWrap, { reset: true });
+        } else if (last > lastRegHistoryCycle) {
+          scrollToNewest(regWrap, { horizontal: true });
+        }
+        lastRegHistoryCycle = last;
       }
 
       function renderRegisters(snapshot) {
@@ -2559,6 +2744,17 @@
           tbody.appendChild(row);
         });
         timelineNode.appendChild(tbody);
+        const timelineWrap = timelineNode.parentElement;
+        if (snapshot.cycle === 0 && lastTimelineCycle !== 0) {
+          scrollToNewest(timelineWrap, { reset: true });
+        } else if (snapshot.cycle !== lastTimelineCycle || rows.length !== lastTimelineRowCount) {
+          scrollToNewest(timelineWrap, {
+            horizontal: snapshot.cycle > lastTimelineCycle,
+            vertical: rows.length > lastTimelineRowCount
+          });
+        }
+        lastTimelineCycle = snapshot.cycle;
+        lastTimelineRowCount = rows.length;
       }
 
       function renderExplanation(snapshot) {
@@ -3325,7 +3521,10 @@
         isConnected: () => true,
         open() {
           shell.open();
-          if (latestSnapshot) loadSnapshot(latestSnapshot);
+          const current = (!latestSnapshot || latestSnapshot.assembled !== true) && typeof ctx.engine?.getSnapshot === "function"
+            ? ctx.engine.getSnapshot()
+            : latestSnapshot;
+          if (current) loadSnapshot(current);
           if (pendingExecutionSync) syncExecution({ advance: true });
         },
         close: shell.close,
