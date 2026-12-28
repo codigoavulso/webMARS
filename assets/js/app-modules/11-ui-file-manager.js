@@ -949,7 +949,7 @@
     /* Context menu shared across the desktop. */
     .fm-menu {
       position: fixed;
-      z-index: 12000;
+      z-index: 12050;
       box-sizing: border-box;
       width: max-content;
       min-width: 184px;

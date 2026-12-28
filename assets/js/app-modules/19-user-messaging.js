@@ -1,5 +1,6 @@
-// Direct user-to-user messaging window with symbolic project links (public/example),
-// full private project copy attachments, and configurable dual auto-expiration.
+// Direct user-to-user messaging window with Web Crypto E2EE (ECDH P-256 + HKDF-SHA-256 + AES-256-GCM),
+// optional per-message / per-contact 4-digit PIN double-encryption (PBKDF2-HMAC-SHA-256),
+// symbolic project links (public/example), full private project copies, and dual auto-expiration.
 (function registerUserMessaging(rootScope) {
   "use strict";
   const scope = rootScope || (typeof window !== "undefined" ? window : globalThis);
@@ -17,9 +18,19 @@
   const MAX_PRIVATE_PROJECT_BYTES = 1024 * 1024;
   const POLL_INTERVAL_MS = 15000;
   const EXPIRY_TICK_MS = 15000;
+  const PIN_PBKDF2_ITERATIONS = 310000;
+  const E2EE_VERSION = 1;
+  const E2EE_ALG = "ECDH-P256+HKDF-SHA-256+AES-256-GCM";
+  const E2EE_DB_NAME = "webmars-e2ee-v1";
+  const E2EE_KEYS_STORE = "keys";
+  const E2EE_PINS_STORE = "pins";
 
   const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
   const EXAMPLE_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,79}$/;
+  const PIN_PATTERN = /^\d{4}$/;
+
+  const encoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
+  const decoder = typeof TextDecoder === "function" ? new TextDecoder() : null;
 
   function hasOwn(object, key) {
     return Object.prototype.hasOwnProperty.call(object, key);
@@ -32,6 +43,303 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
+  }
+
+  function getSubtleCrypto() {
+    return scope.crypto?.subtle || globalThis.crypto?.subtle || null;
+  }
+
+  function getRandomValues(arr) {
+    const cryptoObj = scope.crypto || globalThis.crypto;
+    return cryptoObj.getRandomValues(arr);
+  }
+
+  function bytesToBase64(bytes) {
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    if (typeof Buffer === "function" && typeof btoa !== "function") {
+      return Buffer.from(u8).toString("base64");
+    }
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < u8.length; i += chunk) {
+      binary += String.fromCharCode(...u8.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
+  function base64ToBytes(b64) {
+    if (typeof Buffer === "function" && typeof atob !== "function") {
+      return new Uint8Array(Buffer.from(String(b64 || ""), "base64"));
+    }
+    const binary = atob(String(b64 || ""));
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      out[i] = binary.charCodeAt(i);
+    }
+    return out;
+  }
+
+  function canonicalPublicJwk(jwk) {
+    return {
+      kty: "EC",
+      crv: "P-256",
+      x: String(jwk?.x || ""),
+      y: String(jwk?.y || ""),
+      ext: true
+    };
+  }
+
+  async function computeKeyFingerprint(publicJwk) {
+    const subtle = getSubtleCrypto();
+    if (!subtle) return "";
+    const canonical = JSON.stringify(canonicalPublicJwk(publicJwk));
+    const digest = await subtle.digest("SHA-256", encoder.encode(canonical));
+    const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+    return hex.slice(0, 24).match(/.{1,4}/g).join(" ");
+  }
+
+  async function computeSafetyNumber(jwkA, jwkB) {
+    const subtle = getSubtleCrypto();
+    if (!subtle || !jwkA || !jwkB) return "";
+    const list = [
+      JSON.stringify(canonicalPublicJwk(jwkA)),
+      JSON.stringify(canonicalPublicJwk(jwkB))
+    ].sort();
+    const digest = await subtle.digest("SHA-256", encoder.encode(list.join("|")));
+    const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+    return hex.slice(0, 32).match(/.{1,4}/g).join(" ");
+  }
+
+  async function generateUserKeyPair() {
+    const subtle = getSubtleCrypto();
+    if (!subtle) throw new Error("Web Crypto API is unavailable in this browser.");
+    const pair = await subtle.generateKey(
+      { name: "ECDH", namedCurve: "P-256" },
+      true,
+      ["deriveBits"]
+    );
+    const publicJwk = canonicalPublicJwk(await subtle.exportKey("jwk", pair.publicKey));
+    const privateJwk = await subtle.exportKey("jwk", pair.privateKey);
+    const fingerprint = await computeKeyFingerprint(publicJwk);
+    return { publicJwk, privateJwk, fingerprint };
+  }
+
+  async function importPrivateKey(privateJwk) {
+    const subtle = getSubtleCrypto();
+    return subtle.importKey(
+      "jwk",
+      privateJwk,
+      { name: "ECDH", namedCurve: "P-256" },
+      false,
+      ["deriveBits"]
+    );
+  }
+
+  async function importPublicKey(publicJwk) {
+    const subtle = getSubtleCrypto();
+    return subtle.importKey(
+      "jwk",
+      canonicalPublicJwk(publicJwk),
+      { name: "ECDH", namedCurve: "P-256" },
+      true,
+      []
+    );
+  }
+
+  async function deriveSharedAesKey(privateKey, publicKey, senderId, recipientId, saltBytes) {
+    const subtle = getSubtleCrypto();
+    const bits = await subtle.deriveBits({ name: "ECDH", public: publicKey }, privateKey, 256);
+    const hkdfKey = await subtle.importKey("raw", bits, "HKDF", false, ["deriveKey"]);
+    const minId = Math.min(Number(senderId), Number(recipientId));
+    const maxId = Math.max(Number(senderId), Number(recipientId));
+    const info = encoder.encode(`webmars-dm-e2ee-v${E2EE_VERSION}:${minId}:${maxId}`);
+    return subtle.deriveKey(
+      { name: "HKDF", hash: "SHA-256", salt: saltBytes, info },
+      hkdfKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  }
+
+  async function derivePinAesKey(pin, saltBytes) {
+    const subtle = getSubtleCrypto();
+    const baseKey = await subtle.importKey("raw", encoder.encode(String(pin)), "PBKDF2", false, ["deriveKey"]);
+    return subtle.deriveKey(
+      { name: "PBKDF2", salt: saltBytes, iterations: PIN_PBKDF2_ITERATIONS, hash: "SHA-256" },
+      baseKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+  }
+
+  function isValidPin(pin) {
+    return PIN_PATTERN.test(String(pin ?? "").trim());
+  }
+
+  async function encryptMessageEnvelope({
+    senderId, recipientId, senderKeyPair, recipientPublicJwk, plaintext, pin = null
+  }) {
+    const subtle = getSubtleCrypto();
+    if (!subtle) throw new Error("Web Crypto API is unavailable in this browser.");
+    const pinLocked = pin !== null && pin !== undefined && String(pin) !== "";
+    if (pinLocked && !isValidPin(pin)) {
+      throw new Error("PIN must be exactly 4 digits.");
+    }
+
+    let innerBytes = encoder.encode(String(plaintext ?? ""));
+    let pinMeta = null;
+    if (pinLocked) {
+      const pinSalt = getRandomValues(new Uint8Array(16));
+      const pinIv = getRandomValues(new Uint8Array(12));
+      const pinKey = await derivePinAesKey(String(pin).trim(), pinSalt);
+      const pinAad = encoder.encode(`webmars-pin-v1:${senderId}:${recipientId}`);
+      const pinCipher = await subtle.encrypt(
+        { name: "AES-GCM", iv: pinIv, additionalData: pinAad },
+        pinKey,
+        innerBytes
+      );
+      pinMeta = {
+        kdf: "PBKDF2-SHA256",
+        iter: PIN_PBKDF2_ITERATIONS,
+        salt: bytesToBase64(pinSalt),
+        iv: bytesToBase64(pinIv)
+      };
+      innerBytes = new Uint8Array(pinCipher);
+    }
+
+    const salt = getRandomValues(new Uint8Array(16));
+    const iv = getRandomValues(new Uint8Array(12));
+    const privKey = await importPrivateKey(senderKeyPair.privateJwk);
+    const pubKey = await importPublicKey(recipientPublicJwk);
+    const aesKey = await deriveSharedAesKey(privKey, pubKey, senderId, recipientId, salt);
+    const aad = encoder.encode(`webmars-dm-v${E2EE_VERSION}:${senderId}:${recipientId}:${pinLocked ? 1 : 0}`);
+    const ct = await subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: aad },
+      aesKey,
+      innerBytes
+    );
+    return {
+      v: E2EE_VERSION,
+      alg: E2EE_ALG,
+      salt: bytesToBase64(salt),
+      iv: bytesToBase64(iv),
+      ct: bytesToBase64(new Uint8Array(ct)),
+      senderPub: canonicalPublicJwk(senderKeyPair.publicJwk),
+      recipientPub: canonicalPublicJwk(recipientPublicJwk),
+      pinLocked,
+      pin: pinMeta
+    };
+  }
+
+  async function decryptMessageEnvelope({
+    envelope, myUserId, myKeyPair, senderId, recipientId
+  }) {
+    const data = typeof envelope === "string" ? JSON.parse(envelope) : envelope;
+    if (!data || typeof data !== "object" || data.v !== E2EE_VERSION) {
+      throw new Error("Unsupported encrypted message format.");
+    }
+    const isSender = Number(myUserId) === Number(senderId);
+    const peerPub = isSender ? data.recipientPub : data.senderPub;
+    if (!peerPub || !myKeyPair?.privateJwk) {
+      throw new Error("Missing encryption key.");
+    }
+    const privKey = await importPrivateKey(myKeyPair.privateJwk);
+    const pubKey = await importPublicKey(peerPub);
+    const salt = base64ToBytes(data.salt);
+    const iv = base64ToBytes(data.iv);
+    const ct = base64ToBytes(data.ct);
+    const aesKey = await deriveSharedAesKey(privKey, pubKey, senderId, recipientId, salt);
+    const pinFlag = data.pinLocked ? 1 : 0;
+    const aad = encoder.encode(`webmars-dm-v${E2EE_VERSION}:${senderId}:${recipientId}:${pinFlag}`);
+    const innerBuf = await getSubtleCrypto().decrypt(
+      { name: "AES-GCM", iv, additionalData: aad },
+      aesKey,
+      ct
+    );
+    if (data.pinLocked) {
+      return {
+        pinLocked: true,
+        innerCipherBytes: new Uint8Array(innerBuf),
+        pinMeta: data.pin,
+        senderId,
+        recipientId
+      };
+    }
+    return {
+      pinLocked: false,
+      text: decoder.decode(innerBuf)
+    };
+  }
+
+  async function unlockPinPayload({ innerCipherBytes, pinMeta, senderId, recipientId, pin }) {
+    if (!isValidPin(pin)) throw new Error("PIN must be exactly 4 digits.");
+    const pinSalt = base64ToBytes(pinMeta.salt);
+    const pinIv = base64ToBytes(pinMeta.iv);
+    const pinKey = await derivePinAesKey(String(pin).trim(), pinSalt);
+    const pinAad = encoder.encode(`webmars-pin-v1:${senderId}:${recipientId}`);
+    const plainBuf = await getSubtleCrypto().decrypt(
+      { name: "AES-GCM", iv: pinIv, additionalData: pinAad },
+      pinKey,
+      innerCipherBytes
+    );
+    return decoder.decode(plainBuf);
+  }
+
+  // Local IndexedDB storage for private E2EE keys and per-contact 4-digit PINs (with memory fallback).
+  const memoryStore = new Map();
+  let dbPromise = null;
+
+  function openE2eeDb() {
+    if (typeof indexedDB === "undefined") return Promise.resolve(null);
+    if (dbPromise) return dbPromise;
+    dbPromise = new Promise((resolve) => {
+      try {
+        const req = indexedDB.open(E2EE_DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(E2EE_KEYS_STORE)) db.createObjectStore(E2EE_KEYS_STORE);
+          if (!db.objectStoreNames.contains(E2EE_PINS_STORE)) db.createObjectStore(E2EE_PINS_STORE);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+    return dbPromise;
+  }
+
+  async function idbGet(storeName, key) {
+    const db = await openE2eeDb();
+    if (!db) return memoryStore.get(`${storeName}:${key}`) ?? null;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(storeName, "readonly");
+        const req = tx.objectStore(storeName).get(key);
+        req.onsuccess = () => resolve(req.result ?? null);
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  async function idbSet(storeName, key, value) {
+    memoryStore.set(`${storeName}:${key}`, value);
+    const db = await openE2eeDb();
+    if (!db) return;
+    await new Promise((resolve) => {
+      try {
+        const tx = db.transaction(storeName, "readwrite");
+        tx.objectStore(storeName).put(value, key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
   }
 
   function countMessageCharacters(text) {
@@ -99,9 +407,7 @@
         return { ok: false, error: "The private project attachment must contain between 1 and 128 files." };
       }
       const serialized = JSON.stringify(project);
-      const sizeBytes = typeof TextEncoder === "function"
-        ? new TextEncoder().encode(serialized).byteLength
-        : serialized.length;
+      const sizeBytes = encoder ? encoder.encode(serialized).byteLength : serialized.length;
       if (sizeBytes > MAX_PRIVATE_PROJECT_BYTES) {
         return { ok: false, error: "The project attachment exceeds 1 MB." };
       }
@@ -231,18 +537,64 @@
     if (ms === null) return "";
     try {
       return new Intl.DateTimeFormat(undefined, {
-        month: "short",
-        day: "numeric",
         hour: "2-digit",
         minute: "2-digit"
       }).format(new Date(ms));
     } catch {
-      return new Date(ms).toISOString().slice(0, 16).replace("T", " ");
+      return new Date(ms).toISOString().slice(11, 16);
     }
   }
 
   function formatPresetLabel(minutes) {
     return minutes === 1440 ? "24h" : (minutes === 60 ? "1h" : `${minutes}m`);
+  }
+
+  function avatarInitial(name) {
+    const cleaned = String(name || "?").replace(/^@/, "").trim();
+    return (cleaned[0] || "?").toUpperCase();
+  }
+
+  function avatarToneIndex(id) {
+    const n = Math.abs(Number(id) || 0);
+    return n % 4;
+  }
+
+  const ICONS = Object.freeze({
+    copy: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+    refresh: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>',
+    search: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+    paperclip: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>',
+    timer: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5"/><path d="M9 2h6"/></svg>',
+    lock: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+    shield: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>',
+    send: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>',
+    back: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>',
+    down: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>'
+  });
+
+  function formatDayKey(isoString) {
+    const ms = parseIsoMs(isoString);
+    if (ms === null) return "";
+    const d = new Date(ms);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }
+
+  function formatDayLabel(isoString, t) {
+    const ms = parseIsoMs(isoString);
+    if (ms === null) return "";
+    const d = new Date(ms);
+    const now = new Date();
+    const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const yestKey = `${yest.getFullYear()}-${String(yest.getMonth() + 1).padStart(2, "0")}-${String(yest.getDate()).padStart(2, "0")}`;
+    const key = formatDayKey(isoString);
+    if (key === todayKey) return t("Today");
+    if (key === yestKey) return t("Yesterday");
+    try {
+      return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" }).format(d);
+    } catch {
+      return key;
+    }
   }
 
   function createUserMessagingWindow(deps) {
@@ -258,12 +610,12 @@
     win.id = "window-user-chat";
     win.className = "desktop-window window-hidden tool-window dialog-window mobile-panel-window chat-window";
     Object.assign(win.style, {
-      left: "110px",
-      top: "56px",
+      left: "100px",
+      top: "52px",
       width: "960px",
       height: "620px",
       minWidth: "300px",
-      minHeight: "320px"
+      minHeight: "340px"
     });
 
     win.innerHTML = `
@@ -276,48 +628,62 @@
         </div>
       </div>
       <div class="window-content chat-content" data-chat-pane="list">
-        <div class="chat-topbar">
-          <div class="chat-identity">
-            <span class="chat-identity-label" data-chat="identity"></span>
-            <button class="tool-btn chat-copy-id-btn" type="button" data-chat="copy-id" data-chat-i18n="Copy ID"></button>
-          </div>
-          <div class="chat-topbar-actions">
-            <button class="tool-btn" type="button" data-chat="new-msg" data-chat-i18n="New message"></button>
-            <button class="tool-btn" type="button" data-chat="refresh" data-chat-i18n="Refresh"></button>
-          </div>
-          <p class="chat-status" data-chat="status" role="status" aria-live="polite"></p>
-        </div>
         <div class="chat-body">
           <aside class="chat-sidebar" data-chat-aria="Conversations">
-            <form class="chat-new-form" data-chat="lookup-form">
-              <label for="chat-recipient-input" class="chat-field-label" data-chat-i18n="User ID or username"></label>
-              <div class="chat-lookup-row">
+            <div class="chat-sidebar-head">
+              <div class="chat-me-card">
+                <span class="chat-avatar chat-avatar-me" data-chat="me-avatar" aria-hidden="true">?</span>
+                <div class="chat-me-meta">
+                  <strong class="chat-me-name" data-chat="identity"></strong>
+                  <span class="chat-me-sub" data-chat="e2ee-me-status"></span>
+                </div>
+              </div>
+              <div class="chat-head-actions">
+                <button class="chat-icon-btn" type="button" data-chat="copy-id" data-chat-title="Copy ID" aria-label="Copy ID">${ICONS.copy}</button>
+                <button class="chat-icon-btn" type="button" data-chat="refresh" data-chat-title="Refresh" aria-label="Refresh">${ICONS.refresh}</button>
+              </div>
+            </div>
+            <form class="chat-search-form" data-chat="lookup-form">
+              <label for="chat-recipient-input" class="chat-sr-only" data-chat-i18n="User ID or username"></label>
+              <div class="chat-search-pill">
+                <span class="chat-search-icon" aria-hidden="true">${ICONS.search}</span>
                 <input id="chat-recipient-input" type="text" autocomplete="off" spellcheck="false" data-chat="recipient-input" />
-                <button class="tool-btn primary" type="submit" data-chat="lookup-submit" data-chat-i18n="Find"></button>
+                <button class="chat-icon-btn chat-search-submit" type="submit" data-chat="lookup-submit" data-chat-title="Find" aria-label="Find">→</button>
               </div>
             </form>
             <div class="chat-conv-list" data-chat="conv-list"></div>
           </aside>
           <section class="chat-main">
-            <div class="chat-thread-header">
-              <button class="tool-btn chat-back-btn" type="button" data-chat="back" data-chat-i18n="Back"></button>
+            <header class="chat-thread-header">
+              <button class="chat-icon-btn chat-back-btn" type="button" data-chat="back" data-chat-title="Back" aria-label="Back">${ICONS.back}</button>
+              <span class="chat-avatar chat-avatar-peer" data-chat="peer-avatar" data-tone="0" aria-hidden="true" hidden>?</span>
               <div class="chat-peer-heading">
-                <strong data-chat="peer-name"></strong>
-                <span class="chat-peer-id" data-chat="peer-id"></span>
-              </div>
-              <button class="tool-btn" type="button" data-chat="thread-refresh" data-chat-i18n="Refresh"></button>
-            </div>
-            <div class="chat-messages" data-chat="messages" role="log" aria-live="polite"></div>
-            <form class="chat-composer" data-chat="composer">
-              <div class="chat-attachment-bar">
-                <div class="chat-attachment-chip" data-chat="attachment-chip" hidden></div>
-                <div class="chat-attach-buttons">
-                  <button class="tool-btn" type="button" data-chat="attach-public" data-chat-i18n="Attach Public Project"></button>
-                  <button class="tool-btn" type="button" data-chat="attach-example" data-chat-i18n="Attach Example"></button>
-                  <button class="tool-btn" type="button" data-chat="attach-private" data-chat-i18n="Attach Private Project"></button>
+                <div class="chat-peer-line">
+                  <strong data-chat="peer-name"></strong>
+                  <span class="chat-peer-id" data-chat="peer-id"></span>
                 </div>
+                <button type="button" class="chat-e2ee-pill" data-chat="e2ee-badge" hidden>
+                  ${ICONS.shield}<span data-chat="e2ee-label"></span>
+                </button>
               </div>
-              <div class="chat-retention">
+              <div class="chat-thread-actions">
+                <button class="chat-icon-btn" type="button" data-chat="pin-settings" data-chat-title="Contact PIN" aria-label="Contact PIN" hidden>${ICONS.lock}</button>
+                <button class="chat-icon-btn" type="button" data-chat="thread-refresh" data-chat-title="Refresh" aria-label="Refresh">${ICONS.refresh}</button>
+              </div>
+            </header>
+            <p class="chat-status" data-chat="status" role="status" aria-live="polite"></p>
+            <div class="chat-messages-wrap">
+              <div class="chat-messages" data-chat="messages" role="log" aria-live="polite"></div>
+              <button type="button" class="chat-scroll-bottom-btn" data-chat="scroll-bottom" data-chat-title="Jump to latest" aria-label="Jump to latest" hidden>${ICONS.down}</button>
+            </div>
+            <form class="chat-composer" data-chat="composer">
+              <div class="chat-attachment-chip" data-chat="attachment-chip" hidden></div>
+              <div class="chat-popover" data-chat="attach-popover" hidden>
+                <button type="button" class="chat-popover-item" data-chat="attach-public" data-chat-i18n="Attach Public Project"></button>
+                <button type="button" class="chat-popover-item" data-chat="attach-example" data-chat-i18n="Attach Example"></button>
+                <button type="button" class="chat-popover-item" data-chat="attach-private" data-chat-i18n="Attach Private Project"></button>
+              </div>
+              <div class="chat-popover chat-timer-popover" data-chat="timer-popover" hidden>
                 <div class="chat-retention-row">
                   <label class="chat-retention-check">
                     <input type="checkbox" checked data-chat="expire-enabled" />
@@ -333,18 +699,25 @@
                   </label>
                   <input type="number" class="chat-retention-num" min="${MIN_READ_DELETE_MINUTES}" max="${MAX_READ_DELETE_MINUTES}" step="1" value="${DEFAULT_READ_DELETE_MINUTES}" data-chat="read-delete-minutes" />
                   <span class="chat-retention-unit" data-chat-i18n="min"></span>
-                  <div class="chat-presets">
-                    ${READ_DELETE_PRESETS.map((minutes) => (
-                      `<button type="button" class="tool-btn chat-preset-btn" data-chat-preset="${minutes}">${formatPresetLabel(minutes)}</button>`
-                    )).join("")}
-                  </div>
+                </div>
+                <div class="chat-presets">
+                  ${READ_DELETE_PRESETS.map((minutes) => (
+                    `<button type="button" class="tool-btn chat-preset-btn" data-chat-preset="${minutes}">${formatPresetLabel(minutes)}</button>`
+                  )).join("")}
                 </div>
               </div>
-              <label for="chat-compose-input" class="chat-sr-only" data-chat-i18n="Message"></label>
-              <textarea id="chat-compose-input" class="chat-compose-input" maxlength="${MAX_MESSAGE_LENGTH}" rows="3" data-chat="compose-input"></textarea>
-              <div class="chat-composer-footer">
-                <span class="chat-char-counter" data-chat="char-counter">0 / ${MAX_MESSAGE_LENGTH}</span>
-                <button class="tool-btn primary" type="submit" data-chat="send" data-chat-i18n="Send"></button>
+              <div class="chat-composer-bar">
+                <div class="chat-composer-tools">
+                  <button class="chat-icon-btn" type="button" data-chat="toggle-attach" data-chat-title="Attach" aria-label="Attach">${ICONS.paperclip}</button>
+                  <button class="chat-icon-btn chat-timer-toggle" type="button" data-chat="toggle-timer" data-chat-title="Auto-delete" aria-label="Auto-delete">
+                    ${ICONS.timer}<span class="chat-mini-badge" data-chat="timer-badge"></span>
+                  </button>
+                  <button class="chat-icon-btn chat-pin-toggle" type="button" data-chat="toggle-pin" data-chat-title="Protect with 4-digit PIN" aria-label="Protect with 4-digit PIN" aria-pressed="false">${ICONS.lock}</button>
+                </div>
+                <label for="chat-compose-input" class="chat-sr-only" data-chat-i18n="Message"></label>
+                <textarea id="chat-compose-input" class="chat-compose-input" maxlength="${MAX_MESSAGE_LENGTH}" rows="1" data-chat="compose-input"></textarea>
+                <span class="chat-char-counter" data-chat="char-counter">0/${MAX_MESSAGE_LENGTH}</span>
+                <button class="chat-send-btn" type="submit" data-chat="send" data-chat-title="Send" aria-label="Send">${ICONS.send}</button>
               </div>
             </form>
           </section>
@@ -357,21 +730,33 @@
 
     const q = (selector) => win.querySelector(selector);
     const content = q(".chat-content");
+    const meAvatarEl = q('[data-chat="me-avatar"]');
     const identityEl = q('[data-chat="identity"]');
+    const e2eeMeStatusEl = q('[data-chat="e2ee-me-status"]');
     const copyIdBtn = q('[data-chat="copy-id"]');
-    const newMsgBtn = q('[data-chat="new-msg"]');
     const refreshBtn = q('[data-chat="refresh"]');
     const statusEl = q('[data-chat="status"]');
     const lookupForm = q('[data-chat="lookup-form"]');
     const recipientInput = q('[data-chat="recipient-input"]');
     const convListEl = q('[data-chat="conv-list"]');
     const backBtn = q('[data-chat="back"]');
+    const peerAvatarEl = q('[data-chat="peer-avatar"]');
     const peerNameEl = q('[data-chat="peer-name"]');
     const peerIdEl = q('[data-chat="peer-id"]');
+    const e2eeBadgeBtn = q('[data-chat="e2ee-badge"]');
+    const e2eeLabelEl = q('[data-chat="e2ee-label"]');
+    const pinSettingsBtn = q('[data-chat="pin-settings"]');
     const threadRefreshBtn = q('[data-chat="thread-refresh"]');
     const messagesEl = q('[data-chat="messages"]');
+    const scrollBottomBtn = q('[data-chat="scroll-bottom"]');
     const composerForm = q('[data-chat="composer"]');
     const attachmentChipEl = q('[data-chat="attachment-chip"]');
+    const attachPopoverEl = q('[data-chat="attach-popover"]');
+    const timerPopoverEl = q('[data-chat="timer-popover"]');
+    const toggleAttachBtn = q('[data-chat="toggle-attach"]');
+    const toggleTimerBtn = q('[data-chat="toggle-timer"]');
+    const timerBadgeEl = q('[data-chat="timer-badge"]');
+    const togglePinBtn = q('[data-chat="toggle-pin"]');
     const attachPublicBtn = q('[data-chat="attach-public"]');
     const attachExampleBtn = q('[data-chat="attach-example"]');
     const attachPrivateBtn = q('[data-chat="attach-private"]');
@@ -394,8 +779,19 @@
     let isLoadingThread = false;
     let requestEpoch = 0;
 
+    let myKeyPair = null;
+    let peerPublicKey = null; // { publicKeyJwk, fingerprint }
+    let pinLockOutgoing = false;
+    const unlockedMessageTexts = new Map(); // msgId -> decrypted text (in-memory only)
+    const decryptedCache = new Map(); // msgId -> { text, pinLocked, innerCipherBytes?, pinMeta? }
+
     function isWindowVisible() {
       return !win.classList.contains("window-hidden") && !win.classList.contains("window-minimized");
+    }
+
+    function closePopovers() {
+      attachPopoverEl.hidden = true;
+      timerPopoverEl.hidden = true;
     }
 
     function setStatus(message, tone = "") {
@@ -404,14 +800,86 @@
       statusEl.dataset.tone = tone;
     }
 
+    async function ensureMyE2eeKey() {
+      const me = typeof getCurrentUser === "function" ? getCurrentUser() : null;
+      if (!me?.id || !getSubtleCrypto()) return null;
+      const storeKey = `user-${me.id}`;
+      let stored = await idbGet(E2EE_KEYS_STORE, storeKey);
+      if (!stored?.publicJwk || !stored?.privateJwk) {
+        stored = await generateUserKeyPair();
+        await idbSet(E2EE_KEYS_STORE, storeKey, stored);
+      }
+      myKeyPair = stored;
+      try {
+        await cloudRequestJson("/messages/keys/me", {
+          method: "PUT",
+          body: { publicKeyJwk: stored.publicJwk, fingerprint: stored.fingerprint }
+        });
+      } catch {
+        // Offline / server without key endpoint yet; keep local key.
+      }
+      updateIdentity();
+      return stored;
+    }
+
+    async function fetchPeerKey(peerId) {
+      if (!peerId) {
+        peerPublicKey = null;
+        return null;
+      }
+      try {
+        const payload = await cloudRequestJson(`/messages/keys/${encodeURIComponent(String(peerId))}`);
+        peerPublicKey = payload?.key?.publicKeyJwk ? payload.key : null;
+      } catch {
+        peerPublicKey = null;
+      }
+      updateE2eeHeader();
+      return peerPublicKey;
+    }
+
+    async function getContactPin(peerId) {
+      const me = typeof getCurrentUser === "function" ? getCurrentUser() : null;
+      if (!me?.id || !peerId) return "";
+      return String((await idbGet(E2EE_PINS_STORE, `pin-${me.id}-${peerId}`)) || "");
+    }
+
+    async function setContactPin(peerId, pin) {
+      const me = typeof getCurrentUser === "function" ? getCurrentUser() : null;
+      if (!me?.id || !peerId) return;
+      await idbSet(E2EE_PINS_STORE, `pin-${me.id}-${peerId}`, String(pin || "").trim());
+    }
+
     function updateIdentity() {
       const user = typeof getCurrentUser === "function" ? getCurrentUser() : null;
       if (user && user.id) {
         identityEl.textContent = `@${user.username || "user"} · #${user.id}`;
+        meAvatarEl.textContent = avatarInitial(user.username || "U");
+        e2eeMeStatusEl.textContent = myKeyPair ? t("E2EE ready") : t("Initializing E2EE...");
         copyIdBtn.disabled = false;
       } else {
         identityEl.textContent = t("Not signed in");
+        meAvatarEl.textContent = "?";
+        e2eeMeStatusEl.textContent = "";
         copyIdBtn.disabled = true;
+      }
+    }
+
+    function updateE2eeHeader() {
+      if (!selectedPeer) {
+        e2eeBadgeBtn.hidden = true;
+        pinSettingsBtn.hidden = true;
+        return;
+      }
+      pinSettingsBtn.hidden = false;
+      e2eeBadgeBtn.hidden = false;
+      if (peerPublicKey && myKeyPair) {
+        e2eeBadgeBtn.dataset.state = "active";
+        e2eeLabelEl.textContent = t("E2EE");
+        e2eeBadgeBtn.title = t("End-to-end encrypted (click for safety number)");
+      } else {
+        e2eeBadgeBtn.dataset.state = "pending";
+        e2eeLabelEl.textContent = t("No key yet");
+        e2eeBadgeBtn.title = t("Recipient has not opened Messages yet to publish an E2EE key.");
       }
     }
 
@@ -421,12 +889,27 @@
       const readOn = readDeleteEnabledEl.checked;
       readDeleteMinutesEl.disabled = !readOn;
       presetButtons.forEach((btn) => { btn.disabled = !readOn; });
+      const parts = [];
+      if (expireOn) parts.push(`${expireDaysEl.value || DEFAULT_EXPIRE_DAYS}d`);
+      if (readOn) {
+        const mins = Number(readDeleteMinutesEl.value) || DEFAULT_READ_DELETE_MINUTES;
+        parts.push(formatPresetLabel(mins));
+      }
+      timerBadgeEl.textContent = parts.length ? parts.join("·") : "";
+      timerBadgeEl.hidden = !parts.length;
     }
 
     function updateCharCounter() {
       const count = countMessageCharacters(composeInput.value);
-      charCounterEl.textContent = `${count} / ${MAX_MESSAGE_LENGTH}`;
+      charCounterEl.textContent = `${count}/${MAX_MESSAGE_LENGTH}`;
       charCounterEl.dataset.state = count > MAX_MESSAGE_LENGTH ? "error" : (count >= 900 ? "warn" : "ok");
+      composeInput.style.height = "auto";
+      composeInput.style.height = `${Math.min(composeInput.scrollHeight, 110)}px`;
+    }
+
+    function updatePinToggleUi() {
+      togglePinBtn.setAttribute("aria-pressed", pinLockOutgoing ? "true" : "false");
+      togglePinBtn.classList.toggle("active", pinLockOutgoing);
     }
 
     function renderAttachmentChip() {
@@ -447,7 +930,7 @@
       attachmentChipEl.innerHTML = `
         <span class="chat-att-badge">${escapeHtml(kindLabel)}</span>
         <span class="chat-att-detail">${escapeHtml(detail)}</span>
-        <button type="button" class="tool-btn chat-att-remove" data-chat="remove-attachment">${escapeHtml(t("Remove"))}</button>
+        <button type="button" class="chat-icon-btn chat-att-remove" data-chat="remove-attachment" aria-label="${escapeHtml(t("Remove"))}">×</button>
       `;
       attachmentChipEl.querySelector('[data-chat="remove-attachment"]')?.addEventListener("click", () => {
         pendingAttachment = null;
@@ -455,31 +938,55 @@
       });
     }
 
+    function attachmentKindLabel(kind) {
+      if (kind === "public") return t("Public Library");
+      if (kind === "example") return t("Built-in Example");
+      return t("Private Project Copy");
+    }
+
     function renderConversations() {
+      const filterText = String(recipientInput.value || "").trim().replace(/^[@#]/, "").toLowerCase();
+      const visibleConversations = filterText
+        ? conversations.filter((conv) => {
+            const peer = conv.peer || {};
+            return String(peer.username || "").toLowerCase().includes(filterText)
+              || String(peer.id || "").includes(filterText);
+          })
+        : conversations;
       if (!conversations.length) {
         convListEl.innerHTML = `<p class="chat-empty">${escapeHtml(t("No conversations yet. Find a user by ID or username to start chatting."))}</p>`;
         return;
       }
-      convListEl.innerHTML = conversations.map((conv) => {
+      if (!visibleConversations.length) {
+        convListEl.innerHTML = `<p class="chat-empty">${escapeHtml(t("No matching conversations. Press Enter to find a user."))}</p>`;
+        return;
+      }
+      convListEl.innerHTML = visibleConversations.map((conv) => {
         const peer = conv.peer || {};
         const peerId = Number(peer.id) || 0;
         const active = selectedPeer && Number(selectedPeer.id) === peerId;
         const unread = Math.max(0, Number(conv.unreadCount) || 0);
         const last = conv.lastMessage || null;
-        const preview = last
-          ? (last.body ? String(last.body).slice(0, 80) : (last.attachment ? `[${attachmentKindLabel(last.attachment.kind)}]` : ""))
-          : "";
+        let preview = "";
+        if (last) {
+          if (last.pinLocked) preview = `🔒 ${t("PIN-protected message")}`;
+          else if (last.encryptedBody) preview = `🔒 ${t("Encrypted message")}`;
+          else if (last.body) preview = String(last.body).slice(0, 60);
+          else if (last.attachment) preview = `[${attachmentKindLabel(last.attachment.kind)}]`;
+        }
         const time = last?.createdAt ? formatMessageTimestamp(last.createdAt) : "";
         return `
           <button type="button" class="chat-conv-item${active ? " active" : ""}" data-peer-id="${peerId}" aria-current="${active ? "true" : "false"}">
-            <div class="chat-conv-top">
-              <strong class="chat-conv-name">@${escapeHtml(peer.username || "user")}</strong>
-              <span class="chat-conv-id">#${peerId}</span>
-              ${unread > 0 ? `<span class="chat-unread-badge" aria-label="${escapeHtml(t("{count} unread", { count: unread }))}">${unread}</span>` : ""}
-            </div>
-            <div class="chat-conv-bottom">
-              <span class="chat-conv-preview">${escapeHtml(preview || t("No messages yet"))}</span>
-              ${time ? `<span class="chat-conv-time">${escapeHtml(time)}</span>` : ""}
+            <span class="chat-avatar" data-tone="${avatarToneIndex(peerId)}" aria-hidden="true">${escapeHtml(avatarInitial(peer.username))}</span>
+            <div class="chat-conv-body">
+              <div class="chat-conv-top">
+                <strong class="chat-conv-name">@${escapeHtml(peer.username || "user")}</strong>
+                ${time ? `<span class="chat-conv-time">${escapeHtml(time)}</span>` : ""}
+              </div>
+              <div class="chat-conv-bottom">
+                <span class="chat-conv-preview">${escapeHtml(preview || t("No messages yet"))}</span>
+                ${unread > 0 ? `<span class="chat-unread-badge" aria-label="${escapeHtml(t("{count} unread", { count: unread }))}">${unread}</span>` : ""}
+              </div>
             </div>
           </button>
         `;
@@ -493,31 +1000,76 @@
       });
     }
 
-    function attachmentKindLabel(kind) {
-      if (kind === "public") return t("Public Library");
-      if (kind === "example") return t("Built-in Example");
-      return t("Private Project Copy");
+    async function resolveMessageView(msg) {
+      if (!msg.encryptedBody) {
+        return { text: String(msg.body || ""), e2ee: false, locked: false };
+      }
+      const me = typeof getCurrentUser === "function" ? getCurrentUser() : null;
+      if (unlockedMessageTexts.has(msg.id)) {
+        return { text: unlockedMessageTexts.get(msg.id), e2ee: true, locked: false, wasPinLocked: true };
+      }
+      if (decryptedCache.has(msg.id)) {
+        const cached = decryptedCache.get(msg.id);
+        if (!cached.pinLocked) return { text: cached.text, e2ee: true, locked: false };
+        return { text: "", e2ee: true, locked: true, pinData: cached };
+      }
+      if (!myKeyPair || !me?.id) {
+        return { text: t("Encrypted message (key unavailable on this device)."), e2ee: true, locked: false, undecryptable: true };
+      }
+      try {
+        const res = await decryptMessageEnvelope({
+          envelope: msg.encryptedBody,
+          myUserId: me.id,
+          myKeyPair,
+          senderId: msg.senderId,
+          recipientId: msg.recipientId
+        });
+        decryptedCache.set(msg.id, res);
+        if (!res.pinLocked) {
+          return { text: res.text, e2ee: true, locked: false };
+        }
+        // Try auto-unlock with locally saved contact PIN if set.
+        const savedPin = await getContactPin(selectedPeer?.id);
+        if (savedPin && isValidPin(savedPin)) {
+          try {
+            const plain = await unlockPinPayload({ ...res, pin: savedPin });
+            unlockedMessageTexts.set(msg.id, plain);
+            return { text: plain, e2ee: true, locked: false, wasPinLocked: true };
+          } catch {
+            // Saved PIN changed or differs from the one used when sending.
+          }
+        }
+        return { text: "", e2ee: true, locked: true, pinData: res };
+      } catch {
+        return { text: t("Encrypted message (could not decrypt with this device key)."), e2ee: true, locked: false, undecryptable: true };
+      }
     }
 
-    function renderThread(options = {}) {
+    async function renderThread(options = {}) {
       const me = typeof getCurrentUser === "function" ? getCurrentUser() : null;
       const myId = Number(me?.id) || 0;
       const nowMs = Date.now();
       threadMessages = threadMessages.filter((msg) => !isMessageExpired(msg, nowMs));
 
       if (!selectedPeer) {
+        peerAvatarEl.hidden = true;
         peerNameEl.textContent = t("Select a conversation");
         peerIdEl.textContent = "";
         threadRefreshBtn.disabled = true;
         sendBtn.disabled = true;
+        updateE2eeHeader();
         messagesEl.innerHTML = `<p class="chat-empty">${escapeHtml(t("Choose a conversation or enter a user ID or username to start messaging."))}</p>`;
         return;
       }
 
+      peerAvatarEl.hidden = false;
+      peerAvatarEl.textContent = avatarInitial(selectedPeer.username);
+      peerAvatarEl.dataset.tone = String(avatarToneIndex(selectedPeer.id));
       peerNameEl.textContent = `@${selectedPeer.username || "user"}`;
       peerIdEl.textContent = `#${selectedPeer.id}`;
       threadRefreshBtn.disabled = false;
       sendBtn.disabled = isSending;
+      updateE2eeHeader();
 
       if (!threadMessages.length) {
         messagesEl.innerHTML = `<p class="chat-empty">${escapeHtml(t("No messages in this conversation yet."))}</p>`;
@@ -527,53 +1079,80 @@
       const wasNearBottom = options.forceScroll === true
         || (messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight) < 80;
 
+      const resolved = await Promise.all(threadMessages.map((msg) => resolveMessageView(msg)));
+
+      let lastDayKey = "";
       messagesEl.innerHTML = threadMessages.map((msg, idx) => {
+        const dayKey = formatDayKey(msg.createdAt);
+        const daySeparator = (dayKey && dayKey !== lastDayKey)
+          ? `<div class="chat-day-sep"><span>${escapeHtml(formatDayLabel(msg.createdAt, t))}</span></div>`
+          : "";
+        if (dayKey) lastDayKey = dayKey;
+        const view = resolved[idx];
         const isMine = Number(msg.senderId) === myId;
         const isLatest = idx === threadMessages.length - 1;
         const retentionParts = formatRetentionSummary(msg, nowMs, t);
-        const receipt = isMine ? (msg.readAt ? t("Read") : t("Sent")) : "";
+        const receipt = isMine ? (msg.readAt ? "✓✓" : "✓") : "";
+        const receiptTitle = isMine ? (msg.readAt ? t("Read") : t("Sent")) : "";
         const att = msg.attachment && typeof msg.attachment === "object" ? msg.attachment : null;
         let attHtml = "";
-        if (att && att.kind === "public") {
-          const refLabel = `${att.slug || ""}${att.revision ? `@${att.revision}` : ""}`;
-          attHtml = `
-            <div class="chat-attachment-card" data-att-kind="public">
-              <div class="chat-att-head"><span class="chat-att-badge">${escapeHtml(t("Public Library"))}</span><span class="chat-att-link-tag">${escapeHtml(t("Symbolic link"))}</span></div>
-              <div class="chat-att-title">${escapeHtml(att.title || att.slug || "")}</div>
-              <div class="chat-att-sub">${escapeHtml(refLabel)}</div>
-              <button type="button" class="tool-btn" data-action="open-public" data-msg-id="${escapeHtml(msg.id)}">${escapeHtml(t("Open Public Project"))}</button>
-            </div>
-          `;
-        } else if (att && att.kind === "example") {
-          attHtml = `
-            <div class="chat-attachment-card" data-att-kind="example">
-              <div class="chat-att-head"><span class="chat-att-badge">${escapeHtml(t("Built-in Example"))}</span><span class="chat-att-link-tag">${escapeHtml(t("Symbolic link"))}</span></div>
-              <div class="chat-att-title">${escapeHtml(att.title || att.exampleId || "")}</div>
-              <div class="chat-att-sub">${escapeHtml(att.exampleId || "")}</div>
-              <button type="button" class="tool-btn" data-action="open-example" data-msg-id="${escapeHtml(msg.id)}">${escapeHtml(t("Open Example"))}</button>
-            </div>
-          `;
-        } else if (att && att.kind === "private") {
-          attHtml = `
-            <div class="chat-attachment-card" data-att-kind="private">
-              <div class="chat-att-head"><span class="chat-att-badge">${escapeHtml(t("Private Project Copy"))}</span></div>
-              <div class="chat-att-title">${escapeHtml(att.name || t("Private project"))}</div>
-              <div class="chat-att-sub">${escapeHtml(`${t("{count} file(s)", { count: Number(att.fileCount) || 0 })} · ${formatBytesCompact(att.sizeBytes)}`)}</div>
-              <button type="button" class="tool-btn primary" data-action="import-private" data-msg-id="${escapeHtml(msg.id)}">${escapeHtml(t("Import to My Projects"))}</button>
-            </div>
-          `;
+        if (att && !view.locked) {
+          if (att.kind === "public") {
+            const refLabel = `${att.slug || ""}${att.revision ? `@${att.revision}` : ""}`;
+            attHtml = `
+              <div class="chat-attachment-card" data-att-kind="public">
+                <div class="chat-att-head"><span class="chat-att-badge">${escapeHtml(t("Public Library"))}</span><span class="chat-att-link-tag">${escapeHtml(t("Symbolic link"))}</span></div>
+                <div class="chat-att-title">${escapeHtml(att.title || att.slug || "")}</div>
+                <div class="chat-att-sub">${escapeHtml(refLabel)}</div>
+                <button type="button" class="tool-btn" data-action="open-public" data-msg-id="${escapeHtml(msg.id)}">${escapeHtml(t("Open Public Project"))}</button>
+              </div>
+            `;
+          } else if (att.kind === "example") {
+            attHtml = `
+              <div class="chat-attachment-card" data-att-kind="example">
+                <div class="chat-att-head"><span class="chat-att-badge">${escapeHtml(t("Built-in Example"))}</span><span class="chat-att-link-tag">${escapeHtml(t("Symbolic link"))}</span></div>
+                <div class="chat-att-title">${escapeHtml(att.title || att.exampleId || "")}</div>
+                <div class="chat-att-sub">${escapeHtml(att.exampleId || "")}</div>
+                <button type="button" class="tool-btn" data-action="open-example" data-msg-id="${escapeHtml(msg.id)}">${escapeHtml(t("Open Example"))}</button>
+              </div>
+            `;
+          } else if (att.kind === "private") {
+            attHtml = `
+              <div class="chat-attachment-card" data-att-kind="private">
+                <div class="chat-att-head"><span class="chat-att-badge">${escapeHtml(t("Private Project Copy"))}</span></div>
+                <div class="chat-att-title">${escapeHtml(att.name || t("Private project"))}</div>
+                <div class="chat-att-sub">${escapeHtml(`${t("{count} file(s)", { count: Number(att.fileCount) || 0 })} · ${formatBytesCompact(att.sizeBytes)}`)}</div>
+                <button type="button" class="tool-btn primary" data-action="import-private" data-msg-id="${escapeHtml(msg.id)}">${escapeHtml(t("Import to My Projects"))}</button>
+              </div>
+            `;
+          }
         }
-        return `
+        const bodyHtml = view.locked
+          ? `<div class="chat-pin-locked-box">
+               <span class="chat-pin-locked-label">${ICONS.lock} ${escapeHtml(t("PIN-protected message"))}</span>
+               <button type="button" class="tool-btn primary" data-action="unlock-pin" data-msg-id="${escapeHtml(msg.id)}">${escapeHtml(t("Unlock with PIN"))}</button>
+             </div>`
+          : (view.text ? `<div class="chat-msg-body${view.undecryptable ? " chat-msg-muted" : ""}">${escapeHtml(view.text)}</div>` : "");
+        const lockMarker = (view.e2ee || view.wasPinLocked)
+          ? `<span class="chat-msg-sec" title="${escapeHtml(view.wasPinLocked ? t("E2EE + PIN protected") : t("End-to-end encrypted"))}">${view.wasPinLocked ? "🔐" : "🔒"}</span>`
+          : "";
+        const copyBtn = (!view.locked && !view.undecryptable && view.text)
+          ? `<button type="button" class="chat-msg-action" data-action="copy-msg" data-msg-id="${escapeHtml(msg.id)}" title="${escapeHtml(t("Copy"))}" aria-label="${escapeHtml(t("Copy"))}">${ICONS.copy}</button>`
+          : "";
+        return `${daySeparator}
           <article class="chat-msg ${isMine ? "chat-msg-sent" : "chat-msg-received"}${isLatest ? " chat-msg-latest" : ""}" data-msg-id="${escapeHtml(msg.id)}">
-            <header class="chat-msg-meta">
-              <span class="chat-msg-sender">${escapeHtml(isMine ? t("You") : `@${selectedPeer.username || "user"}`)}</span>
-              <span class="chat-msg-time">${escapeHtml(formatMessageTimestamp(msg.createdAt))}</span>
-              ${receipt ? `<span class="chat-msg-receipt">${escapeHtml(receipt)}</span>` : ""}
-              <button type="button" class="chat-msg-delete" data-action="delete-msg" data-msg-id="${escapeHtml(msg.id)}" title="${escapeHtml(t("Delete message"))}" aria-label="${escapeHtml(t("Delete message"))}">×</button>
-            </header>
-            ${msg.body ? `<div class="chat-msg-body">${escapeHtml(msg.body)}</div>` : ""}
+            ${bodyHtml}
             ${attHtml}
-            <footer class="chat-msg-retention">${retentionParts.map((part) => `<span>${escapeHtml(part)}</span>`).join(" · ")}</footer>
+            <footer class="chat-msg-footer">
+              <span class="chat-msg-retention">${retentionParts.map((part) => escapeHtml(part)).join(" · ")}</span>
+              <span class="chat-msg-meta-right">
+                ${lockMarker}
+                <span class="chat-msg-time">${escapeHtml(formatMessageTimestamp(msg.createdAt))}</span>
+                ${receipt ? `<span class="chat-msg-receipt" title="${escapeHtml(receiptTitle)}">${escapeHtml(receipt)}</span>` : ""}
+                ${copyBtn}
+                <button type="button" class="chat-msg-delete" data-action="delete-msg" data-msg-id="${escapeHtml(msg.id)}" title="${escapeHtml(t("Delete message"))}" aria-label="${escapeHtml(t("Delete message"))}">×</button>
+              </span>
+            </footer>
           </article>
         `;
       }).join("");
@@ -592,6 +1171,16 @@
             void handleImportPrivateAttachment(msg);
           } else if (action === "delete-msg") {
             void handleDeleteMessage(msg);
+          } else if (action === "unlock-pin") {
+            void handleUnlockMessagePin(msg);
+          } else if (action === "copy-msg") {
+            const view = resolved[threadMessages.indexOf(msg)];
+            if (view?.text) {
+              navigator.clipboard?.writeText(view.text).then(() => {
+                setStatus(t("Copied."));
+                announceActionStatus?.(t("Copied."));
+              }).catch(() => {});
+            }
           }
         });
       });
@@ -608,6 +1197,93 @@
           messagesEl.scrollTop = messagesEl.scrollHeight;
         }
       }
+    }
+
+    async function handleUnlockMessagePin(msg) {
+      const pinData = decryptedCache.get(msg.id);
+      if (!pinData?.pinLocked) return;
+      const result = await runDialogForm({
+        title: t("Unlock with PIN"),
+        message: t("Enter the 4-digit PIN used to protect this message."),
+        confirmLabel: t("Unlock"),
+        cancelLabel: t("Cancel"),
+        width: "380px",
+        sections: [{
+          fields: [{
+            name: "pin",
+            label: t("4-digit PIN"),
+            type: "password",
+            inputMode: "numeric",
+            autocomplete: "off",
+            value: ""
+          }]
+        }]
+      }, { windowIdPrefix: "window-chat-pin-unlock" });
+      if (!result?.ok) return;
+      const pin = String(result.value?.pin || "").trim();
+      if (!isValidPin(pin)) {
+        setStatus(t("PIN must be exactly 4 digits."), "error");
+        return;
+      }
+      try {
+        const plain = await unlockPinPayload({ ...pinData, pin });
+        unlockedMessageTexts.set(msg.id, plain);
+        setStatus("");
+        await renderThread();
+      } catch {
+        setStatus(t("Incorrect PIN."), "error");
+      }
+    }
+
+    async function handleManageContactPin() {
+      if (!selectedPeer) return;
+      const currentPin = await getContactPin(selectedPeer.id);
+      const result = await runDialogForm({
+        title: t("Contact PIN"),
+        message: t("Set a local 4-digit PIN for PIN-protected messages with @{name}. Changing the PIN only affects new messages.", { name: selectedPeer.username }),
+        confirmLabel: t("Save"),
+        cancelLabel: t("Cancel"),
+        width: "430px",
+        sections: [{
+          fields: [{
+            name: "pin",
+            label: t("4-digit PIN (leave blank to clear)"),
+            type: "password",
+            reveal: true,
+            inputMode: "numeric",
+            autocomplete: "off",
+            value: currentPin
+          }]
+        }]
+      }, { windowIdPrefix: "window-chat-pin-config" });
+      if (!result?.ok) return;
+      const nextPin = String(result.value?.pin || "").trim();
+      if (nextPin && !isValidPin(nextPin)) {
+        setStatus(t("PIN must be exactly 4 digits."), "error");
+        return;
+      }
+      await setContactPin(selectedPeer.id, nextPin);
+      setStatus(nextPin ? t("PIN saved locally for this contact.") : t("PIN cleared for this contact."));
+    }
+
+    async function handleShowSafetyNumber() {
+      if (!selectedPeer) return;
+      if (!myKeyPair || !peerPublicKey?.publicKeyJwk) {
+        setStatus(t("Recipient has not opened Messages yet to publish an E2EE key."), "error");
+        return;
+      }
+      const safety = await computeSafetyNumber(myKeyPair.publicJwk, peerPublicKey.publicKeyJwk);
+      await runDialogForm({
+        title: t("End-to-end encryption"),
+        message: t("ECDH P-256 · HKDF-SHA-256 · AES-256-GCM. Compare this safety number with @{name} to verify your keys:\n{number}", {
+          name: selectedPeer.username,
+          number: safety
+        }),
+        hideConfirm: true,
+        cancelLabel: t("Close"),
+        width: "440px",
+        sections: []
+      }, { windowIdPrefix: "window-chat-safety" });
     }
 
     async function handleImportPrivateAttachment(msg) {
@@ -669,7 +1345,9 @@
           method: "DELETE"
         });
         threadMessages = threadMessages.filter((item) => Number(item.id) !== Number(msg.id));
-        renderThread();
+        unlockedMessageTexts.delete(msg.id);
+        decryptedCache.delete(msg.id);
+        await renderThread();
         announceActionStatus?.(t("Message deleted."));
         void loadConversations({ silent: true });
       } catch (error) {
@@ -700,7 +1378,7 @@
         if (epoch !== requestEpoch || Number(selectedPeer?.id) !== Number(peerId)) return;
         if (payload?.peer) selectedPeer = { id: Number(payload.peer.id), username: String(payload.peer.username || "") };
         threadMessages = Array.isArray(payload?.messages) ? payload.messages : [];
-        renderThread({ forceScroll: options.forceScroll === true });
+        await renderThread({ forceScroll: options.forceScroll === true });
         if (payload?.markedReadCount > 0) {
           void loadConversations({ silent: true });
         }
@@ -716,9 +1394,11 @@
       if (!peer || !Number(peer.id)) return;
       selectedPeer = { id: Number(peer.id), username: String(peer.username || "") };
       content.setAttribute("data-chat-pane", "thread");
+      closePopovers();
       renderConversations();
       threadMessages = [];
-      renderThread({ forceScroll: true });
+      await fetchPeerKey(selectedPeer.id);
+      await renderThread({ forceScroll: true });
       await loadThread(selectedPeer.id, { forceScroll: true });
       composeInput.focus({ preventScroll: true });
     }
@@ -754,6 +1434,7 @@
     async function handleSendMessage(event) {
       event.preventDefault();
       if (isSending) return;
+      closePopovers();
       const draftCheck = validateMessageDraft({
         peerId: selectedPeer?.id,
         recipient: recipientInput.value,
@@ -769,6 +1450,44 @@
         return;
       }
       const draft = draftCheck.value;
+      const me = typeof getCurrentUser === "function" ? getCurrentUser() : null;
+
+      let pinToUse = null;
+      if (pinLockOutgoing) {
+        if (!myKeyPair || !peerPublicKey?.publicKeyJwk) {
+          setStatus(t("PIN protection requires end-to-end encryption (recipient must open Messages first)."), "error");
+          return;
+        }
+        pinToUse = await getContactPin(draft.peerId);
+        if (!isValidPin(pinToUse)) {
+          const pinRes = await runDialogForm({
+            title: t("Protect with 4-digit PIN"),
+            message: t("Choose a 4-digit PIN for this message (it will be saved locally for this contact)."),
+            confirmLabel: t("Send"),
+            cancelLabel: t("Cancel"),
+            width: "400px",
+            sections: [{
+              fields: [{
+                name: "pin",
+                label: t("4-digit PIN"),
+                type: "password",
+                reveal: true,
+                inputMode: "numeric",
+                autocomplete: "off",
+                value: ""
+              }]
+            }]
+          }, { windowIdPrefix: "window-chat-pin-send" });
+          if (!pinRes?.ok) return;
+          pinToUse = String(pinRes.value?.pin || "").trim();
+          if (!isValidPin(pinToUse)) {
+            setStatus(t("PIN must be exactly 4 digits."), "error");
+            return;
+          }
+          await setContactPin(draft.peerId, pinToUse);
+        }
+      }
+
       isSending = true;
       sendBtn.disabled = true;
       setStatus(t("Sending message..."));
@@ -777,7 +1496,8 @@
           body: draft.body,
           attachment: draft.attachment,
           expireAfterDays: draft.expireAfterDays,
-          deleteAfterReadMinutes: draft.deleteAfterReadMinutes
+          deleteAfterReadMinutes: draft.deleteAfterReadMinutes,
+          pinLocked: Boolean(pinToUse)
         };
         if (draft.peerId) {
           bodyPayload.recipientId = draft.peerId;
@@ -786,11 +1506,27 @@
         } else if (draft.recipient?.kind === "username") {
           bodyPayload.recipientUsername = draft.recipient.username;
         }
+
+        // Encrypt client-side with ECDH P-256 + HKDF-SHA-256 + AES-256-GCM (+ optional PBKDF2 PIN layer).
+        if (myKeyPair && peerPublicKey?.publicKeyJwk && me?.id && draft.peerId && draft.body) {
+          const envelope = await encryptMessageEnvelope({
+            senderId: me.id,
+            recipientId: draft.peerId,
+            senderKeyPair: myKeyPair,
+            recipientPublicJwk: peerPublicKey.publicKeyJwk,
+            plaintext: draft.body,
+            pin: pinToUse
+          });
+          bodyPayload.encryptedBody = envelope;
+          bodyPayload.body = "";
+        }
+
         const response = await cloudRequestJson("/messages", {
           method: "POST",
           body: bodyPayload
         });
         const sent = response?.message;
+        const sentPlain = draft.body;
         composeInput.value = "";
         pendingAttachment = null;
         renderAttachmentChip();
@@ -798,12 +1534,13 @@
         setStatus(t("Message sent."));
         announceActionStatus?.(t("Message sent."));
         if (sent) {
+          if (pinToUse && sent.id) unlockedMessageTexts.set(sent.id, sentPlain);
           if (!selectedPeer && response?.recipient) {
             selectedPeer = { id: Number(response.recipient.id), username: String(response.recipient.username || "") };
             content.setAttribute("data-chat-pane", "thread");
           }
           threadMessages.push(sent);
-          renderThread({ forceScroll: true });
+          await renderThread({ forceScroll: true });
         }
         void loadConversations({ silent: true });
       } catch (error) {
@@ -815,6 +1552,7 @@
     }
 
     async function handleAttachPublic() {
+      closePopovers();
       let publications = [];
       try {
         const payload = await publicLibrary.requestJson("/publications?limit=40", { authenticated: false });
@@ -869,6 +1607,7 @@
     }
 
     async function handleAttachExample() {
+      closePopovers();
       const entries = (typeof getExamples === "function" ? getExamples() : []) || [];
       if (!entries.length) {
         setStatus(t("No built-in examples available."), "error");
@@ -911,6 +1650,7 @@
     }
 
     async function handleAttachPrivate() {
+      closePopovers();
       setStatus(t("Loading private projects..."));
       let items = [];
       try {
@@ -955,9 +1695,7 @@
           name: serialized?.name || picked.name,
           description: serialized?.description || "",
           fileCount: files.length,
-          sizeBytes: typeof TextEncoder === "function"
-            ? new TextEncoder().encode(JSON.stringify(serialized)).byteLength
-            : JSON.stringify(serialized).length,
+          sizeBytes: encoder ? encoder.encode(JSON.stringify(serialized)).byteLength : JSON.stringify(serialized).length,
           project: serialized
         });
         if (!checked.ok) {
@@ -979,13 +1717,20 @@
       win.querySelectorAll("[data-chat-aria]").forEach((el) => {
         el.setAttribute("aria-label", t(el.dataset.chatAria));
       });
+      win.querySelectorAll("[data-chat-title]").forEach((el) => {
+        const label = t(el.dataset.chatTitle);
+        el.title = label;
+        el.setAttribute("aria-label", label);
+      });
       recipientInput.placeholder = t("e.g. alice or #42");
       composeInput.placeholder = t("Write a plain-text message (up to 1000 characters)...");
       updateIdentity();
+      updateE2eeHeader();
       renderAttachmentChip();
       renderConversations();
-      renderThread();
+      void renderThread();
       updateCharCounter();
+      updateRetentionInputs();
     }
 
     function startTimers() {
@@ -997,7 +1742,7 @@
       }, POLL_INTERVAL_MS);
       expiryTimer = scope.setInterval(() => {
         if (!isWindowVisible()) return;
-        if (selectedPeer && threadMessages.length) renderThread();
+        if (selectedPeer && threadMessages.length) void renderThread();
       }, EXPIRY_TICK_MS);
     }
 
@@ -1025,26 +1770,57 @@
         postMarsMessage?.(t("Clipboard access was blocked."));
       }
     });
-    newMsgBtn.addEventListener("click", () => {
-      content.setAttribute("data-chat-pane", "list");
-      recipientInput.focus({ preventScroll: true });
-    });
     refreshBtn.addEventListener("click", () => {
       void loadConversations();
-      if (selectedPeer) void loadThread(selectedPeer.id);
+      if (selectedPeer) {
+        void fetchPeerKey(selectedPeer.id).then(() => loadThread(selectedPeer.id));
+      }
     });
     threadRefreshBtn.addEventListener("click", () => {
-      if (selectedPeer) void loadThread(selectedPeer.id, { forceScroll: true });
+      if (selectedPeer) {
+        void fetchPeerKey(selectedPeer.id).then(() => loadThread(selectedPeer.id, { forceScroll: true }));
+      }
     });
     backBtn.addEventListener("click", () => {
       content.setAttribute("data-chat-pane", "list");
     });
+    e2eeBadgeBtn.addEventListener("click", () => { void handleShowSafetyNumber(); });
+    pinSettingsBtn.addEventListener("click", () => { void handleManageContactPin(); });
+    toggleAttachBtn.addEventListener("click", () => {
+      const next = attachPopoverEl.hidden;
+      closePopovers();
+      attachPopoverEl.hidden = !next;
+    });
+    toggleTimerBtn.addEventListener("click", () => {
+      const next = timerPopoverEl.hidden;
+      closePopovers();
+      timerPopoverEl.hidden = !next;
+    });
+    togglePinBtn.addEventListener("click", () => {
+      pinLockOutgoing = !pinLockOutgoing;
+      updatePinToggleUi();
+    });
     lookupForm.addEventListener("submit", (event) => { void handleLookupSubmit(event); });
+    recipientInput.addEventListener("input", () => { renderConversations(); });
     recipientInput.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault();
         if (event.isComposing || event.keyCode === 229) return;
         lookupForm.requestSubmit();
+      }
+    });
+    messagesEl.addEventListener("scroll", () => {
+      const dist = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
+      scrollBottomBtn.hidden = dist < 120;
+    });
+    scrollBottomBtn.addEventListener("click", () => {
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+      scrollBottomBtn.hidden = true;
+    });
+    win.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && (!attachPopoverEl.hidden || !timerPopoverEl.hidden)) {
+        event.stopPropagation();
+        closePopovers();
       }
     });
     composerForm.addEventListener("submit", (event) => { void handleSendMessage(event); });
@@ -1057,18 +1833,29 @@
       }
     });
     expireEnabledEl.addEventListener("change", updateRetentionInputs);
+    expireDaysEl.addEventListener("change", updateRetentionInputs);
     readDeleteEnabledEl.addEventListener("change", updateRetentionInputs);
+    readDeleteMinutesEl.addEventListener("change", updateRetentionInputs);
     presetButtons.forEach((btn) => {
       btn.addEventListener("click", () => {
         if (!readDeleteEnabledEl.checked) return;
         readDeleteMinutesEl.value = String(btn.dataset.chatPreset);
+        updateRetentionInputs();
       });
     });
     attachPublicBtn.addEventListener("click", () => { void handleAttachPublic(); });
     attachExampleBtn.addEventListener("click", () => { void handleAttachExample(); });
     attachPrivateBtn.addEventListener("click", () => { void handleAttachPrivate(); });
 
+    win.addEventListener("click", (event) => {
+      const target = event.target;
+      if (target instanceof Element && !target.closest(".chat-popover, [data-chat='toggle-attach'], [data-chat='toggle-timer']")) {
+        closePopovers();
+      }
+    });
+
     updateRetentionInputs();
+    updatePinToggleUi();
     applyTranslations();
 
     return {
@@ -1076,24 +1863,34 @@
         updateIdentity();
         windowManager.show(win.id);
         startTimers();
+        void ensureMyE2eeKey();
         void loadConversations();
-        if (selectedPeer) void loadThread(selectedPeer.id, { forceScroll: true });
+        if (selectedPeer) {
+          void fetchPeerKey(selectedPeer.id).then(() => loadThread(selectedPeer.id, { forceScroll: true }));
+        }
       },
       refreshTranslations: applyTranslations,
       revoke() {
         requestEpoch += 1;
         stopTimers();
+        closePopovers();
         conversations = [];
         selectedPeer = null;
         threadMessages = [];
         pendingAttachment = null;
+        myKeyPair = null;
+        peerPublicKey = null;
+        pinLockOutgoing = false;
+        unlockedMessageTexts.clear();
+        decryptedCache.clear();
         composeInput.value = "";
         recipientInput.value = "";
         setStatus("");
+        updatePinToggleUi();
         renderAttachmentChip();
         updateCharCounter();
         renderConversations();
-        renderThread();
+        void renderThread();
         win.classList.add("window-hidden");
       }
     };
@@ -1114,6 +1911,13 @@
     validateMessageDraft,
     isMessageExpired,
     formatRetentionSummary,
+    isValidPin,
+    generateUserKeyPair,
+    computeKeyFingerprint,
+    computeSafetyNumber,
+    encryptMessageEnvelope,
+    decryptMessageEnvelope,
+    unlockPinPayload,
     createUserMessagingWindow
   });
 })(typeof window !== "undefined" ? window : globalThis);

@@ -556,7 +556,7 @@ function createWindowManager(refs) {
   const TOOL_Z_MAX = 1150;
   const DIALOG_Z_BASE = 2000;
   const DIALOG_Z_MAX = 2200;
-  const SNAP_DISTANCE_PX = 20;
+  const SNAP_DISTANCE_PX = 8;
   const LINKED_EDGE_TOLERANCE_PX = 6;
   const MOVE_SNAP_MIN_SPAN_PX = 24;
   const EDGE_TOUCH_TOLERANCE_PX = 1.5;
@@ -2125,8 +2125,42 @@ function createWindowManager(refs) {
     return true;
   }
 
+  function releasePointerCaptureSafe(target, pointerId) {
+    if (!target || typeof target.releasePointerCapture !== "function" || pointerId === undefined) return;
+    try {
+      if (typeof target.hasPointerCapture !== "function" || target.hasPointerCapture(pointerId)) {
+        target.releasePointerCapture(pointerId);
+      }
+    } catch {}
+  }
+
+  function setPointerCaptureSafe(target, pointerId) {
+    if (!target || typeof target.setPointerCapture !== "function" || pointerId === undefined) return;
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {}
+  }
+
+  function stopAllWindowInteractions() {
+    stopDragging();
+    stopResizing();
+    stopSharedSplitterDragging();
+    document.body.classList.remove("window-interaction-active");
+    document.body.style.cursor = "";
+  }
+
+  window.addEventListener("blur", stopAllWindowInteractions);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") stopAllWindowInteractions();
+  });
+
   function onPointerMove(event) {
     if (!dragging) return;
+    if (dragging.pointerId !== undefined && event.pointerId !== dragging.pointerId) return;
+    if (event.pointerType === "mouse" && typeof event.buttons === "number" && (event.buttons & 1) === 0) {
+      stopDragging(event);
+      return;
+    }
     const activeEntry = dragging.entry;
     if (!activeEntry || activeEntry.maximized) return;
     if (isStackedMode() && isStackedFlowEntry(activeEntry)) return;
@@ -2134,43 +2168,60 @@ function createWindowManager(refs) {
     const dy = event.clientY - dragging.startY;
     if (!dragging.moved && Math.max(Math.abs(dx), Math.abs(dy)) < 3) return;
     dragging.moved = true;
+    dragging.lastAltKey = Boolean(event.altKey);
     const metrics = readWindowMetrics(activeEntry);
-    const nextMetrics = applySnapToMetrics(activeEntry, {
+    const rawNext = {
       left: dragging.startLeft + dx,
       top: dragging.startTop + dy,
       width: metrics.width,
       height: metrics.height
-    }, "move");
+    };
+    const nextMetrics = event.altKey
+      ? clampMetrics(activeEntry, rawNext)
+      : applySnapToMetrics(activeEntry, rawNext, "move");
     setWindowMetrics(activeEntry, nextMetrics, false);
   }
 
   function stopDragging() {
     if (!dragging) return;
-    const activeEntry = dragging.entry;
-    if (!activeEntry) return;
-    activeEntry.element.classList.remove("window-dragging");
-    if (dragging.moved) {
-      if (!isStackedMode()) {
-        const snapped = applySnapToMetrics(activeEntry, readWindowMetrics(activeEntry), "move");
-        setWindowMetrics(activeEntry, snapped, true);
-      }
-      clampWindow(activeEntry, true, true);
-    }
+    const state = dragging;
+    const activeEntry = state.entry;
     dragging = null;
     document.removeEventListener("pointermove", onPointerMove);
     document.removeEventListener("pointerup", stopDragging);
     document.removeEventListener("pointercancel", stopDragging);
+    releasePointerCaptureSafe(state.captureTarget, state.pointerId);
+    document.body.classList.remove("window-interaction-active");
     document.body.style.cursor = "";
-    if (!isStackedMode()) scheduleDesktopLayoutSave(80);
+    if (!activeEntry) return;
+    activeEntry.element.classList.remove("window-dragging");
+    try {
+      if (state.moved) {
+        if (!isStackedMode() && !state.lastAltKey) {
+          const snapped = applySnapToMetrics(activeEntry, readWindowMetrics(activeEntry), "move");
+          setWindowMetrics(activeEntry, snapped, true);
+        }
+        clampWindow(activeEntry, true, true);
+      }
+    } finally {
+      scheduleSharedSplitterRefresh();
+      if (!isStackedMode()) scheduleDesktopLayoutSave(80);
+    }
   }
 
   function onResizePointerMove(event) {
     if (!resizing) return;
+    if (resizing.pointerId !== undefined && event.pointerId !== resizing.pointerId) return;
+    if (event.pointerType === "mouse" && typeof event.buttons === "number" && (event.buttons & 1) === 0) {
+      stopResizing();
+      return;
+    }
     if (isStackedMode() && isStackedFlowEntry(resizing.entry)) return;
     const dx = event.clientX - resizing.startX;
     const dy = event.clientY - resizing.startY;
     const start = resizing.startMetrics;
     const directions = resizing.direction;
+    resizing.lastAltKey = Boolean(event.altKey);
     const next = {
       left: start.left,
       top: start.top,
@@ -2192,29 +2243,44 @@ function createWindowManager(refs) {
     if (next.height !== start.height && resizing.entry.element.classList.contains("interaction-dialog")) {
       resizing.entry.element.classList.add("dialog-user-sized");
     }
-    const snapped = applySnapToMetrics(resizing.entry, next, directions);
-    setWindowMetrics(resizing.entry, snapped, false);
-    applyLinkedResizeState(resizing.linkedResize, snapped);
+    const nextMetrics = event.altKey
+      ? clampMetrics(resizing.entry, next)
+      : applySnapToMetrics(resizing.entry, next, directions);
+    setWindowMetrics(resizing.entry, nextMetrics, false);
+    applyLinkedResizeState(resizing.linkedResize, nextMetrics);
   }
 
   function stopResizing() {
     if (!resizing) return;
-    resizing.entry.element.classList.remove("window-dragging");
-    if (!isStackedMode()) {
-      const snapped = applySnapToMetrics(resizing.entry, readWindowMetrics(resizing.entry), resizing.direction);
-      setWindowMetrics(resizing.entry, snapped, true);
-    }
-    clampWindow(resizing.entry, true, true);
+    const state = resizing;
     resizing = null;
     document.removeEventListener("pointermove", onResizePointerMove);
     document.removeEventListener("pointerup", stopResizing);
     document.removeEventListener("pointercancel", stopResizing);
+    releasePointerCaptureSafe(state.captureTarget, state.pointerId);
+    document.body.classList.remove("window-interaction-active");
     document.body.style.cursor = "";
-    if (!isStackedMode()) scheduleDesktopLayoutSave(80);
+    if (!state.entry) return;
+    state.entry.element.classList.remove("window-dragging");
+    try {
+      if (!isStackedMode() && !state.lastAltKey) {
+        const snapped = applySnapToMetrics(state.entry, readWindowMetrics(state.entry), state.direction);
+        setWindowMetrics(state.entry, snapped, true);
+      }
+      clampWindow(state.entry, true, true);
+    } finally {
+      scheduleSharedSplitterRefresh();
+      if (!isStackedMode()) scheduleDesktopLayoutSave(80);
+    }
   }
 
   function onSharedSplitterPointerMove(event) {
     if (!sharedDragging) return;
+    if (sharedDragging.pointerId !== undefined && event.pointerId !== sharedDragging.pointerId) return;
+    if (event.pointerType === "mouse" && typeof event.buttons === "number" && (event.buttons & 1) === 0) {
+      stopSharedSplitterDragging();
+      return;
+    }
     const delta = sharedDragging.orientation === "vertical"
       ? (event.clientX - sharedDragging.startPointer)
       : (event.clientY - sharedDragging.startPointer);
@@ -2300,19 +2366,25 @@ function createWindowManager(refs) {
 
   function stopSharedSplitterDragging() {
     if (!sharedDragging) return;
-    if (isStackedMode() && sharedDragging.orientation === "horizontal") {
-      layoutStackedWindows(true);
-    } else {
-      clampWindow(sharedDragging.first, true, true);
-      clampWindow(sharedDragging.second, true, true);
-    }
+    const state = sharedDragging;
     sharedDragging = null;
     document.removeEventListener("pointermove", onSharedSplitterPointerMove);
     document.removeEventListener("pointerup", stopSharedSplitterDragging);
     document.removeEventListener("pointercancel", stopSharedSplitterDragging);
+    releasePointerCaptureSafe(state.captureTarget, state.pointerId);
+    document.body.classList.remove("window-interaction-active");
     document.body.style.cursor = "";
-    scheduleSharedSplitterRefresh();
-    if (!isStackedMode()) scheduleDesktopLayoutSave(100);
+    try {
+      if (isStackedMode() && state.orientation === "horizontal") {
+        layoutStackedWindows(true);
+      } else {
+        clampWindow(state.first, true, true);
+        clampWindow(state.second, true, true);
+      }
+    } finally {
+      scheduleSharedSplitterRefresh();
+      if (!isStackedMode()) scheduleDesktopLayoutSave(100);
+    }
   }
 
   function toggleMinimize(windowId) {
@@ -2447,18 +2519,24 @@ function createWindowManager(refs) {
       if (entry.maximized) return;
       if (isStackedMode() && isStackedFlowEntry(entry)) return;
       event.preventDefault();
+      stopAllWindowInteractions();
 
       const { left, top } = readWindowMetrics(entry);
       dragging = {
         entry,
+        pointerId: event.pointerId,
+        captureTarget: bar,
         startX: event.clientX,
         startY: event.clientY,
         startLeft: left,
         startTop: top,
-        moved: false
+        moved: false,
+        lastAltKey: Boolean(event.altKey)
       };
 
+      setPointerCaptureSafe(bar, event.pointerId);
       entry.element.classList.add("window-dragging");
+      document.body.classList.add("window-interaction-active");
       focus(entry.id, { skipRestore: true });
       document.addEventListener("pointermove", onPointerMove);
       document.addEventListener("pointerup", stopDragging);
@@ -2478,16 +2556,22 @@ function createWindowManager(refs) {
         if (isStackedMode() && isStackedFlowEntry(entry)) return;
         event.preventDefault();
         event.stopPropagation();
+        stopAllWindowInteractions();
         focus(entry.id, { skipRestore: true });
         entry.element.classList.add("window-dragging");
+        document.body.classList.add("window-interaction-active");
         resizing = {
           entry,
           direction,
+          pointerId: event.pointerId,
+          captureTarget: handle,
           startX: event.clientX,
           startY: event.clientY,
           startMetrics: readWindowMetrics(entry),
-          linkedResize: buildLinkedResizeState(entry, direction)
+          linkedResize: buildLinkedResizeState(entry, direction),
+          lastAltKey: Boolean(event.altKey)
         };
+        setPointerCaptureSafe(handle, event.pointerId);
         document.addEventListener("pointermove", onResizePointerMove);
         document.addEventListener("pointerup", stopResizing);
         document.addEventListener("pointercancel", stopResizing);
@@ -2513,14 +2597,19 @@ function createWindowManager(refs) {
       if (event.button !== 0) return;
       if (isStackedMode() && orientation === "horizontal" && (first.minimized || second.minimized)) return;
       event.preventDefault();
+      stopAllWindowInteractions();
       sharedDragging = {
         orientation,
         first,
         second,
+        pointerId: event.pointerId,
+        captureTarget: splitter,
         startPointer: orientation === "vertical" ? event.clientX : event.clientY,
         firstStart: readWindowMetrics(first),
         secondStart: readWindowMetrics(second)
       };
+      setPointerCaptureSafe(splitter, event.pointerId);
+      document.body.classList.add("window-interaction-active");
       document.addEventListener("pointermove", onSharedSplitterPointerMove);
       document.addEventListener("pointerup", stopSharedSplitterDragging);
       document.addEventListener("pointercancel", stopSharedSplitterDragging);
@@ -3541,7 +3630,11 @@ function createDialogSystem(windowManager, desktop, options = {}) {
             const label = escapeHtml(String(field?.label || field?.name || ""));
             const iconMarkup = renderSocialProviderIcon(provider);
             const aliasClass = provider === "google" ? " dialog-google-button" : "";
-            return `<button class="tool-btn dialog-social-button${aliasClass}" type="button" data-dialog-action="${escapeHtml(String(field.name))}" data-social-provider="${escapeHtml(provider)}">${iconMarkup}<span>${label}</span></button>`;
+            const isConnected = field.connected === true;
+            const connectedClass = isConnected ? " dialog-social-connected" : "";
+            const disabledAttr = (isConnected || field.disabled === true) ? ' disabled aria-disabled="true"' : "";
+            const checkBadge = isConnected ? '<span class="dialog-social-check" aria-hidden="true">✓</span>' : "";
+            return `<button class="tool-btn dialog-social-button${aliasClass}${connectedClass}" type="button" data-dialog-action="${escapeHtml(String(field.name))}" data-social-provider="${escapeHtml(provider)}"${disabledAttr}>${iconMarkup}<span>${label}</span>${checkBadge}</button>`;
           }).join("");
           renderedParts.push(`<div class="dialog-social-grid" data-count="${socialGroup.length}">${socialHtml}</div>`);
           if (fieldIndex < fields.length && fields.slice(fieldIndex).some((candidate) => ["text", "number", "password", "textarea", "select"].includes(String(candidate?.type || "text")))) {

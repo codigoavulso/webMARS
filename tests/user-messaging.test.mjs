@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loadScripts } from "./helpers/engines.mjs";
 
-const { WebMarsModules } = await loadScripts(["assets/js/app-modules/19-user-messaging.js"]);
+const { WebMarsModules } = await loadScripts(["assets/js/app-modules/19-user-messaging.js"], { crypto: globalThis.crypto, TextEncoder, TextDecoder, btoa, atob });
 const api = WebMarsModules.userMessaging;
 
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -131,4 +131,70 @@ test("isMessageExpired and formatRetentionSummary reflect live deadlines accurat
 
   const noneParts = api.formatRetentionSummary({ expiresAt: null, readAt: null, deleteAfterReadMinutes: null }, now);
   assert.deepEqual(plain(noneParts), ["No auto-delete"]);
+});
+
+test("E2EE ECDH P-256 + HKDF-SHA-256 + AES-256-GCM and optional 4-digit PIN layer work end-to-end", async () => {
+  const alice = await api.generateUserKeyPair();
+  const bob = await api.generateUserKeyPair();
+  assert.equal(alice.publicJwk.d, undefined);
+  assert.equal(bob.publicJwk.d, undefined);
+
+  // Symmetric safety number
+  const s1 = await api.computeSafetyNumber(alice.publicJwk, bob.publicJwk);
+  const s2 = await api.computeSafetyNumber(bob.publicJwk, alice.publicJwk);
+  assert.equal(s1, s2);
+  assert.ok(s1.length >= 24);
+
+  // Standard E2EE message
+  const secretText = "Segredo MIPS ponta-a-ponta!";
+  const env = await api.encryptMessageEnvelope({
+    senderId: 1,
+    recipientId: 2,
+    senderKeyPair: alice,
+    recipientPublicJwk: bob.publicJwk,
+    plaintext: secretText
+  });
+  assert.equal(env.pinLocked, false);
+  assert.equal(JSON.stringify(env).includes(secretText), false);
+
+  const bobDec = await api.decryptMessageEnvelope({
+    envelope: env, myUserId: 2, myKeyPair: bob, senderId: 1, recipientId: 2
+  });
+  assert.equal(bobDec.pinLocked, false);
+  assert.equal(bobDec.text, secretText);
+
+  // Sender can also read their own sent message
+  const aliceDec = await api.decryptMessageEnvelope({
+    envelope: env, myUserId: 1, myKeyPair: alice, senderId: 1, recipientId: 2
+  });
+  assert.equal(aliceDec.text, secretText);
+
+  // Tampered AAD (wrong senderId) must fail authentication
+  await assert.rejects(() => api.decryptMessageEnvelope({
+    envelope: env, myUserId: 2, myKeyPair: bob, senderId: 99, recipientId: 2
+  }));
+
+  // Double-encrypted E2EE + 4-digit PIN message
+  const pinSecret = "Só abre com o PIN!";
+  const pinEnv = await api.encryptMessageEnvelope({
+    senderId: 1,
+    recipientId: 2,
+    senderKeyPair: alice,
+    recipientPublicJwk: bob.publicJwk,
+    plaintext: pinSecret,
+    pin: "2026"
+  });
+  assert.equal(pinEnv.pinLocked, true);
+  assert.equal(JSON.stringify(pinEnv).includes("2026"), false);
+  assert.equal(JSON.stringify(pinEnv).includes(pinSecret), false);
+
+  const locked = await api.decryptMessageEnvelope({
+    envelope: pinEnv, myUserId: 2, myKeyPair: bob, senderId: 1, recipientId: 2
+  });
+  assert.equal(locked.pinLocked, true);
+  assert.equal(await api.unlockPinPayload({ ...locked, pin: "2026" }), pinSecret);
+  await assert.rejects(() => api.unlockPinPayload({ ...locked, pin: "0000" }));
+  await assert.rejects(() => api.encryptMessageEnvelope({
+    senderId: 1, recipientId: 2, senderKeyPair: alice, recipientPublicJwk: bob.publicJwk, plaintext: "x", pin: "12ab"
+  }));
 });

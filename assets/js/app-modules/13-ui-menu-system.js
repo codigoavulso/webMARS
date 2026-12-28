@@ -8,7 +8,7 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
   document.body.appendChild(submenuPopup);
 
   const submenuPopupLevel2 = document.createElement("div");
-  submenuPopupLevel2.className = "menu-popup menu-sub-popup hidden";
+  submenuPopupLevel2.className = "menu-popup menu-sub-popup menu-sub-popup-l2 hidden";
   document.body.appendChild(submenuPopupLevel2);
 
   for (const menu of [popup, submenuPopup, submenuPopupLevel2]) {
@@ -546,7 +546,12 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
         const rtl = document.documentElement.dir === "rtl";
         const isNext = event.key === (rtl ? "ArrowLeft" : "ArrowRight");
         const activeRow = rows[current];
-        if (isNext && activeRow?.classList.contains("has-submenu")) return;
+        if (isNext && activeRow?.classList.contains("has-submenu")) {
+          event.preventDefault();
+          activeRow.dispatchEvent(new PointerEvent("pointerenter", { bubbles: true }));
+          submenuPopup.querySelector(".menu-row:not(:disabled)")?.focus();
+          return;
+        }
         const anchor = refs.root.querySelector(".menu-item.active");
         if (anchor instanceof HTMLElement) {
           event.preventDefault();
@@ -592,12 +597,22 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
     button.click();
   });
 
+  document.addEventListener("pointerdown", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    if (target.closest(".menu-item") || target.closest(".menu-popup")) return;
+    hide();
+  }, true);
+
   document.addEventListener("click", (event) => {
     const target = event.target;
     if (!(target instanceof HTMLElement)) return;
     if (target.closest(".menu-item") || target.closest(".menu-popup")) return;
     hide();
   });
+
+  window.addEventListener("blur", hide);
+  window.addEventListener("resize", hide);
 
   window.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && !event.defaultPrevented) hide();

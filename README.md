@@ -1,4 +1,4 @@
-# webMARS v0.8.5
+# webMARS v0.9.0
 
 **Write MIPS. Watch it run. Understand the machine.**
 
@@ -150,7 +150,9 @@ See the [self-hosting guide](docs/self-hosting.md) for deployment and optional
 Cloud configuration. The official installation's automatic usage statistics
 are explained in [Usage metrics and privacy](docs/usage-metrics.md).
 
-## Highlights in v0.8.5
+## Highlights in v0.9.0
+
+- `v0.9.0` adds end-to-end encrypted direct messaging (`Online > Messages`, ECDH P-256 + HKDF-SHA-256 + AES-256-GCM with optional 4-digit PIN double-encryption, symbolic public/example links, private project copies, dual auto-delete timers and a 2-row mobile composer), expands Cloud sign-in to Google, GitHub, Microsoft, Apple, Facebook and Discord with theme-adaptive buttons and linked-account badges, makes C99 the default Mini-C profile, adds five new IDE themes (including Antigravity Dark), fixes window drag/snap freezing and top-layer menu `z-index` above all dialogs, improves editor context menus with shortcuts and selection preservation, and introduces a Happy 2027 startup greeting.
 
 - `v0.8.5` adds the C99 Mini-C profile (full standard headers, complex numbers, VLAs, `setjmp`/`longjmp`, `offsetof` and two 20-language examples), redesigns the Stack Visualizer (HiDPI Frames/Memory views, educational tooltips, exact `$v0` return tracking and syscall popups above maximized windows), upgrades MIPS X-Ray to an interactive WebMIPS-style SVG datapath with live bus values, forwarding and hazard detection, connects Pipeline Lab to the real webMARS runtime by default with auto-scroll, compacts nine tools and removes the legacy MIDI editor.
 

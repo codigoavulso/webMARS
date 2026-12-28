@@ -799,6 +799,7 @@ function setCloudSessionState(nextState, user = null, errorMessage = "", { sessi
   linkCloudMetricsSession();
   if (cloudAuthState !== "authenticated" || cloudUser?.isAdmin !== true) usageStatisticsWindow?.revoke?.();
   if (cloudAuthState !== "authenticated" || previousAccountId !== cloudUser?.id) userMessagingWindow?.revoke?.();
+  window.WebMarsNewYear2027?.syncAuth?.(cloudAuthState, cloudUser?.id || null);
   if (scopeChanged) window.dispatchEvent(new CustomEvent("webmars:cloud-session-changed"));
 }
 
@@ -6766,12 +6767,44 @@ const commands = {
     const sections = await cloudSocialSections("link", configured);
     if (!isCurrentSession()) return false;
     const providerLabels = { google: "Google", github: "GitHub", microsoft: "Microsoft", apple: "Apple", facebook: "Facebook", discord: "Discord" };
+    const connectedSet = new Set(configured.connected || []);
+    const allConfigured = (configured.providers || []).filter((name) => Object.prototype.hasOwnProperty.call(providerLabels, name));
     const connectedNames = (configured.connected || []).map((name) => providerLabels[name] || name);
     const linkMessage = connectedNames.length
       ? translateText("Connected: {providers}.", { providers: connectedNames.join(", ") })
-      : (sections.length
+      : (allConfigured.length
         ? translateText("Link an external account to sign in to this account with either method.")
         : translateText("Social sign-in is unavailable."));
+    const providerSections = allConfigured.length
+      ? [{
+          title: translateText("Linked sign-in methods"),
+          fields: allConfigured.map((provider) => {
+            const isConnected = connectedSet.has(provider);
+            const label = providerLabels[provider];
+            if (isConnected) {
+              return {
+                type: "button",
+                name: `social-connected-${provider}`,
+                icon: provider,
+                socialProvider: provider,
+                connected: true,
+                disabled: true,
+                label: translateText("{provider} · Linked", { provider: label }),
+                onClick: () => ({ close: false })
+              };
+            }
+            return {
+              type: "button",
+              name: `social-${provider}`,
+              icon: provider,
+              socialProvider: provider,
+              label: translateText("Link {provider}", { provider: label }),
+              onClick: (dialog) => isCurrentSession() ? startCloudSocialLogin(provider, "link", dialog) : cancelCloudAuthForm()
+            };
+          })
+        }]
+      : [];
+    const providerRows = Math.ceil(allConfigured.length / 2);
     return runDialogForm({ title: translateText("Linked sign-in methods"),
       message: linkMessage,
       sections: [{ title: getCloudUserDisplayName(account), description: String(account?.email || ""),
@@ -6793,8 +6826,8 @@ const commands = {
               const ok = await openCloudPasswordResetDialog(account?.email || "");
             return ok ? { close: true, result: { ok: true, value: true } } : { close: false };
           }
-        }] }, ...sections],
-      hideConfirm: true, cancelLabel: translateText("Close"), width: "460px", height: "300px" });
+        }] }, ...providerSections],
+      hideConfirm: true, cancelLabel: translateText("Close"), width: "470px", height: `${250 + providerRows * 40}px` });
   },
 
   async cloudVerifyEmail() {
