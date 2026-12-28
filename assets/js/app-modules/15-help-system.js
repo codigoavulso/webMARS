@@ -535,15 +535,26 @@
   }
 
   // Help documents that predate the shared stylesheet carry no theme tokens,
-  // so the dark theme is pushed into them as plain declarations.
-  function buildHelpFrameFallbackCss() {
+  // so non-default themes are pushed into them as plain declarations.
+  function getCurrentHelpThemeState() {
+    const activeTheme = document.documentElement.getAttribute("data-theme") || "";
+    const explicitTone = document.documentElement.getAttribute("data-theme-tone") || "";
+    const isDark = explicitTone === "dark"
+      || activeTheme === "dark"
+      || activeTheme === "dracula"
+      || activeTheme === "gruvbox-dark"
+      || activeTheme === "antigravity-dark";
+    return { activeTheme, isDark };
+  }
+
+  function buildHelpFrameFallbackCss(isDark) {
     return `
-      html { color-scheme: dark; }
-      body { background: ${readThemeToken("--surface", "#171d24")}; color: ${readThemeToken("--text", "#d6dfe9")}; }
-      a { color: ${readThemeToken("--accent-strong", "#7fbaf0")}; }
-      table, th, td { border-color: ${readThemeToken("--line", "#3b4757")}; }
-      th { background: ${readThemeToken("--table-head", "#1e2530")}; }
-      hr { border-color: ${readThemeToken("--line", "#3b4757")}; }
+      html { color-scheme: ${isDark ? "dark" : "light"}; }
+      body { background: ${readThemeToken("--surface", isDark ? "#171d24" : "#ffffff")}; color: ${readThemeToken("--text", isDark ? "#d6dfe9" : "#24354b")}; }
+      a { color: ${readThemeToken("--accent-strong", isDark ? "#7fbaf0" : "#1f5f99")}; }
+      table, th, td { border-color: ${readThemeToken("--line", isDark ? "#3b4757" : "#9db0c8")}; }
+      th { background: ${readThemeToken("--table-head", isDark ? "#1e2530" : "#fcf6ef")}; color: ${readThemeToken("--text-heading", isDark ? "#e6edf4" : "#1f2f45")}; }
+      hr { border-color: ${readThemeToken("--line", isDark ? "#3b4757" : "#9db0c8")}; }
     `;
   }
 
@@ -552,22 +563,23 @@
       const doc = frame instanceof HTMLIFrameElement ? frame.contentDocument : null;
       if (!doc || !doc.documentElement) return;
 
-      const isDark = document.documentElement.getAttribute("data-theme") === "dark";
-      if (isDark) {
-        doc.documentElement.setAttribute("data-theme", "dark");
+      const { activeTheme, isDark } = getCurrentHelpThemeState();
+      if (activeTheme) {
+        doc.documentElement.setAttribute("data-theme", activeTheme);
       } else {
         doc.documentElement.removeAttribute("data-theme");
       }
+      doc.documentElement.setAttribute("data-theme-tone", isDark ? "dark" : "light");
 
       const existing = doc.getElementById(FRAME_THEME_STYLE_ID);
       const usesSharedStylesheet = Boolean(doc.querySelector('link[href*="webmars-help.css"]'));
-      if (!isDark || usesSharedStylesheet) {
+      if (!activeTheme || usesSharedStylesheet) {
         existing?.remove();
         return;
       }
       const style = existing || doc.createElement("style");
       style.id = FRAME_THEME_STYLE_ID;
-      style.textContent = buildHelpFrameFallbackCss();
+      style.textContent = buildHelpFrameFallbackCss(isDark);
       if (!existing) (doc.head || doc.documentElement).appendChild(style);
     } catch {
       // Ignore frames the browser does not allow us to reach.
@@ -706,7 +718,7 @@
       if (!manualBaseUrl) return;
       manualFrame.contentWindow?.postMessage({
         type: "webmars:manual-theme",
-        theme: document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light"
+        theme: getCurrentHelpThemeState().isDark ? "dark" : "light"
       }, new URL(manualBaseUrl).origin);
     }
 
@@ -722,7 +734,7 @@
         manualBaseUrl = target.href;
         manualDetach.href = manualBaseUrl;
         target.searchParams.set("embedded", "1");
-        target.searchParams.set("theme", document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light");
+        target.searchParams.set("theme", getCurrentHelpThemeState().isDark ? "dark" : "light");
         manualFrame.src = target.href;
       }
       refreshManualTranslations();

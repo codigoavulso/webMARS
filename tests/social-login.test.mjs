@@ -14,7 +14,7 @@ test("generated account names have a friendly label without replacing the login 
   assert.equal(context.getCloudUserDisplayName({ username: "my-handle", email: user.email }), "my-handle");
   assert.equal(context.getCloudUserDisplayName({ username: user.username }), user.username);
 });
-function harness({blocked=false, destination="https://accounts.google.com/o/oauth2/v2/auth", authenticated=true, user={id:1,username:"sample"}}={}) {
+function harness({blocked=false, provider="google", destination="https://accounts.google.com/o/oauth2/v2/auth", authenticated=true, user={id:1,username:"sample"}, providers=["google","facebook","not-supported"]}={}) {
   const listeners = new Map(), intervals = [], calls = [], metrics = [];
   let state = null, closed = false;
   const popup = {location:{href:""},get closed(){return closed;},close(){closed=true;}};
@@ -22,19 +22,19 @@ function harness({blocked=false, destination="https://accounts.google.com/o/oaut
     addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:(name)=>listeners.delete(name),
     setInterval:fn=>{intervals.push(fn);return 1;},clearInterval(){},setTimeout:()=>2,clearTimeout(){},
     WebMarsUsage:{getContext:()=>"internal",track:(...args)=>metrics.push(args)}};
-  const env = {window,URL,AbortSignal,cloudApiBase:"https://backmars.test/api",cloudSessionEpoch:1,cloudUser:{id:1},translateText:s=>s,
+  const env = {window,URL,AbortSignal,cloudApiBase:"https://backmars.test/api",cloudSessionEpoch:1,cloudUser:{id:1},translateText:(s,vars)=>String(s).replace(/\{(\w+)\}/g,(_,k)=>vars?.[k]??`{${k}}`),
     cloudRequestJson:async(path,options)=>{calls.push({path,options});
       if(path.endsWith("/start"))return{url:destination,state:"flow-123"};
       if(path==="/me" && options?.method==="PATCH")return{user:{...user,username:options.body.username}};
       if(path==="/me")return{authenticated,user:authenticated?user:null};
-      return{providers:["google","facebook","not-supported"]};},
+      return{providers};},
     setCloudSessionState:(...args)=>state=args,refreshCloudProjectSyncDocuments:()=>Promise.resolve(),
     getCloudUserDisplayName:user=>user.username,describeCloudError:error=>error.message};
   vm.createContext(env);vm.runInContext(source,env);
   return {env,popup,listeners,intervals,calls,metrics,get state(){return state;},
-    run:(dialog={setMessage(){}}, intent="login")=>env.startCloudSocialLogin("google",intent,dialog),
+    run:(dialog={setMessage(){}}, intent="login")=>env.startCloudSocialLogin(provider,intent,dialog),
     message:(changes={})=>listeners.get("message")?.({origin:"https://backmars.test",source:popup,
-      data:{type:"webmars-social-auth",state:"flow-123",provider:"google",status:"created"},...changes})};
+      data:{type:"webmars-social-auth",state:"flow-123",provider,status:"created"},...changes})};
 }
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 
@@ -60,10 +60,36 @@ test("popup denial, cancellation, untrusted destinations and missing sessions do
 });
 
 test("provider discovery builds native dialog actions only for supported providers",async()=>{
-  const h=harness();const sections=await h.env.cloudSocialSections();
-  assert.equal(sections.length,1);assert.equal(sections[0].fields.length,1);
-  assert.equal(sections[0].fields[0].name,"social-google");
-  assert(sections[0].fields.every(f=>f.type==="button"&&typeof f.onClick==="function"));
+  const h=harness({providers:["google","github","microsoft","apple","facebook","discord","not-supported"]});
+  const sections=await h.env.cloudSocialSections();
+  assert.equal(sections.length,1);
+  assert.deepEqual(sections[0].fields.map(f=>f.name),[
+    "social-google","social-github","social-microsoft","social-apple","social-facebook","social-discord"
+  ]);
+  assert(sections[0].fields.every(f=>f.type==="button"&&typeof f.onClick==="function"&&f.socialProvider));
+});
+
+test("multi-provider sign-in validates each provider host and resumes username setup",async()=>{
+  const hosts={
+    github:"https://github.com/login/oauth/authorize",
+    microsoft:"https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+    apple:"https://appleid.apple.com/auth/authorize",
+    facebook:"https://www.facebook.com/v25.0/dialog/oauth",
+    discord:"https://discord.com/oauth2/authorize"
+  };
+  for (const [provider, destination] of Object.entries(hosts)) {
+    const h=harness({provider, destination, user:{id:1,username:"user-123456789abc"}});
+    let prompted=false;
+    h.env.runDialogForm=async form=>{
+      prompted=true;
+      return (await form.beforeResolve({username:`${provider}-dev`},{setBusy(){},setMessage(){}})).result;
+    };
+    const pending=h.run(); await tick(); h.message({data:{type:"webmars-social-auth",state:"flow-123",provider,status:"created"}});
+    assert.equal((await pending).close,true,provider);
+    assert.equal(prompted,true,provider);
+    assert.equal(h.state[1].username,`${provider}-dev`,provider);
+    await assert.rejects(harness({provider, destination:"https://attacker.test/auth"}).run(),/Invalid sign-in destination/);
+  }
 });
 
 test("cancelling the parent closes the Google popup and removes pending listeners", async()=>{

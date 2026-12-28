@@ -3,7 +3,8 @@
   const registry = root.WebMarsModules || (root.WebMarsModules = {});
   if (registry.runtimeSettings) return;
 
-  const THEMES = ["system", "light", "dark"];
+  const THEMES = ["system", "mars", "light", "solarized-light", "dark", "dracula", "gruvbox-dark", "antigravity-dark"];
+  const DARK_THEMES = new Set(["dark", "dracula", "gruvbox-dark", "antigravity-dark"]);
   const DEFAULT_THEME = "system";
   let activeThemePreference = DEFAULT_THEME;
   let systemThemeMedia = null;
@@ -107,30 +108,38 @@
     }
   }
 
+  function isDarkTheme(theme) {
+    return DARK_THEMES.has(resolveThemePreference(theme));
+  }
+
   // Light remains the attribute-free token palette. The system preference is
   // resolved against the browser color scheme here and before first paint in
-  // index.html, while explicit light/dark choices keep overriding the browser.
+  // index.html, while explicit theme choices keep overriding the browser.
   function applyThemePreference(theme) {
     const preference = sanitizeTheme(theme);
     activeThemePreference = preference;
     watchSystemTheme();
     const resolved = resolveThemePreference(preference);
+    const tone = DARK_THEMES.has(resolved) ? "dark" : "light";
     const documentRef = typeof document !== "undefined" ? document : null;
     const rootElement = documentRef ? documentRef.documentElement : null;
     if (!rootElement) return resolved;
 
     const previous = rootElement.getAttribute("data-theme");
+    const previousTone = rootElement.getAttribute("data-theme-tone");
     if (resolved === "light") {
       rootElement.removeAttribute("data-theme");
     } else {
       rootElement.setAttribute("data-theme", resolved);
     }
+    rootElement.setAttribute("data-theme-tone", tone);
 
     // Documents hosted in help frames cannot inherit the tokens, so they
     // follow this event instead.
-    if (previous !== rootElement.getAttribute("data-theme") && typeof root.dispatchEvent === "function") {
+    if ((previous !== rootElement.getAttribute("data-theme") || previousTone !== tone)
+      && typeof root.dispatchEvent === "function") {
       root.dispatchEvent(new CustomEvent("webmars:theme-changed", {
-        detail: { theme: resolved, preference }
+        detail: { theme: resolved, preference, tone }
       }));
     }
     return resolved;
@@ -155,6 +164,7 @@
     getAvailableThemes,
     sanitizeTheme,
     resolveThemePreference,
+    isDarkTheme,
     applyThemePreference
   });
 })(typeof window !== "undefined" ? window : globalThis);

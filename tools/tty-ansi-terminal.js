@@ -65,7 +65,7 @@
         gap: 6px;
         min-height: 28px;
         padding-top: 18px;
-        color: #24425f;
+        color: var(--text);
         user-select: none;
       }
 
@@ -81,7 +81,7 @@
 
       .tty-ansi-hint {
         grid-column: 1 / -1;
-        color: #294766;
+        color: var(--text-muted);
         line-height: 1.25;
         font-size: 11px;
       }
@@ -99,7 +99,7 @@
         min-height: 0;
         overflow: auto;
         position: relative;
-        border: 1px solid #7f9db9;
+        border: 1px solid var(--line-strong);
         background: linear-gradient(180deg, #0f1622 0%, #080d15 100%);
         padding: 0;
         box-sizing: border-box;
@@ -147,7 +147,7 @@
         display: grid;
         grid-template-columns: repeat(6, minmax(0, 1fr));
         gap: 6px 8px;
-        color: #24425f;
+        color: var(--text);
       }
 
       .tty-ansi-status-item {
@@ -158,12 +158,12 @@
 
       .tty-ansi-status-label {
         font-size: 11px;
-        color: #5c7590;
+        color: var(--text-soft);
         white-space: nowrap;
       }
 
       .tty-ansi-status-value {
-        color: #0f355f;
+        color: var(--text-strong);
         font-weight: 600;
         white-space: nowrap;
         overflow: hidden;
@@ -171,7 +171,7 @@
       }
 
       .tty-ansi-status strong {
-        color: #0f355f;
+        color: var(--text-strong);
       }
 
       @media (max-width: 980px) {

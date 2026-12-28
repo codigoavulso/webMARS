@@ -31,17 +31,18 @@ test("the contrast calculation matches the WCAG reference values", () => {
   assert.equal(contrastRatio("not a colour", "#ffffff"), null);
 });
 
-test("both themes declare the same token set", async () => {
+test("all themes declare the same token set", async () => {
   const css = await readFile(resolve(projectRoot, "assets/css/styles.css"), "utf8");
   const light = Object.keys(readTokens(css, ":root {"));
-  const dark = Object.keys(readTokens(css, ':root[data-theme="dark"]'));
-
   assert.ok(light.length > 100, "the light theme should declare the full token set");
-  assert.deepEqual(
-    light.filter((token) => !dark.includes(token)),
-    [],
-    "every light-theme token needs a dark-theme counterpart"
-  );
+  for (const name of ["mars", "solarized-light", "dark", "dracula", "gruvbox-dark", "antigravity-dark"]) {
+    const tokens = Object.keys(readTokens(css, `:root[data-theme="${name}"]`));
+    assert.deepEqual(
+      light.filter((token) => !tokens.includes(token)),
+      [],
+      `every light-theme token needs a ${name}-theme counterpart`
+    );
+  }
 });
 
 test("no checked accessibility criterion regresses", async () => {
@@ -73,7 +74,15 @@ test("the editor gutter clears text contrast and dialog messages have an accessi
   const dark = readTokens(css, ':root[data-theme="dark"]');
 
   assert.match(css, /\.editor-gutter\s*\{[\s\S]*?color:\s*var\(--text-muted\)/);
-  for (const [theme, tokens] of [["light", light], ["dark", dark]]) {
+  for (const [theme, tokens] of [
+    ["light", readTokens(css, ":root {")],
+    ["mars", readTokens(css, ':root[data-theme="mars"]')],
+    ["solarized-light", readTokens(css, ':root[data-theme="solarized-light"]')],
+    ["dark", readTokens(css, ':root[data-theme="dark"]')],
+    ["dracula", readTokens(css, ':root[data-theme="dracula"]')],
+    ["gruvbox-dark", readTokens(css, ':root[data-theme="gruvbox-dark"]')],
+    ["antigravity-dark", readTokens(css, ':root[data-theme="antigravity-dark"]')]
+  ]) {
     const ratio = contrastRatio(tokens["--text-muted"], tokens["--surface-sunken"]);
     assert.ok(ratio >= 4.5, `${theme} editor gutter contrast is ${ratio?.toFixed(2)}:1`);
     for (const accent of ["--accent", "--accent-2"]) {

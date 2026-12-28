@@ -86,7 +86,8 @@
         align-items: center;
         justify-content: center;
         font-weight: 700;
-        color: var(--accent-2);
+        color: var(--text-strong);
+        text-shadow: 0 0 2px var(--surface), 0 0 4px var(--surface);
       }
 
       .cache-block-table {

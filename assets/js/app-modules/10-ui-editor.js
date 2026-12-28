@@ -6,7 +6,7 @@
   registry.createEditor = function createEditor(refs, store, options, {
     normalizeFilename, escapeHtml, translateText, getI18n, getInstructionReference, versionUrl
   }) {
-    const { editor, editorSurface, editorHighlight, editorGutter, editorGutterLines, editorTabs, status } = refs;
+    const { editor, editorSurface, editorSelectionLayer, editorHighlight, editorGutter, editorGutterLines, editorTabs, status } = refs;
     const HISTORY_LIMIT = 500;
     const MAX_LOCALIZED_REFERENCE_BYTES = 256 * 1024;
     const LOCALIZED_REFERENCE_TIMEOUT_MS = 5_000;
@@ -470,8 +470,36 @@
     function syncEditorScroll() {
       const scrollTop = editor.scrollTop || 0;
       const scrollLeft = editor.scrollLeft || 0;
-      if (editorHighlight) editorHighlight.style.transform = `translate(${-scrollLeft}px, ${-scrollTop}px)`;
+      const transform = `translate(${-scrollLeft}px, ${-scrollTop}px)`;
+      if (editorHighlight) editorHighlight.style.transform = transform;
+      if (editorSelectionLayer) editorSelectionLayer.style.transform = transform;
       if (editorGutterLines) editorGutterLines.style.transform = `translateY(${-scrollTop}px)`;
+    }
+
+    function clearPreservedSelection() {
+      if (!editorSelectionLayer) return;
+      editorSelectionLayer.textContent = "";
+      editorSelectionLayer.hidden = true;
+    }
+
+    function setPreservedSelection(start, end) {
+      if (!editorSelectionLayer) return;
+      const source = String(editor.value || "");
+      const safeStart = Math.max(0, Math.min(source.length, Number(start) || 0));
+      const safeEnd = Math.max(safeStart, Math.min(source.length, Number(end) || 0));
+      if (safeStart === safeEnd || source.length > MAX_EDITOR_DECORATION_CHARACTERS) {
+        clearPreservedSelection();
+        return;
+      }
+      const computed = window.getComputedStyle(editor);
+      editorSelectionLayer.style.fontFamily = computed.fontFamily;
+      editorSelectionLayer.style.fontSize = computed.fontSize;
+      editorSelectionLayer.style.lineHeight = computed.lineHeight;
+      editorSelectionLayer.style.width = `${Math.max(editor.clientWidth, editor.scrollWidth)}px`;
+      editorSelectionLayer.style.height = `${Math.max(editor.clientHeight, editor.scrollHeight)}px`;
+      editorSelectionLayer.innerHTML = `${escapeHtml(source.slice(0, safeStart))}<span class="editor-preserved-selection">${escapeHtml(source.slice(safeStart, safeEnd))}</span>`;
+      editorSelectionLayer.hidden = false;
+      syncEditorScroll();
     }
 
     function measureEditorTextWidth(sample) {
@@ -1237,7 +1265,9 @@
       },
       focus() {
         editor.focus();
-      }
+      },
+      setPreservedSelection,
+      clearPreservedSelection
     };
   };
 })(typeof window !== "undefined" ? window : globalThis);

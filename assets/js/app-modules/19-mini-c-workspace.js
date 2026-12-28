@@ -440,8 +440,8 @@
   }
 
   function normalizeMiniCSubsetPreferenceToken(value) {
-    const raw = String(value || "C1-NATIVE").trim().toUpperCase();
-    if (!raw) return "C1-NATIVE";
+    const raw = String(value || "C99").trim().toUpperCase();
+    if (!raw) return "C99";
     if (/^C0-S[1-4]-$/.test(raw)) return raw.slice(0, -1);
     if (raw === "C1" || raw === "C1-" || raw === "C1-NATIVE-" || raw === "C1/NATIVE" || raw === "C1_NATIVE") {
       return "C1-NATIVE";
@@ -697,7 +697,7 @@
       const sourceName = String(activeFile?.name || "untitled.c");
       const source = String(sourceText || "");
       const targetAbi = "o32";
-      const subset = normalizeMiniCSubsetPreferenceToken(compilerPreferences?.miniCSubset || "C1-NATIVE");
+      const subset = normalizeMiniCSubsetPreferenceToken(compilerPreferences?.miniCSubset || "C99");
       const emitComments = compilerPreferences?.miniCEmitScaffoldingComments !== false;
       const generatedAsmName = compiler.deriveGeneratedAsmName(sourceName);
 

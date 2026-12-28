@@ -93,35 +93,35 @@ function renderLayout(root) {
         <button class="mobile-mode-btn" type="button" data-mode="view">View</button>
       </nav>
 
-      <nav class="menu-bar panel">
-        <button class="menu-item" type="button" data-menu="File">File</button>
-        <button class="menu-item" type="button" data-menu="Online">Online</button>
-        <button class="menu-item" type="button" data-menu="Edit">Edit</button>
-        <button class="menu-item" type="button" data-menu="View">View</button>
-        <button class="menu-item" type="button" data-menu="Run">Run</button>
-        <button class="menu-item" type="button" data-menu="Settings">Settings</button>
-        <button class="menu-item" type="button" data-menu="Tools">Tools</button>
-        <button class="menu-item" type="button" data-menu="Help">Help</button>
+      <nav class="menu-bar panel" role="menubar" aria-label="Application menu">
+        <button class="menu-item" type="button" role="menuitem" data-menu="File">File</button>
+        <button class="menu-item" type="button" role="menuitem" data-menu="Online">Online</button>
+        <button class="menu-item" type="button" role="menuitem" data-menu="Edit">Edit</button>
+        <button class="menu-item" type="button" role="menuitem" data-menu="View">View</button>
+        <button class="menu-item" type="button" role="menuitem" data-menu="Run">Run</button>
+        <button class="menu-item" type="button" role="menuitem" data-menu="Settings">Settings</button>
+        <button class="menu-item" type="button" role="menuitem" data-menu="Tools">Tools</button>
+        <button class="menu-item" type="button" role="menuitem" data-menu="Help">Help</button>
       </nav>
 
-      <section class="toolbar panel">
+      <section class="toolbar panel" role="toolbar" focusgroup="toolbar wrap" aria-label="Main toolbar">
         <div class="toolbar-group toolbar-file-group">
-          <button class="tool-btn" id="btn-new" type="button">New</button>
-          <button class="tool-btn" id="btn-open" type="button">Open</button>
-          <button class="tool-btn" id="btn-save" type="button">Save</button>
-          <button class="tool-btn" id="btn-undo" type="button">Undo</button>
-          <button class="tool-btn" id="btn-redo" type="button">Redo</button>
+          <button class="tool-btn" id="btn-new" type="button" title="New (Ctrl+N)">New</button>
+          <button class="tool-btn" id="btn-open" type="button" title="Open (Ctrl+O)">Open</button>
+          <button class="tool-btn" id="btn-save" type="button" title="Save (Ctrl+S)">Save</button>
+          <button class="tool-btn" id="btn-undo" type="button" title="Undo (Ctrl+Z)">Undo</button>
+          <button class="tool-btn" id="btn-redo" type="button" title="Redo (Ctrl+Y)">Redo</button>
         </div>
 
         <div class="toolbar-group toolbar-run-group">
-          <button class="tool-btn" id="btn-compile-c0" type="button">Compile</button>
-          <button class="tool-btn" id="btn-assemble" type="button">Assemble</button>
-          <button class="tool-btn primary" id="btn-go" type="button">Go</button>
-          <button class="tool-btn" id="btn-step" type="button">Step</button>
-          <button class="tool-btn" id="btn-backstep" type="button">Backstep</button>
-          <button class="tool-btn" id="btn-reset" type="button">Reset</button>
-          <button class="tool-btn" id="btn-pause" type="button">Pause</button>
-          <button class="tool-btn" id="btn-stop" type="button">Stop</button>
+          <button class="tool-btn" id="btn-compile-c0" type="button" title="Compile (F4)">Compile</button>
+          <button class="tool-btn" id="btn-assemble" type="button" title="Assemble (F3)">Assemble</button>
+          <button class="tool-btn primary" id="btn-go" type="button" title="Go (F5)">Go</button>
+          <button class="tool-btn" id="btn-step" type="button" title="Step (F7)">Step</button>
+          <button class="tool-btn" id="btn-backstep" type="button" title="Backstep (F8)">Backstep</button>
+          <button class="tool-btn" id="btn-reset" type="button" title="Reset (F12)">Reset</button>
+          <button class="tool-btn" id="btn-pause" type="button" title="Pause (F9)">Pause</button>
+          <button class="tool-btn" id="btn-stop" type="button" title="Stop (F11)">Stop</button>
           <span id="assembly-status" class="tag warn">not assembled</span>
         </div>
 
@@ -177,6 +177,7 @@ function renderLayout(root) {
                     <div class="editor-surface" id="editor-surface">
                       <div class="editor-gutter" id="editor-gutter" aria-hidden="true"><pre id="editor-gutter-lines"></pre></div>
                       <div class="editor-code-wrap">
+                        <pre id="editor-selection-layer" class="editor-selection-layer" aria-hidden="true"></pre>
                         <pre id="editor-highlight" class="editor-highlight" aria-hidden="true"></pre>
                         <textarea id="source-editor" aria-label="Source editor" wrap="off" spellcheck="false" inputmode="text" enterkeyhint="enter" autocomplete="off" autocapitalize="off" autocorrect="off"></textarea>
                       </div>
@@ -201,7 +202,15 @@ function renderLayout(root) {
                       <section class="segment-panel">
                         <div class="table-wrap text-table-wrap">
                           <table>
-                            <thead><tr><th>BP</th><th>Address</th><th>Code</th><th>Basic</th><th>Source</th></tr></thead>
+                            <thead>
+                              <tr>
+                                <th title="If checked, will set an execution breakpoint. Click header to disable/enable breakpoints">BP</th>
+                                <th title="Text segment address of binary instruction code">Address</th>
+                                <th title="32-bit binary MIPS instruction">Code</th>
+                                <th title="Basic assembler instruction">Basic</th>
+                                <th title="Source code line">Source</th>
+                              </tr>
+                            </thead>
                             <tbody id="text-segment-body"></tbody>
                           </table>
                         </div>
@@ -229,24 +238,24 @@ function renderLayout(root) {
                       <table class="data-segment-table">
                         <thead>
                           <tr>
-                            <th>Address</th>
-                            <th id="data-col-0">Value (+0)</th>
-                            <th id="data-col-4">Value (+4)</th>
-                            <th id="data-col-8">Value (+8)</th>
-                            <th id="data-col-c">Value (+c)</th>
-                            <th id="data-col-10">Value (+10)</th>
-                            <th id="data-col-14">Value (+14)</th>
-                            <th id="data-col-18">Value (+18)</th>
-                            <th id="data-col-1c">Value (+1c)</th>
+                            <th title="Base address for this row of 8 words">Address</th>
+                            <th id="data-col-0" title="Memory word at the row base address plus this byte offset">Value (+0)</th>
+                            <th id="data-col-4" title="Memory word at the row base address plus this byte offset">Value (+4)</th>
+                            <th id="data-col-8" title="Memory word at the row base address plus this byte offset">Value (+8)</th>
+                            <th id="data-col-c" title="Memory word at the row base address plus this byte offset">Value (+c)</th>
+                            <th id="data-col-10" title="Memory word at the row base address plus this byte offset">Value (+10)</th>
+                            <th id="data-col-14" title="Memory word at the row base address plus this byte offset">Value (+14)</th>
+                            <th id="data-col-18" title="Memory word at the row base address plus this byte offset">Value (+18)</th>
+                            <th id="data-col-1c" title="Memory word at the row base address plus this byte offset">Value (+1c)</th>
                           </tr>
                         </thead>
                         <tbody id="data-segment-body"></tbody>
                       </table>
                     </div>
                     <div class="data-nav">
-                      <button class="tool-btn" id="data-nav-prev" type="button">&lt;</button>
-                      <button class="tool-btn" id="data-nav-next" type="button">&gt;</button>
-                      <select id="data-base-select">
+                      <button class="tool-btn" id="data-nav-prev" type="button" title="View next lower address range" aria-label="Previous address range">&lt;</button>
+                      <button class="tool-btn" id="data-nav-next" type="button" title="View next higher address range" aria-label="Next address range">&gt;</button>
+                      <select id="data-base-select" title="Select memory segment base address to view" aria-label="Data segment base address">
                         <option value="data">0x10010000 (.data)</option>
                         <option value="extern">0x10000000 (.extern)</option>
                         <option value="heap">0x10040000 (heap)</option>
@@ -256,9 +265,9 @@ function renderLayout(root) {
                         <option value="kdata">0x90000000 (.kdata)</option>
                         <option value="mmio">0xffff0000 (MMIO)</option>
                       </select>
-                      <label id="data-hex-addresses-label"><input id="data-hex-addresses" type="checkbox" checked> Hexadecimal Addresses</label>
-                      <label id="data-hex-values-label"><input id="data-hex-values" type="checkbox" checked> Hexadecimal Values</label>
-                      <label><input id="data-ascii" type="checkbox"> ASCII</label>
+                      <label id="data-hex-addresses-label" title="Display data segment addresses in hexadecimal"><input id="data-hex-addresses" type="checkbox" checked> Hexadecimal Addresses</label>
+                      <label id="data-hex-values-label" title="Display data segment values in hexadecimal"><input id="data-hex-values" type="checkbox" checked> Hexadecimal Values</label>
+                      <label title="Interpret word bytes as ASCII characters"><input id="data-ascii" type="checkbox"> ASCII</label>
                     </div>
                   </div>
                 </section>
@@ -279,7 +288,7 @@ function renderLayout(root) {
                 <div class="messages-tab-actions">
                   <button class="tool-btn messages-clear-btn" id="messages-clear-mars" type="button" title="Clear the Mars Messages area">Clear</button>
                 </div>
-                <textarea id="mars-messages" class="message-body mars" aria-label="Mars messages" readonly spellcheck="false" wrap="off"></textarea>
+                <textarea id="mars-messages" class="message-body mars" aria-label="Mars messages" title="Click an error or warning line to jump to it in the editor." readonly spellcheck="false" wrap="off"></textarea>
               </div>
             </div>
             <div id="panel-run-io" class="subtab-panel messages-subtab-panel">
@@ -310,7 +319,7 @@ function renderLayout(root) {
             <div id="panel-registers" class="subtab-panel active">
               <div class="register-body">
                 <table>
-                  <thead><tr><th>Name</th><th>Number</th><th>Hex</th><th>Dec</th></tr></thead>
+                  <thead><tr><th title="Each register has a tool tip describing its usage convention">Name</th><th title="Corresponding register number">Number</th><th title="Current 32 bit value (hexadecimal)">Hex</th><th title="Current 32 bit value (decimal)">Dec</th></tr></thead>
                   <tbody id="registers-body"></tbody>
                 </table>
               </div>
@@ -361,8 +370,28 @@ function renderLayout(root) {
           </div>
         </section>
       </section>
+      <span id="ui-action-status" class="ui-action-status" role="status" aria-live="polite" aria-atomic="true"></span>
     </div>`;
-  const refreshTranslations = translateStaticTree(root);
+  const refreshStaticTranslations = translateStaticTree(root);
+  const toolbarEl = root.querySelector(".toolbar");
+  const toolbarGroups = [
+    [toolbarEl?.querySelector(".toolbar-file-group"), "File and edit actions"],
+    [toolbarEl?.querySelector(".toolbar-run-group"), "Assembly and execution controls"],
+    [toolbarEl?.querySelector(".toolbar-speed-group"), "Run speed"]
+  ];
+  const syncToolbarGroupLabels = () => {
+    toolbarGroups.forEach(([group, label]) => {
+      if (!group) return;
+      group.setAttribute("role", "group");
+      group.setAttribute("aria-label", translateText(label));
+    });
+    toolbarEl?.querySelector(".toolbar-speed-group")?.setAttribute("focusgroup", "none");
+  };
+  syncToolbarGroupLabels();
+  const refreshTranslations = () => {
+    refreshStaticTranslations();
+    syncToolbarGroupLabels();
+  };
 
   const refs = {
     root,
@@ -412,12 +441,14 @@ function renderLayout(root) {
     },
     editor: root.querySelector("#source-editor"),
     editorSurface: root.querySelector("#editor-surface"),
+    editorSelectionLayer: root.querySelector("#editor-selection-layer"),
     editorHighlight: root.querySelector("#editor-highlight"),
     editorGutter: root.querySelector("#editor-gutter"),
     editorGutterLines: root.querySelector("#editor-gutter-lines"),
     editorTabs: root.querySelector("#editor-file-tabs"),
     status: {
       assemblyTag: root.querySelector("#assembly-status"),
+      actionStatus: root.querySelector("#ui-action-status"),
       lines: root.querySelector("#editor-lines"),
       caret: root.querySelector("#editor-caret"),
       runtimePc: root.querySelector("#runtime-pc"),
@@ -3459,6 +3490,27 @@ function createDialogSystem(windowManager, desktop, options = {}) {
     };
   }
 
+  function renderSocialProviderIcon(provider) {
+    switch (String(provider || "").toLowerCase()) {
+      case "google":
+        return '<img class="dialog-social-icon" src="assets/google-sign-in.png" width="18" height="18" alt="" aria-hidden="true">';
+      case "github":
+        return '<svg class="dialog-social-icon" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.11.79-.25.79-.55v-2.16c-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.13v3.16c0 .3.21.66.8.55A11.5 11.5 0 0 0 12 .5Z"/></svg>';
+      case "microsoft":
+        return '<svg class="dialog-social-icon" viewBox="0 0 21 21" width="18" height="18" aria-hidden="true"><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>';
+      case "apple":
+        return '<svg class="dialog-social-icon" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M16.36 12.69c.02 2.4 2.11 3.2 2.13 3.21-.02.06-.33 1.14-1.1 2.26-.66.97-1.35 1.93-2.43 1.95-1.06.02-1.4-.63-2.62-.63-1.22 0-1.6.61-2.6.65-1.04.04-1.84-1.04-2.5-2-1.36-1.97-2.4-5.56-1-7.99.69-1.2 1.93-1.96 3.27-1.98 1.02-.02 1.98.69 2.61.69.62 0 1.79-.85 3.02-.72.51.02 1.96.21 2.89 1.56-.07.05-1.72 1-1.67 3Zm-1.98-6.06c.55-.67.93-1.6.83-2.53-.8.03-1.77.53-2.34 1.2-.51.59-.96 1.54-.84 2.45.89.07 1.8-.45 2.35-1.12Z"/></svg>';
+      case "facebook":
+        return '<svg class="dialog-social-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="#1877f2"/><path fill="#fff" d="M13.5 19v-6.2h2.1l.32-2.43h-2.42V8.82c0-.7.2-1.18 1.2-1.18h1.28V5.47A17 17 0 0 0 14.1 5.38c-1.85 0-3.12 1.13-3.12 3.2v1.79H8.88v2.43h2.1V19h2.52Z"/></svg>';
+      case "discord":
+        return '<svg class="dialog-social-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#5865f2" d="M20.32 4.37a19.8 19.8 0 0 0-4.9-1.52.07.07 0 0 0-.08.04c-.21.37-.45.86-.61 1.24a18.3 18.3 0 0 0-5.47 0 12.6 12.6 0 0 0-.62-1.24.08.08 0 0 0-.08-.04c-1.7.29-3.34.81-4.9 1.52a.07.07 0 0 0-.03.03C.53 9.05-.32 13.58.1 18.06c0 .02.01.04.03.05a19.9 19.9 0 0 0 5.99 3.03.08.08 0 0 0 .08-.03c.46-.63.87-1.3 1.23-1.99a.08.08 0 0 0-.04-.11 13.1 13.1 0 0 1-1.87-.89.08.08 0 0 1-.01-.13c.13-.09.25-.19.37-.29a.08.08 0 0 1 .08-.01c3.93 1.8 8.18 1.8 12.06 0a.08.08 0 0 1 .08.01c.12.1.24.2.37.29a.08.08 0 0 1-.01.13c-.6.35-1.22.65-1.87.89a.08.08 0 0 0-.04.11c.36.7.77 1.36 1.23 1.99a.08.08 0 0 0 .08.03 19.8 19.8 0 0 0 6-3.03.08.08 0 0 0 .03-.05c.5-5.18-.84-9.68-3.55-13.66a.06.06 0 0 0-.03-.03ZM8.02 15.33c-1.18 0-2.16-1.08-2.16-2.42 0-1.33.96-2.42 2.16-2.42 1.21 0 2.18 1.1 2.16 2.42 0 1.34-.96 2.42-2.16 2.42Zm7.98 0c-1.18 0-2.16-1.08-2.16-2.42 0-1.33.96-2.42 2.16-2.42 1.21 0 2.18 1.1 2.16 2.42 0 1.34-.95 2.42-2.16 2.42Z"/></svg>';
+      default:
+        return "";
+    }
+  }
+
+  const SOCIAL_ICON_PROVIDERS = new Set(["google", "github", "microsoft", "apple", "facebook", "discord"]);
+
   function renderForm(activeDialog) {
     if (!(formNode instanceof HTMLElement)) return;
     const sections = Array.isArray(activeDialog.sections) ? activeDialog.sections : [];
@@ -3470,8 +3522,37 @@ function createDialogSystem(windowManager, desktop, options = {}) {
       const sectionClassName = String(section?.className || "").trim();
       const fields = Array.isArray(section?.fields) ? section.fields : [];
       const sectionClasses = ["dialog-form-section", sectionClassName].filter(Boolean).join(" ");
-      const fieldsMarkup = fields.map((field, fieldIndex) => {
-        const fieldId = `${fieldIdPrefix}-${sectionIndex}-${fieldIndex}`;
+      const renderedParts = [];
+      let fieldIndex = 0;
+      const isSocialField = (candidate) => {
+        if (String(candidate?.type || "") !== "button") return false;
+        const key = String(candidate?.socialProvider || candidate?.icon || "").toLowerCase();
+        return SOCIAL_ICON_PROVIDERS.has(key);
+      };
+      while (fieldIndex < fields.length) {
+        if (isSocialField(fields[fieldIndex])) {
+          const socialGroup = [];
+          while (fieldIndex < fields.length && isSocialField(fields[fieldIndex])) {
+            socialGroup.push(fields[fieldIndex]);
+            fieldIndex += 1;
+          }
+          const socialHtml = socialGroup.map((field) => {
+            const provider = String(field.socialProvider || field.icon || "").toLowerCase();
+            const label = escapeHtml(String(field?.label || field?.name || ""));
+            const iconMarkup = renderSocialProviderIcon(provider);
+            const aliasClass = provider === "google" ? " dialog-google-button" : "";
+            return `<button class="tool-btn dialog-social-button${aliasClass}" type="button" data-dialog-action="${escapeHtml(String(field.name))}" data-social-provider="${escapeHtml(provider)}">${iconMarkup}<span>${label}</span></button>`;
+          }).join("");
+          renderedParts.push(`<div class="dialog-social-grid" data-count="${socialGroup.length}">${socialHtml}</div>`);
+          if (fieldIndex < fields.length && fields.slice(fieldIndex).some((candidate) => ["text", "number", "password", "textarea", "select"].includes(String(candidate?.type || "text")))) {
+            renderedParts.push(`<div class="dialog-social-divider"><span>${escapeHtml(translateText("or"))}</span></div>`);
+          }
+          continue;
+        }
+        const field = fields[fieldIndex];
+        const currentFieldIndex = fieldIndex;
+        fieldIndex += 1;
+        const fieldId = `${fieldIdPrefix}-${sectionIndex}-${currentFieldIndex}`;
         const type = String(field?.type || "text");
         const label = escapeHtml(String(field?.label || field?.name || ""));
         const help = String(field?.help || "").trim();
@@ -3481,15 +3562,16 @@ function createDialogSystem(windowManager, desktop, options = {}) {
           : markup;
         const value = field?.value;
         if (type === "checkbox") {
-          return withHelp(`
+          renderedParts.push(withHelp(`
             <label class="dialog-form-check" for="${fieldId}">
               <input id="${fieldId}" data-field-name="${escapeHtml(String(field?.name || ""))}" type="checkbox"${description} ${value ? "checked" : ""}>
               <span>${label}</span>
-            </label>`);
+            </label>`));
+          continue;
         }
         if (type === "select") {
           const options = Array.isArray(field?.options) ? field.options : [];
-          return withHelp(`
+          renderedParts.push(withHelp(`
             <label class="dialog-form-row${sectionLayout === "table" ? " dialog-form-row-inline" : ""}" for="${fieldId}">
               <span class="dialog-form-label">${label}</span>
               <select id="${fieldId}" data-field-name="${escapeHtml(String(field?.name || ""))}" class="dialog-form-control"${description}>
@@ -3499,25 +3581,28 @@ function createDialogSystem(windowManager, desktop, options = {}) {
                   return `<option value="${escapeHtml(optionValue)}" ${String(value ?? "") === optionValue ? "selected" : ""}>${escapeHtml(optionLabel)}</option>`;
                 }).join("")}
               </select>
-            </label>`);
+            </label>`));
+          continue;
         }
         if (type === "button") {
-          const googleIcon = field.icon === "google";
-          const appearance = googleIcon ? " dialog-google-button" : (field.appearance === "text" ? " dialog-text-action" : "");
-          return `<button class="tool-btn${appearance}" type="button" data-dialog-action="${escapeHtml(String(field.name))}">${googleIcon ? '<img src="assets/google-sign-in.png" width="20" height="20" alt="" aria-hidden="true">' : ""}<span>${label}</span></button>`;
+          const appearance = field.appearance === "text" ? " dialog-text-action" : "";
+          renderedParts.push(`<button class="tool-btn${appearance}" type="button" data-dialog-action="${escapeHtml(String(field.name))}"><span>${label}</span></button>`);
+          continue;
         }
         if (type === "file") {
-          return withHelp(`<label class="dialog-form-row" for="${fieldId}">
+          renderedParts.push(withHelp(`<label class="dialog-form-row" for="${fieldId}">
             <span class="dialog-form-label">${label}</span>
             <input id="${fieldId}" data-field-name="${escapeHtml(String(field.name))}" type="file"
               class="dialog-form-control" accept="${escapeHtml(String(field.accept || ""))}"${description}${field.multiple ? " multiple" : ""}>
-          </label>`);
+          </label>`));
+          continue;
         }
         if (type === "textarea") {
-          return withHelp(`<label class="dialog-form-row${sectionLayout === "table" ? " dialog-form-row-inline" : ""}" for="${fieldId}">
+          renderedParts.push(withHelp(`<label class="dialog-form-row${sectionLayout === "table" ? " dialog-form-row-inline" : ""}" for="${fieldId}">
             <span class="dialog-form-label">${label}</span>
             <textarea id="${fieldId}" data-field-name="${escapeHtml(String(field.name))}" class="dialog-form-control" rows="3"${description}${field.readOnly === true ? " readonly" : ""}>${escapeHtml(String(value ?? ""))}</textarea>
-          </label>`);
+          </label>`));
+          continue;
         }
         const min = Number.isFinite(field?.min) ? ` min="${field.min}"` : "";
         const max = Number.isFinite(field?.max) ? ` max="${field.max}"` : "";
@@ -3535,7 +3620,7 @@ function createDialogSystem(windowManager, desktop, options = {}) {
               ? "url"
               : "text"));
         const inputMode = String(field?.inputMode || inferredInputMode);
-        const hasFollowingInput = fields.slice(fieldIndex + 1).some((candidate) => {
+        const hasFollowingInput = fields.slice(currentFieldIndex + 1).some((candidate) => {
           const candidateType = String(candidate?.type || "text");
           return ["text", "number", "password", "textarea"].includes(candidateType);
         });
@@ -3545,7 +3630,7 @@ function createDialogSystem(windowManager, desktop, options = {}) {
         const placeholder = field?.placeholder === undefined
           ? ""
           : ` placeholder="${escapeHtml(String(field.placeholder))}"`;
-        return withHelp(`
+        renderedParts.push(withHelp(`
           <label class="dialog-form-row${sectionLayout === "table" ? " dialog-form-row-inline" : ""}" for="${fieldId}">
             <span class="dialog-form-label">${label}</span>
             ${revealPassword ? '<span class="dialog-password-control">' : ""}
@@ -3564,8 +3649,9 @@ function createDialogSystem(windowManager, desktop, options = {}) {
               ${min}${max}${step}${placeholder}${description}
             >
             ${revealPassword ? `<button type="button" class="tool-btn" data-password-target="${fieldId}" aria-pressed="false" aria-label="${escapeHtml(translateText("Show password"))}">${escapeHtml(translateText("Show"))}</button></span>` : ""}
-          </label>`);
-      }).join("");
+          </label>`));
+      }
+      const fieldsMarkup = renderedParts.join("");
       return `
         <section class="${escapeHtml(sectionClasses)}">
           ${title ? `<h3 class="dialog-form-section-title">${escapeHtml(title)}</h3>` : ""}
@@ -4320,7 +4406,7 @@ function scrollElementWithinContainer(target, container, options = {}) {
       header.hidden = index >= columns;
       if (index >= columns) return;
       const suffix = suffixes[index] || "0";
-      header.textContent = compact ? `Value+${suffix}` : `Value (+${suffix})`;
+      header.textContent = translateText(compact ? "Value+{offset}" : "Value (+{offset})", { offset: suffix });
     });
   }
 
@@ -4713,6 +4799,43 @@ function createRegistersPane(refs) {
           if (cells[3] && cells[3].textContent !== decimalValue) cells[3].textContent = decimalValue;
         });
       } else {
+        const REGISTER_TOOLTIPS = {
+          $zero: "constant 0",
+          $at: "reserved for assembler",
+          $v0: "expression evaluation and results of a function",
+          $v1: "expression evaluation and results of a function",
+          $a0: "argument 1",
+          $a1: "argument 2",
+          $a2: "argument 3",
+          $a3: "argument 4",
+          $t0: "temporary (not preserved across call)",
+          $t1: "temporary (not preserved across call)",
+          $t2: "temporary (not preserved across call)",
+          $t3: "temporary (not preserved across call)",
+          $t4: "temporary (not preserved across call)",
+          $t5: "temporary (not preserved across call)",
+          $t6: "temporary (not preserved across call)",
+          $t7: "temporary (not preserved across call)",
+          $s0: "saved temporary (preserved across call)",
+          $s1: "saved temporary (preserved across call)",
+          $s2: "saved temporary (preserved across call)",
+          $s3: "saved temporary (preserved across call)",
+          $s4: "saved temporary (preserved across call)",
+          $s5: "saved temporary (preserved across call)",
+          $s6: "saved temporary (preserved across call)",
+          $s7: "saved temporary (preserved across call)",
+          $t8: "temporary (not preserved across call)",
+          $t9: "temporary (not preserved across call)",
+          $k0: "reserved for OS kernel",
+          $k1: "reserved for OS kernel",
+          $gp: "pointer to global area",
+          $sp: "stack pointer",
+          $fp: "frame pointer",
+          $ra: "return address (used by function call)",
+          $pc: "program counter (next instruction address)",
+          $hi: "high-order multiply/divide register",
+          $lo: "low-order multiply/divide register"
+        };
         refs.registers.body.innerHTML = registerRows
           .map((register) => {
             const key = register.name === "$pc" ? "pc" : String(register.index);
@@ -4723,7 +4846,9 @@ function createRegistersPane(refs) {
             const displayName = register.name === "$pc"
               ? "pc"
               : (register.name === "$hi" ? "hi" : (register.name === "$lo" ? "lo" : register.name));
-            return `<tr class="${cls}" data-register-key="${escapeHtml(key)}"><td>${displayName}</td><td>${numberCell}</td><td>${register.valueHex}</td><td>${register.value}</td></tr>`;
+            const rawTip = REGISTER_TOOLTIPS[register.name];
+            const tip = rawTip ? `${displayName} — ${translateText(rawTip)}` : displayName;
+            return `<tr class="${cls}" data-register-key="${escapeHtml(key)}" title="${escapeHtml(tip)}"><td>${displayName}</td><td>${numberCell}</td><td>${register.valueHex}</td><td>${register.value}</td></tr>`;
           })
           .join("");
       }
@@ -5087,7 +5212,7 @@ const DEFAULT_PREFERENCES = {
   maxMemoryGb: 2,
   maxBacksteps: 100,
   cloudApiBase: "",
-  miniCSubset: "C1-NATIVE",
+  miniCSubset: "C99",
   miniCTargetAbi: "o32",
   miniCOpenOutputWindow: true,
   miniCEmitScaffoldingComments: true

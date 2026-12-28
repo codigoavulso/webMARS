@@ -948,7 +948,7 @@ test("the theme follows the browser by default and resolves through shared token
   );
   assert.match(index, /localStorage\.getItem\("mars45-web-preferences"\)/);
   assert.match(index, /prefers-color-scheme: dark/);
-  assert.match(runtimeSettingsSource, /const THEMES = \["system", "light", "dark"\];/);
+  assert.match(runtimeSettingsSource, /const THEMES = \["system", "mars", "light", "solarized-light", "dark", "dracula", "gruvbox-dark", "antigravity-dark"\];/);
   assert.match(runtimeSettingsSource, /function resolveThemePreference\(theme\)/);
   assert.match(runtimeSettingsSource, /systemThemeMedia\.addEventListener\("change", handleChange\)/);
   assert.match(runtimeSettingsSource, /function applyThemePreference\(theme\)/);
@@ -971,7 +971,7 @@ test("interface colors resolve through theme tokens instead of literals", async 
   for (const relativePath of themedSources) {
     const source = await readFile(resolve(projectRoot, relativePath), "utf8");
     const styleBlocks = relativePath.endsWith(".css")
-      ? [source.replace(/^:root(?:\[data-theme="dark"\])? \{[\s\S]*?^\}/gm, "")]
+      ? [source.replace(/^:root(?:\[data-theme="[^"]+"\])? \{[\s\S]*?^\}/gm, "")]
       : [...source.matchAll(/style\.textContent = `(?<css>[\s\S]*?)`;/g)].map((match) => match.groups.css);
     assert.ok(styleBlocks.some((css) => css.trim()), `${relativePath} declares no interface styles`);
 

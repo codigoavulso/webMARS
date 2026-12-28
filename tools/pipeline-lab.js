@@ -1680,7 +1680,7 @@
            over near-black, so each theme mixes its own amount. */
         --plab-tint:26%;
       }
-      :root[data-theme="dark"] .pipeline-lab-tool { --plab-tint:38%; }
+      :root[data-theme-tone="dark"] .pipeline-lab-tool { --plab-tint:38%; }
       .pipeline-lab-tool[data-palette="safe"] {
         --plab-if:#009e73; --plab-id:#56b4e9; --plab-ex:#e69f00;
         --plab-mem:#d55e00; --plab-wb:#cc79a7;

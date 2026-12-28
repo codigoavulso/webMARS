@@ -798,6 +798,7 @@ function setCloudSessionState(nextState, user = null, errorMessage = "", { sessi
   }
   linkCloudMetricsSession();
   if (cloudAuthState !== "authenticated" || cloudUser?.isAdmin !== true) usageStatisticsWindow?.revoke?.();
+  if (cloudAuthState !== "authenticated" || previousAccountId !== cloudUser?.id) userMessagingWindow?.revoke?.();
   if (scopeChanged) window.dispatchEvent(new CustomEvent("webmars:cloud-session-changed"));
 }
 
@@ -902,6 +903,14 @@ async function resolveCloudProjectConflict(local, remote, { epoch, previous } = 
 }
 
 async function cloudSocialSections(intent = "login", configured = null) {
+  const providerMeta = {
+    google: { name: "Google", host: "accounts.google.com" },
+    github: { name: "GitHub", host: "github.com" },
+    microsoft: { name: "Microsoft", host: "login.microsoftonline.com" },
+    apple: { name: "Apple", host: "appleid.apple.com" },
+    facebook: { name: "Facebook", host: "www.facebook.com" },
+    discord: { name: "Discord", host: "discord.com" }
+  };
   const isCurrentSession = captureCloudAuthScope(intent === "link");
   const useNativeTimeout = typeof AbortSignal?.timeout === "function";
   const providersController = !useNativeTimeout && typeof AbortController === "function" ? new AbortController() : null;
@@ -911,18 +920,27 @@ async function cloudSocialSections(intent = "login", configured = null) {
   catch { return []; }
   finally { if (providersTimer !== null) clearTimeout(providersTimer); }
   if (!isCurrentSession()) return [];
-  const providers = (configured?.providers || []).filter((name) => name === "google"
+  const providers = (configured?.providers || []).filter((name) => Object.prototype.hasOwnProperty.call(providerMeta, name)
     && (intent !== "link" || !(configured.connected || []).includes(name)));
   if (!providers.length) return [];
-  const providerNames = { google: "Google", facebook: "Facebook" };
   return [{ title: translateText(intent === "link" ? "Linked sign-in methods" : "Continue with an existing account"),
-    fields: providers.map((provider) => ({ type: "button", name: `social-${provider}`, icon: "google",
-      label: translateText(intent === "link" ? "Link {provider}" : "Continue with {provider}", { provider: providerNames[provider] }),
+    fields: providers.map((provider) => ({ type: "button", name: `social-${provider}`, icon: provider, socialProvider: provider,
+      label: translateText(intent === "link" ? "Link {provider}" : "Continue with {provider}", { provider: providerMeta[provider].name }),
       onClick: (dialog) => isCurrentSession() ? startCloudSocialLogin(provider, intent, dialog) : cancelCloudAuthForm()
     })) }];
 }
 
 async function startCloudSocialLogin(provider, intent, dialog) {
+  const providerMeta = {
+    google: { name: "Google", host: "accounts.google.com" },
+    github: { name: "GitHub", host: "github.com" },
+    microsoft: { name: "Microsoft", host: "login.microsoftonline.com" },
+    apple: { name: "Apple", host: "appleid.apple.com" },
+    facebook: { name: "Facebook", host: "www.facebook.com" },
+    discord: { name: "Discord", host: "discord.com" }
+  };
+  const meta = Object.prototype.hasOwnProperty.call(providerMeta, provider) ? providerMeta[provider] : null;
+  if (!meta) throw new Error(translateText("Social sign-in failed. Try again."));
   const apiBase = cloudApiBase;
   const isCurrentSession = captureCloudAuthScope();
   const accountId = intent === "link" ? cloudUser?.id : null;
@@ -947,8 +965,7 @@ async function startCloudSocialLogin(provider, intent, dialog) {
     if (!isCurrentSession()) return cancelCloudAuthForm();
     if (typeof start?.state !== "string" || !start.state) throw new Error(translateText("Social sign-in failed. Try again."));
     const target = new URL(start.url);
-    const allowedHost = provider === "google" ? "accounts.google.com" : "www.facebook.com";
-    if (target.protocol !== "https:" || target.hostname !== allowedHost) throw new Error("Invalid sign-in destination.");
+    if (target.protocol !== "https:" || target.hostname !== meta.host) throw new Error("Invalid sign-in destination.");
     let result = await new Promise((resolve, reject) => {
       cancelPending = resolve;
       const apiOrigin = new URL(apiBase, window.location.href).origin;
@@ -973,7 +990,7 @@ async function startCloudSocialLogin(provider, intent, dialog) {
     });
     if (!isCurrentSession()) return cancelCloudAuthForm();
     if (result === "cancelled") {
-      dialog.setMessage(translateText("Google sign-in cancelled. You can try again."), "info");
+      dialog.setMessage(translateText("{provider} sign-in cancelled. You can try again.", { provider: meta.name }), "info");
       return { close: false };
     }
     cleanup();
@@ -1030,7 +1047,7 @@ async function startCloudSocialLogin(provider, intent, dialog) {
     if (payload?.authenticated !== true || !isCloudAuthUser(payload.user) || (intent === "link" && payload.user.id !== accountId)) {
       throw new Error(translateText("Social sign-in failed. Try again."));
     }
-    if (intent !== "link" && provider === "google" && /^user-[a-f0-9]{12}$/i.test(String(payload.user.username || ""))) {
+    if (intent !== "link" && /^user-[a-f0-9]{12}$/i.test(String(payload.user.username || ""))) {
       const chosenUser = await chooseCloudUsername(payload.user, isCurrentSession);
       if (!isCurrentSession()) return cancelCloudAuthForm();
       if (chosenUser) payload.user = chosenUser;
@@ -1038,7 +1055,7 @@ async function startCloudSocialLogin(provider, intent, dialog) {
         try { await cloudRequestJson("/logout", { method: "POST" }); } catch {}
         if (!isCurrentSession()) return cancelCloudAuthForm();
         setCloudSessionState("anonymous", null, "");
-        dialog.setMessage(translateText("Google sign-in cancelled. You can try again."), "info");
+        dialog.setMessage(translateText("{provider} sign-in cancelled. You can try again.", { provider: meta.name }), "info");
         return { close: false };
       }
     }
@@ -1155,8 +1172,11 @@ async function openCloudCredentialsDialog(mode = "login", initial = {}) {
   const registering = mode === "register";
   const socialSections = await cloudSocialSections();
   if (cloudApiBase !== apiBase) return null;
+  const socialFields = socialSections.flatMap((section) => section.fields);
+  const socialRows = Math.ceil(socialFields.length / 2);
+  const extraSocialHeight = socialRows > 0 ? 28 + socialRows * 38 : 0;
   const fields = [
-    ...socialSections.flatMap((section) => section.fields),
+    ...socialFields,
     { name: "username", label: translateText(registering ? "Username" : "Username or email"),
       autocomplete: "username", value: initial.username || "" },
     ...(registering ? [{ name: "email", label: translateText("Email"), inputMode: "email",
@@ -1171,7 +1191,7 @@ async function openCloudCredentialsDialog(mode = "login", initial = {}) {
   return runDialogForm({
     title: translateText(registering ? "Create Account" : "Cloud Login"),
     confirmLabel: translateText(registering ? "Create Account" : "Login"),
-    cancelLabel: translateText("Cancel"), width: "460px", height: registering ? "440px" : "340px",
+    cancelLabel: translateText("Cancel"), width: "470px", height: `${(registering ? 410 : 310) + extraSocialHeight}px`,
     sections: [{ title: translateText("Account"), layout: "table", fields }],
     beforeResolve: async (values, dialog) => {
       if (cloudApiBase !== apiBase) return cancelCloudAuthForm();
@@ -4332,9 +4352,11 @@ function isMobileRunSpeedDropdownVisible() {
 
 function updateRunSpeedLabel() {
   const index = getRunSpeedIndex();
+  const fullLabel = formatRunSpeedLabel(index);
   refs.controls.runSpeedLabel.textContent = isMobileRunSpeedDropdownVisible()
     ? translateText("Run speed")
-    : formatRunSpeedLabel(index);
+    : fullLabel;
+  refs.controls.runSpeedLabel.title = fullLabel;
   syncMobileRunSpeedSelect(index);
   updateNoInteractionUiMode();
 }
@@ -4355,6 +4377,41 @@ function setAssemblyTag(kind, text) {
   tag.textContent = translateText(text);
 }
 
+let actionStatusTimer = null;
+function announceActionStatus(message) {
+  const node = refs.status?.actionStatus;
+  if (!node) return;
+  const text = String(message || "").trim();
+  if (!text) return;
+  if (actionStatusTimer !== null) {
+    window.clearTimeout(actionStatusTimer);
+    actionStatusTimer = null;
+  }
+  const apply = () => {
+    node.textContent = text;
+    node.classList.add("visible");
+    actionStatusTimer = window.setTimeout(() => {
+      node.classList.remove("visible");
+      actionStatusTimer = null;
+    }, 1800);
+  };
+  if (node.textContent === text && typeof window.requestAnimationFrame === "function") {
+    node.textContent = "";
+    window.requestAnimationFrame(apply);
+    return;
+  }
+  apply();
+}
+
+function formatCompilerProfileLabel(subset) {
+  const raw = subset ?? (store.getState().preferences || preferences)?.miniCSubset ?? "C99";
+  const token = normalizeMiniCSubsetPreferenceToken(raw);
+  if (token === "C99") return "C99";
+  if (token.startsWith("C1")) return "C1";
+  if (token.startsWith("C0")) return "C0";
+  return token || "C99";
+}
+
 function syncButtons(snapshot) {
   const assembled = snapshot?.assembled === true;
   const halted = snapshot?.halted === true;
@@ -4364,24 +4421,42 @@ function syncButtons(snapshot) {
   const canBackstep = hasAvailableBackstep(snapshot);
   const actionState = getActiveFileActionState();
 
+  const currentPrefs = store.getState().preferences || preferences;
+  const activeCProfile = formatCompilerProfileLabel(currentPrefs.miniCSubset || "C99");
   refs.buttons.assemble.disabled = runBusy || !actionState.canAssemble;
-  refs.buttons.assemble.title = translateText(actionState.canAssemble
+  refs.buttons.assemble.title = `${translateText(actionState.canAssemble
     ? "Assemble active assembly source."
-    : "Open an assembly source (.s, .asm, .mips) to assemble.");
+    : "Open an assembly source (.s, .asm, .mips) to assemble.")} (F3)`;
   if (refs.buttons.compileC0) {
     refs.buttons.compileC0.disabled = runBusy || !actionState.canCompile;
-    refs.buttons.compileC0.title = translateText(actionState.canCompile
-      ? "Compile active C0 source."
-      : "Open a .c or .c0 source file to compile.");
+    refs.buttons.compileC0.title = `${translateText(actionState.canCompile
+      ? "Compile active {profile} source."
+      : "Open a .c or .c0 source file to compile.", { profile: activeCProfile })} (F4)`;
   }
   refs.buttons.reset.disabled = runBusy || !assembled;
+  refs.buttons.reset.title = `${translateText("Reset MIPS memory and registers")} (F12)`;
   refs.buttons.go.disabled = runBusy || !canExecute;
+  refs.buttons.go.title = `${translateText("Run the current program")} (F5)`;
   refs.buttons.step.disabled = runBusy || !canExecute;
+  refs.buttons.step.title = `${translateText("Run one step at a time")} (F7)`;
   refs.buttons.backstep.disabled = runBusy || !canBackstep;
+  refs.buttons.backstep.title = `${translateText("Undo the last step")} (F8)`;
   refs.buttons.pause.disabled = !runActive;
+  refs.buttons.pause.title = `${translateText("Pause the currently running program")} (F9)`;
   refs.buttons.stop.disabled = !(runActive || runPausedForInput);
-  if (refs.buttons.undo) refs.buttons.undo.disabled = runBusy;
-  if (refs.buttons.redo) refs.buttons.redo.disabled = runBusy;
+  refs.buttons.stop.title = `${translateText("Stop the currently running program")} (F11)`;
+  if (refs.buttons.undo) {
+    refs.buttons.undo.disabled = runBusy;
+    refs.buttons.undo.title = `${refs.buttons.undo.textContent.trim() || translateText("Undo")} (Ctrl+Z)`;
+  }
+  if (refs.buttons.redo) {
+    refs.buttons.redo.disabled = runBusy;
+    refs.buttons.redo.title = `${refs.buttons.redo.textContent.trim() || translateText("Redo")} (Ctrl+Y)`;
+  }
+  if (refs.buttons.newFile) refs.buttons.newFile.title = `${refs.buttons.newFile.textContent.trim() || translateText("New")} (Ctrl+N)`;
+  if (refs.buttons.open) refs.buttons.open.title = `${refs.buttons.open.textContent.trim() || translateText("Open")} (Ctrl+O)`;
+  if (refs.buttons.save) refs.buttons.save.title = `${refs.buttons.save.textContent.trim() || translateText("Save")} (Ctrl+S)`;
+  syncToolbarRovingTabStop?.();
 }
 
 function getBackstepHistoryLimit() {
@@ -4477,20 +4552,112 @@ function renderSnapshotStatus(snapshot, diff, { displayAddressesHex, suppressPul
   }
 }
 
+const marsDiagnosticLocations = new Map();
+const MAX_MARS_DIAGNOSTIC_LOCATIONS = 500;
+
+function recordMarsDiagnosticLocation(renderedText, fileName, line, column = 0) {
+  const lineNumber = Number.isFinite(line) ? (line | 0) : 0;
+  if (lineNumber <= 0) return;
+  const location = {
+    fileName: normalizeFilename(fileName || ""),
+    line: lineNumber,
+    column: Number.isFinite(column) && column > 0 ? (column | 0) : 0
+  };
+  const parts = String(renderedText || "").split(/\r?\n/);
+  const keys = [];
+  const first = parts.find(part => part.trim())?.trim();
+  if (first) keys.push(first);
+  parts.forEach(part => {
+    const trimmed = part.trim();
+    if (/^>\s*\d+\s*\|/.test(trimmed)) keys.push(trimmed);
+  });
+  for (const key of keys) {
+    if (marsDiagnosticLocations.size >= MAX_MARS_DIAGNOSTIC_LOCATIONS) {
+      const oldest = marsDiagnosticLocations.keys().next().value;
+      if (oldest !== undefined) marsDiagnosticLocations.delete(oldest);
+    }
+    marsDiagnosticLocations.set(key, location);
+  }
+}
+
+function jumpToEditorLine(fileName, line, column = 0) {
+  const targetLine = Number.isFinite(line) ? (line | 0) : 0;
+  if (targetLine <= 0 || !refs.editor) return false;
+  if (fileName) {
+    const wanted = normalizeFilename(fileName).toLowerCase();
+    const match = editor.getFiles().find((file) => {
+      const candidate = normalizeFilename(file.name || "").toLowerCase();
+      return candidate === wanted || candidate.endsWith(`/${wanted}`);
+    });
+    if (match && match.id !== editor.getActiveFile()?.id) editor.activateFile(match.id);
+  }
+  modeController.setMode("editor");
+  const source = String(refs.editor.value ?? store.getState().sourceCode ?? "");
+  const lines = source.split("\n");
+  const clamped = Math.max(1, Math.min(lines.length, targetLine));
+  let start = 0;
+  for (let index = 0; index < clamped - 1; index += 1) start += lines[index].length + 1;
+  const lineText = lines[clamped - 1] || "";
+  const end = start + lineText.length;
+  refs.editor.focus();
+  if (column > 0 && column <= lineText.length + 1) {
+    const colStart = start + column - 1;
+    refs.editor.setSelectionRange(colStart, end);
+  } else {
+    refs.editor.setSelectionRange(start, end);
+  }
+  const lineHeight = Number.parseFloat(getComputedStyle(refs.editor).lineHeight) || 18;
+  refs.editor.scrollTop = Math.max(0, (clamped - 4) * lineHeight);
+  return true;
+}
+
+function jumpFromMarsMessagesField() {
+  const field = refs.messages.mars;
+  if (!field || !marsDiagnosticLocations.size) return false;
+  const text = String(field.value || "");
+  if (!text) return false;
+  const pos = Math.max(0, Math.min(text.length, Number(field.selectionStart) || 0));
+  const lineStart = text.lastIndexOf("\n", Math.max(0, pos - 1)) + 1;
+  const nextBreak = text.indexOf("\n", pos);
+  const lineEnd = nextBreak < 0 ? text.length : nextBreak;
+  const clicked = text.slice(lineStart, lineEnd).trim();
+  const location = marsDiagnosticLocations.get(clicked);
+  if (!location) return false;
+  return jumpToEditorLine(location.fileName, location.line, location.column);
+}
+
+refs.messages.clearMars?.addEventListener("click", () => {
+  marsDiagnosticLocations.clear();
+  announceActionStatus(translateText("Mars Messages cleared."));
+});
+refs.messages.clearRun?.addEventListener("click", () => {
+  announceActionStatus(translateText("Run I/O cleared."));
+});
+refs.messages.mars?.addEventListener("click", () => {
+  if (refs.messages.mars.selectionStart === refs.messages.mars.selectionEnd) {
+    jumpFromMarsMessagesField();
+  }
+});
+refs.messages.mars?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && jumpFromMarsMessagesField()) event.preventDefault();
+});
+
 function reportDiagnostics(result, assemblyContext = null) {
   const fallbackFileName = normalizeFilename(assemblyContext?.activeFile?.name || assemblyContext?.sourceName || "");
   if (result.errors?.length) {
     result.errors.forEach((e) => {
-      postMarsRaw("{message}\n", {
-        message: formatDiagnosticMessage("error", e, fallbackFileName)
-      });
+      const rendered = formatDiagnosticMessage("error", e, fallbackFileName);
+      const details = extractDiagnosticDetails(e?.message);
+      recordMarsDiagnosticLocation(rendered, details.fileName || fallbackFileName, e?.line, e?.column);
+      postMarsRaw("{message}\n", { message: rendered });
     });
   }
   if (result.warnings?.length) {
     result.warnings.forEach((w) => {
-      postMarsRaw("{message}\n", {
-        message: formatDiagnosticMessage("warning", w, fallbackFileName)
-      });
+      const rendered = formatDiagnosticMessage("warning", w, fallbackFileName);
+      const details = extractDiagnosticDetails(w?.message);
+      recordMarsDiagnosticLocation(rendered, details.fileName || fallbackFileName, w?.line, w?.column);
+      postMarsRaw("{message}\n", { message: rendered });
     });
   }
 }
@@ -4952,8 +5119,13 @@ function parseBooleanPreferenceToken(value, fallback = false) {
 
 const THEME_OPTION_LABELS = {
   system: "System",
+  mars: "MARS 4.5 (Classic)",
   light: "Light",
-  dark: "Dark"
+  "solarized-light": "Solarized (Light)",
+  dark: "Dark",
+  dracula: "Dracula (Dark)",
+  "gruvbox-dark": "Gruvbox (Dark)",
+  "antigravity-dark": "Antigravity (Dark)"
 };
 
 // Endonyms, never translated: someone stranded in a language they cannot read
@@ -5283,7 +5455,7 @@ async function openRuntimeMemoryPreferencesPanel() {
 
 async function openMiniCCompilerPreferencesPanel() {
   const current = store.getState().preferences || preferences;
-  const currentSubsetToken = normalizeMiniCSubsetPreferenceToken(current.miniCSubset || "C1-NATIVE");
+  const currentSubsetToken = normalizeMiniCSubsetPreferenceToken(current.miniCSubset || "C99");
   const result = await runDialogForm({
     title: translateText("Mini-C Compiler Preferences"),
     confirmLabel: translateText("Apply"),
@@ -5346,7 +5518,7 @@ async function openMiniCCompilerPreferencesPanel() {
 
   const values = result.value || {};
   const nextTargetAbi = String(values.miniCTargetAbi || "o32").toLowerCase() === "o32" ? "o32" : "o32";
-  const nextSubset = normalizeMiniCSubsetPreferenceToken(values.miniCSubset || "C1-NATIVE");
+  const nextSubset = normalizeMiniCSubsetPreferenceToken(values.miniCSubset || "C99");
   updatePreferencesPatch({
     miniCTargetAbi: nextTargetAbi,
     miniCSubset: nextSubset,
@@ -5568,7 +5740,9 @@ function maybeAssembleAfterOpen() {
   const active = editor.getActiveFile();
   if (!active) return;
   if (isMiniCSourceFile(active.name)) {
-    postMarsMessage("[mini-c] Auto-assemble skipped for C0 source. Use Compile C0.");
+    postMarsMessage("[mini-c] Auto-assemble skipped for {profile} source. Use Compile {profile}.", {
+      profile: formatCompilerProfileLabel()
+    });
     return;
   }
   if (!isAssemblySourceFile(active.name)) return;
@@ -6228,6 +6402,180 @@ function openUsageStatisticsWindow(module) {
   usageStatisticsWindow.open();
 }
 
+let userMessagingWindow = null;
+let userMessagingModulePromise = null;
+
+function openUserMessaging() {
+  if (cloudAuthState !== "authenticated" || !cloudUser?.id) return false;
+  const existing = moduleRegistry.userMessaging;
+  if (typeof existing?.createUserMessagingWindow === "function") {
+    openUserMessagingWindow(existing);
+    return true;
+  }
+  if (!userMessagingModulePromise) {
+    userMessagingModulePromise = window.WebMarsModules.startup.loadScript("assets/js/app-modules/19-user-messaging.js")
+      .then(() => {
+        const module = moduleRegistry.userMessaging;
+        if (typeof module?.createUserMessagingWindow !== "function") {
+          throw new Error("[mars-web] User messaging module did not register.");
+        }
+        return module;
+      })
+      .catch((error) => {
+        userMessagingModulePromise = null;
+        throw error;
+      });
+  }
+  void userMessagingModulePromise.then(openUserMessagingWindow).catch((error) => {
+    window.console?.error?.("[mars-web] Could not load user messaging.", error);
+    postMarsMessage("[error] Could not open Messages: {message}", {
+      message: describeCloudError(error, "Module load failed.")
+    });
+  });
+  return true;
+}
+
+async function listUserPrivateProjects() {
+  const results = [];
+  const seen = new Set();
+  const pushItem = (item) => {
+    const key = `${item.source}:${item.key}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push(item);
+  };
+  if (projectIsOpen() && projectState?.rootPath) {
+    syncProjectFromEditor(true);
+    const snapshot = projectWorkspace.normalizeProjectData(projectState) || projectState;
+    pushItem({
+      source: "active",
+      key: String(projectState.rootPath).toLowerCase(),
+      name: String(projectState.name || projectState.rootPath).replace(/\.p$/i, ""),
+      label: String(projectState.name || projectState.rootPath),
+      sourceLabel: translateText("Open project"),
+      project: snapshot
+    });
+  }
+  const localProjects = Array.isArray(projectLibraryState?.projects) ? projectLibraryState.projects : [];
+  localProjects.forEach((proj) => {
+    if (!proj || !proj.rootPath) return;
+    const key = String(proj.rootPath).toLowerCase();
+    if (results.some((item) => item.source === "active" && item.key === key)) return;
+    pushItem({
+      source: "local",
+      key,
+      name: String(proj.name || proj.rootPath).replace(/\.p$/i, ""),
+      label: String(proj.name || proj.rootPath),
+      sourceLabel: translateText("Local library"),
+      project: proj
+    });
+  });
+  if (cloudAuthState === "authenticated") {
+    try {
+      const remoteProjects = await listCloudProjects();
+      remoteProjects.forEach((proj) => {
+        if (!proj || !proj.id) return;
+        pushItem({
+          source: "cloud",
+          key: String(proj.id),
+          cloudId: proj.id,
+          name: String(proj.name || `cloud-${proj.id}`).replace(/\.p$/i, ""),
+          label: String(proj.name || `cloud-${proj.id}`),
+          sourceLabel: translateText("Cloud")
+        });
+      });
+    } catch {
+      // Keep local projects available even if cloud list fails temporarily.
+    }
+  }
+  return results;
+}
+
+async function loadUserPrivateProject(item) {
+  if (!item) throw new Error(translateText("Active project is not valid."));
+  if (item.source === "active") {
+    syncProjectFromEditor(true);
+    return projectState;
+  }
+  if (item.source === "local") {
+    return item.project;
+  }
+  if (item.source === "cloud" && item.cloudId) {
+    const remote = await loadCloudProject(item.cloudId);
+    const deserialized = deserializeProjectFromCloudDocument(remote?.project || remote, `${item.name || "project"}.p`);
+    if (!deserialized) throw new Error(translateText("Could not load cloud project."));
+    return deserialized;
+  }
+  throw new Error(translateText("Active project is not valid."));
+}
+
+function importUserPrivateProjectAttachment(attachment, msg) {
+  const rawProject = attachment?.project;
+  if (!rawProject || typeof rawProject !== "object") {
+    throw new Error(translateText("Invalid private project attachment."));
+  }
+  let importedProject = null;
+  if (String(rawProject.kind || "") === "webmars-public-project" && Number(rawProject.version) === 1) {
+    importedProject = publicProjects.createLocalCopy({
+      slug: attachment.name || rawProject.name || "shared-project",
+      description: attachment.description || rawProject.description || "",
+      project: rawProject
+    });
+  } else {
+    const normalized = deserializeProjectFromCloudDocument(rawProject, `${attachment.name || "shared-project"}.p`);
+    if (!normalized) throw new Error(translateText("Invalid private project attachment."));
+    const seedName = projectWorkspace.normalizeProjectName(attachment.name || normalized.name || "shared-project").replace(/\.p$/i, "");
+    const uniqueName = resolveUniqueProjectName(seedName);
+    const serialized = publicProjects.serialize({ ...normalized, name: uniqueName, rootPath: `${uniqueName}.p` });
+    importedProject = publicProjects.createLocalCopy({
+      slug: uniqueName,
+      description: serialized.description || "",
+      project: serialized
+    });
+  }
+  flushPendingLocalPersistence();
+  if (!openProjectWorkspace(importedProject, { applySettings: false, applyLayout: false })) {
+    throw new Error(translateText("The project could not be saved to your private library."));
+  }
+  persistOpenProjectLocally();
+  postMarsMessage("Imported shared project '{name}' into your private library.", { name: importedProject.rootPath });
+  return importedProject;
+}
+
+function openUserMessagingWindow(module) {
+  if (cloudAuthState !== "authenticated" || !cloudUser?.id) return;
+  if (!userMessagingWindow) {
+    userMessagingWindow = module.createUserMessagingWindow({
+      refs,
+      windowManager,
+      translate: translateText,
+      runDialogForm,
+      runDialogConfirm,
+      announceActionStatus,
+      postMarsMessage,
+      cloudRequestJson,
+      publicLibrary: publicLibraryModule,
+      getCurrentUser: () => cloudUser,
+      getExamples: () => exampleCatalog.entries,
+      listPrivateProjects: listUserPrivateProjects,
+      loadPrivateProject: loadUserPrivateProject,
+      serializePrivateProject: (project) => publicProjects.serialize(project),
+      openPublicProject: (slug, revision) => loadAndPreviewPublication(slug, revision),
+      openExample: async (exampleId) => {
+        await exampleCatalog.ready;
+        const example = exampleCatalog.findById(exampleId);
+        if (!example) {
+          postMarsMessage("[warn] Built-in example link not found: {id}.", { id: exampleId });
+          return false;
+        }
+        return previewAndOpenStableExample(example);
+      },
+      importPrivateProject: (attachment, msg) => importUserPrivateProjectAttachment(attachment, msg)
+    });
+  }
+  userMessagingWindow.open();
+}
+
 function isCurrentEditingWorkspace(workspace) {
   return projectState.id === workspace.id && projectState.isOpen === workspace.isOpen
     && isSameProjectRootPath(projectState.rootPath, workspace.rootPath);
@@ -6417,11 +6765,15 @@ const commands = {
     if (!isCurrentSession()) return false;
     const sections = await cloudSocialSections("link", configured);
     if (!isCurrentSession()) return false;
-    const linked = (configured.connected || []).includes("google");
+    const providerLabels = { google: "Google", github: "GitHub", microsoft: "Microsoft", apple: "Apple", facebook: "Facebook", discord: "Discord" };
+    const connectedNames = (configured.connected || []).map((name) => providerLabels[name] || name);
+    const linkMessage = connectedNames.length
+      ? translateText("Connected: {providers}.", { providers: connectedNames.join(", ") })
+      : (sections.length
+        ? translateText("Link an external account to sign in to this account with either method.")
+        : translateText("Social sign-in is unavailable."));
     return runDialogForm({ title: translateText("Linked sign-in methods"),
-      message: translateText(linked ? "Google is linked. Use Google or your existing sign-in method to access this account."
-        : sections.length ? "Link Google to sign in to this account with either method. If Google already has an account, you can merge it here."
-          : "Social sign-in is unavailable."),
+      message: linkMessage,
       sections: [{ title: getCloudUserDisplayName(account), description: String(account?.email || ""),
         className: "dialog-form-section-compact", fields: [
           ...(/^user-[a-f0-9]{12}$/i.test(String(account?.username || "")) ? [{
@@ -6473,6 +6825,11 @@ const commands = {
   async cloudOpenProject() {
     window.WebMarsProjectManager?.open?.("cloud");
     return true;
+  },
+
+  async cloudOpenMessages() {
+    if (!await ensureCloudAuthenticated("exchanging messages")) return false;
+    return openUserMessaging();
   },
 
   async cloudSaveProject() {
@@ -6626,6 +6983,7 @@ const commands = {
       used: formatStoredSourceUsage(browserResult.usageBytes),
       limit: formatStoredSourceUsage(browserResult.maxBytes)
     });
+    announceActionStatus(translateText("Saved '{name}'.", { name: browserResult.file.name }));
     if (projectIsOpen()) {
       postMarsMessage("Project saved: {name}.", { name: projectState.rootPath });
     }
@@ -6674,7 +7032,9 @@ const commands = {
     const actionState = getActiveFileActionState();
     if (runActive || runPausedForInput) return;
     if (actionState.activeFile && isMiniCSourceFile(actionState.activeFile.name)) {
-      postMarsMessage("[warn] Active file appears to be C0. Use Compile C0 before Assemble.");
+      postMarsMessage("[warn] Active file appears to be {profile}. Use Compile {profile} before Assemble.", {
+        profile: formatCompilerProfileLabel()
+      });
       return;
     }
 
@@ -6718,26 +7078,31 @@ const commands = {
         postMarsMessage("[warn] No active source file.");
         return;
       }
+      const currentPreferences = store.getState().preferences || preferences;
+      const requestedProfile = formatCompilerProfileLabel(currentPreferences.miniCSubset || "C99");
       if (!isMiniCSourceFile(active.name)) {
-        postMarsMessage("[warn] Active file is not a C0 source (.c/.c0): {name}.", {
+        postMarsMessage("[warn] Active file is not a {profile} source (.c/.c0): {name}.", {
+          profile: requestedProfile,
           name: active.name
         });
-        postMarsMessage("Use 'New C0 File' or open a .c/.c0 file before compiling.");
+        postMarsMessage("Open or create a .c/.c0 file before compiling with {profile}.", {
+          profile: requestedProfile
+        });
         return;
       }
 
       const source = String(active.source || "");
       if (!source.trim()) {
-        postMarsMessage("[warn] C0 source is empty.");
+        postMarsMessage("[warn] {profile} source is empty.", { profile: requestedProfile });
         return;
       }
 
-      const currentPreferences = store.getState().preferences || preferences;
       window.WebMarsUsage?.track("feature_use", "compile");
       const isCurrent = () => compileRequestId === miniCCompileRequestId
         && editor.getFiles().some(file => file.id === active.id && file.name === active.name && file.source === source);
       const output = await buildMiniCOutput(active, source, currentPreferences, { isCurrent });
       if (!output || !isCurrent()) return;
+      const effectiveProfile = formatCompilerProfileLabel(output.subset || currentPreferences.miniCSubset || "C99");
       miniCCompilerState.lastSourceName = output.sourceName;
       miniCCompilerState.lastGeneratedAsmName = output.generatedAsmName;
       miniCCompilerState.lastGeneratedAsm = output.asm;
@@ -6751,15 +7116,29 @@ const commands = {
 
       if (output.ok !== true) {
         const errorCount = Array.isArray(output.errors) ? output.errors.length : 1;
-        postMarsMessage("Compile C0 failed: {count} error(s).", { count: errorCount });
+        postMarsMessage("Compile {profile} failed: {count} error(s).", {
+          profile: effectiveProfile,
+          count: errorCount
+        });
         postMarsMessage("[mini-c] Compilation failed for '{name}'.", { name: output.sourceName });
         (output.errors || []).slice(0, 8).forEach((diagnostic, index) => {
-          postMarsMessage("[mini-c] {entry}", { entry: formatMiniCDiagnosticEntry(diagnostic, index) });
+          const entry = formatMiniCDiagnosticEntry(diagnostic, index);
+          const rendered = translateText("[mini-c] {entry}", { entry });
+          recordMarsDiagnosticLocation(
+            rendered,
+            diagnostic?.file || diagnostic?.fileName || output.sourceName,
+            diagnostic?.line,
+            diagnostic?.column
+          );
+          postMarsMessage("[mini-c] {entry}", { entry });
         });
         return;
       }
 
-      postMarsMessage("Compile C0: output generated as '{name}'.", { name: output.generatedAsmName });
+      postMarsMessage("Compile {profile}: output generated as '{name}'.", {
+        profile: effectiveProfile,
+        name: output.generatedAsmName
+      });
       postMarsMessage("[mini-c] {source} -> {target} ({subset}/{abi})", {
         source: output.sourceName,
         target: output.generatedAsmName,
@@ -6777,7 +7156,10 @@ const commands = {
     } catch (error) {
       if (compileRequestId !== miniCCompileRequestId) return;
       const message = error instanceof Error ? error.message : String(error || "Unknown compile error.");
-      postMarsMessage("[error] Compile C0 failed unexpectedly: {message}", { message });
+      postMarsMessage("[error] Compile {profile} failed unexpectedly: {message}", {
+        profile: formatCompilerProfileLabel(),
+        message
+      });
     } finally {
       if (compileRequestId === miniCCompileRequestId) miniCCompileInProgress = false;
     }
@@ -6982,6 +7364,7 @@ const commands = {
         rememberSuccessfulAssemblyContext(assemblyContext);
         window.WebMarsUsage?.track("feature_use", "reset");
         postRunSystemLine("{action}: reset completed.", { action: translateText("Reset") });
+        announceActionStatus(translateText("Reset completed."));
         messagesPane.selectRunTab?.();
       }
     }
@@ -6991,15 +7374,16 @@ const commands = {
   clearBreakpoints() {
     engine.clearBreakpoints?.();
     syncSnapshot(engine.getSnapshot());
-    postMarsMessage(translateText("Breakpoint {state}: {address}.", { state: "cleared", address: "all" }));
+    const message = translateText("All breakpoints cleared.");
+    postMarsMessage(message);
+    announceActionStatus(message);
   },
   toggleAllBreakpoints() {
     const enabled = engine.toggleAllBreakpoints?.() !== false;
     syncSnapshot(engine.getSnapshot());
-    postMarsMessage(translateText("Breakpoint {state}: {address}.", {
-      state: enabled ? "enabled" : "disabled",
-      address: "all"
-    }));
+    const message = translateText(enabled ? "All breakpoints enabled." : "All breakpoints disabled.");
+    postMarsMessage(message);
+    announceActionStatus(message);
   },
   undo() {
     modeController.setMode("edit");
@@ -7643,17 +8027,35 @@ async function runEditorTabContextCommand(fileId, action) {
 const menuSystem = createMenuSystem(refs, commands, () => store.getState(), toolManager);
 const contextMenu = window.WebMarsFileManager;
 
-function contextAction(label, run, disabled = false) {
-  return { label, run, disabled };
+const TOOLBAR_BUTTON_SHORTCUTS = Object.freeze({
+  "btn-new": "Ctrl+N",
+  "btn-open": "Ctrl+O",
+  "btn-save": "Ctrl+S",
+  "btn-undo": "Ctrl+Z",
+  "btn-redo": "Ctrl+Y",
+  "btn-assemble": "F3",
+  "btn-compile-c0": "F4",
+  "btn-go": "F5",
+  "btn-step": "F7",
+  "btn-backstep": "F8",
+  "btn-pause": "F9",
+  "btn-stop": "F11",
+  "btn-reset": "F12"
+});
+
+function contextAction(label, run, disabled = false, shortcut = "") {
+  return { label, run, disabled, shortcut };
 }
 
-function contextButton(label, button) {
-  return button && contextAction(label, () => button.click(), button.disabled);
+function contextButton(label, button, shortcut = "") {
+  const resolvedShortcut = shortcut || TOOLBAR_BUTTON_SHORTCUTS[button?.id] || "";
+  return button && contextAction(label, () => button.click(), button.disabled, resolvedShortcut);
 }
 
 async function copyContextText(text) {
   try {
     await navigator.clipboard.writeText(text);
+    announceActionStatus(translateText("Copied."));
   } catch {
     postMarsMessage("Clipboard access was blocked.");
   }
@@ -7663,14 +8065,21 @@ async function editContextSelection(field, action) {
   const doc = field.ownerDocument;
   field.focus({ preventScroll: true });
   const { value, selectionStart: start, selectionEnd: end } = field;
-  if (action !== "paste" && doc.execCommand(action)) return;
+  if (action !== "paste" && doc.execCommand(action)) {
+    if (action === "copy") announceActionStatus(translateText("Copied."));
+    else if (action === "cut") announceActionStatus(translateText("Cut."));
+    return;
+  }
 
   try {
     const clipboard = doc.defaultView.navigator.clipboard;
     if (action === "copy" || action === "cut") {
       if (start == null) throw new Error("Selection is not exposed");
       await clipboard.writeText(value.slice(start, end));
-      if (action === "copy") return;
+      if (action === "copy") {
+        announceActionStatus(translateText("Copied."));
+        return;
+      }
     }
     const text = action === "paste" ? await clipboard.readText() : "";
     if (!field.isConnected || field.disabled || field.readOnly || doc.activeElement !== field
@@ -7681,6 +8090,7 @@ async function editContextSelection(field, action) {
       field.setRangeText(text, start, end, "end");
       field.dispatchEvent(new doc.defaultView.Event("input", { bubbles: true }));
     }
+    if (action === "cut") announceActionStatus(translateText("Cut."));
   } catch {
     postMarsMessage("Clipboard access was blocked.");
   }
@@ -7694,18 +8104,18 @@ function getTextContextActions(field) {
   if (field === refs.editor) {
     const file = editor.getActiveFile();
     actions.push(
-      contextAction("Undo", commands.undo, !editable || (file?.undoStack?.length ?? 0) < 2),
-      contextAction("Redo", commands.redo, !editable || !file?.redoStack?.length),
+      contextAction("Undo", commands.undo, !editable || (file?.undoStack?.length ?? 0) < 2, "Ctrl+Z"),
+      contextAction("Redo", commands.redo, !editable || !file?.redoStack?.length, "Ctrl+Y"),
       "-"
     );
   }
   actions.push(
-    contextAction("Cut", () => editContextSelection(field, "cut"), !editable || !canCopy),
-    contextAction("Copy", () => editContextSelection(field, "copy"), !canCopy)
+    contextAction("Cut", () => editContextSelection(field, "cut"), !editable || !canCopy, "Ctrl+X"),
+    contextAction("Copy", () => editContextSelection(field, "copy"), !canCopy, "Ctrl+C")
   );
-  if (editable) actions.push(contextAction("Paste", () => editContextSelection(field, "paste")));
-  actions.push(contextAction("Select All", () => { field.focus(); field.select(); }, !field.value));
-  if (field === refs.editor) actions.push(contextAction("Find", commands.find));
+  if (editable) actions.push(contextAction("Paste", () => editContextSelection(field, "paste"), false, "Ctrl+V"));
+  actions.push(contextAction("Select All", () => { field.focus(); field.select(); }, !field.value, "Ctrl+A"));
+  if (field === refs.editor) actions.push(contextAction("Find", commands.find, false, "Ctrl+F"));
   const clear = field === refs.messages.mars ? refs.messages.clearMars
     : field === refs.messages.run ? refs.messages.clearRun : null;
   if (clear) actions.push("-", contextAction("Clear", () => clear.click(), !field.value));
@@ -7730,8 +8140,8 @@ function getAppContextActions(target, frame) {
     const fileId = tab.dataset.fileId;
     const state = getEditorTabContextState(fileId);
     if (state.file) return [
-      contextAction("Close", () => runEditorTabContextCommand(fileId, "close")),
-      contextAction("Save", () => runEditorTabContextCommand(fileId, "save"), !state.canSave),
+      contextAction("Close", () => runEditorTabContextCommand(fileId, "close"), false, "Ctrl+W"),
+      contextAction("Save", () => runEditorTabContextCommand(fileId, "save"), !state.canSave, "Ctrl+S"),
       contextAction("Save and Close", () => runEditorTabContextCommand(fileId, "saveAndClose"), !state.canSave)
     ];
   }
@@ -7768,7 +8178,7 @@ function getAppContextActions(target, frame) {
     if (breakpoint) actions.push(contextButton("Toggle Breakpoint", breakpoint));
   }
   if (target.closest(".execute-text-window")) {
-    actions.push(contextAction("Clear all breakpoints", commands.clearBreakpoints, !refs.execute.textBody.querySelector("[data-breakpoint-address]:checked")));
+    actions.push(contextAction("Clear all breakpoints", commands.clearBreakpoints, !refs.execute.textBody.querySelector("[data-breakpoint-address]:checked"), "Ctrl+K"));
   }
   if (target.closest(".execute-data-window")) {
     if (cell?.hasAttribute("data-data-address")) {
@@ -7777,7 +8187,7 @@ function getAppContextActions(target, frame) {
     actions.push(
       contextButton("Previous page", refs.execute.dataNavPrev),
       contextButton("Next page", refs.execute.dataNavNext),
-      contextAction("Dump Memory...", commands.dumpMemory)
+      contextAction("Dump Memory...", commands.dumpMemory, false, "Ctrl+D")
     );
   }
   const messages = target.closest("#panel-mars-messages, #panel-run-io");
@@ -7792,9 +8202,12 @@ function getAppContextActions(target, frame) {
   if (win?.classList.contains("tool-window") || frame) actions.push(...getWindowContextActions(win));
   if (!actions.some(Boolean)) {
     if (!win || target.closest("#main-panel-project")) {
-      actions.push(contextAction("New Project", commands.newProject), contextAction("Open from Disk...", commands.openFileFromDisk));
+      actions.push(
+        contextAction("New Project", commands.newProject, false, "Ctrl+N"),
+        contextAction("Open from Disk...", commands.openFileFromDisk, false, "Ctrl+O")
+      );
     }
-    actions.push(contextAction("Help", commands.helpHub), contextAction("Open the Manual", commands.helpManual));
+    actions.push(contextAction("Help", commands.helpHub, false, "F1"), contextAction("Open the Manual", commands.helpManual));
   }
   return actions.filter(Boolean);
 }
@@ -7816,10 +8229,32 @@ function openAppContextMenu(event, frame = null) {
     position.y += bounds.top + frame.clientTop;
   }
   const invoker = target.closest("textarea, input, button, a[href], [tabindex]") || target.ownerDocument.activeElement;
+  const isTextField = invoker instanceof HTMLTextAreaElement || invoker instanceof HTMLInputElement;
+  const isPointerOpen = event.button === 2 || Boolean(event.clientX || event.clientY);
+  const preserveFocus = isTextField && isPointerOpen && invoker === target.ownerDocument.activeElement;
+  const hasEditorSelection = invoker === refs.editor && refs.editor.selectionStart !== refs.editor.selectionEnd;
+  let editorBlurHandler = null;
+  if (hasEditorSelection) {
+    const selStart = refs.editor.selectionStart;
+    const selEnd = refs.editor.selectionEnd;
+    if (!preserveFocus) {
+      editor.setPreservedSelection?.(selStart, selEnd);
+    } else {
+      editorBlurHandler = () => editor.setPreservedSelection?.(selStart, selEnd);
+      refs.editor.addEventListener("blur", editorBlurHandler, { once: true });
+    }
+  }
+  const onClose = hasEditorSelection ? () => {
+    if (editorBlurHandler) refs.editor.removeEventListener("blur", editorBlurHandler);
+    editor.clearPreservedSelection?.();
+  } : null;
   event.preventDefault();
   contextMenu.openContextMenu(actions.map((action, id) => action === "-" ? "-" : {
-    id: String(id), label: translateText(action.label), disabled: action.disabled
-  }), position, (id) => { void actions[id].run(); }, "", invoker);
+    id: String(id),
+    label: translateText(action.label),
+    disabled: action.disabled,
+    shortcut: action.shortcut || ""
+  }), position, (id) => { void actions[id].run(); }, "", invoker, { preserveFocus, onClose });
 }
 
 function handleAppContextKey(event, frame = null) {
@@ -7855,6 +8290,7 @@ getI18nApi()?.subscribe?.(() => {
   helpSystem.refreshTranslations?.();
   browserStorageManager.refreshTranslations?.();
   usageStatisticsWindow?.refreshTranslations();
+  userMessagingWindow?.refreshTranslations();
   updateRunSpeedLabel();
   renderBenchmarkStatus();
   menuSystem.hide();
@@ -7956,6 +8392,46 @@ refs.buttons.backstep.addEventListener("click", commands.backstep);
 refs.buttons.reset.addEventListener("click", commands.reset);
 refs.buttons.pause.addEventListener("click", commands.pause);
 refs.buttons.stop.addEventListener("click", commands.stop);
+
+let syncToolbarRovingTabStop = null;
+(() => {
+  const toolbar = refs.root.querySelector(".toolbar");
+  if (!toolbar || typeof HTMLElement === "undefined" || "focusGroup" in HTMLElement.prototype) return;
+  const getItems = () => [...toolbar.querySelectorAll("button.tool-btn")].filter((button) => (
+    !button.disabled && button.getClientRects().length > 0
+  ));
+  let activeButton = null;
+  syncToolbarRovingTabStop = () => {
+    const items = getItems();
+    if (!items.length) return;
+    if (!activeButton || !items.includes(activeButton)) activeButton = items[0];
+    items.forEach((button) => { button.tabIndex = button === activeButton ? 0 : -1; });
+  };
+  toolbar.addEventListener("focusin", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLButtonElement) || !target.classList.contains("tool-btn")) return;
+    activeButton = target;
+    syncToolbarRovingTabStop();
+  });
+  toolbar.addEventListener("keydown", (event) => {
+    if (!(event.target instanceof HTMLButtonElement) || !event.target.classList.contains("tool-btn")) return;
+    const items = getItems();
+    const index = items.indexOf(event.target);
+    if (index < 0 || !items.length) return;
+    const rtl = getComputedStyle(toolbar).direction === "rtl";
+    let nextIndex = -1;
+    if (event.key === "ArrowRight") nextIndex = (index + (rtl ? -1 : 1) + items.length) % items.length;
+    else if (event.key === "ArrowLeft") nextIndex = (index + (rtl ? 1 : -1) + items.length) % items.length;
+    else if (event.key === "Home") nextIndex = 0;
+    else if (event.key === "End") nextIndex = items.length - 1;
+    if (nextIndex < 0) return;
+    event.preventDefault();
+    activeButton = items[nextIndex];
+    syncToolbarRovingTabStop();
+    activeButton.focus({ preventScroll: true });
+  });
+  syncToolbarRovingTabStop();
+})();
 // Tools that drive execution use the same commands as the toolbar buttons.
 toolManager.setRuntimeControls?.({
   isRunning: () => runActive === true,
@@ -8340,6 +8816,7 @@ window.addEventListener("webmars:statistics-access-denied", () => {
     updateCloudStoreState();
   }
   usageStatisticsWindow?.revoke?.();
+  userMessagingWindow?.revoke?.();
   void refreshCloudSession({ silent: true });
 });
 window.WebMarsFeedback = moduleRegistry.feedback?.create({

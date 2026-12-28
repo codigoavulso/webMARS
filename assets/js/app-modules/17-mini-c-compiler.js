@@ -347,7 +347,7 @@
   });
 
   function normalizeSubsetName(value) {
-    const normalized = String(value || "C1-NATIVE").trim().toUpperCase();
+    const normalized = String(value || "C99").trim().toUpperCase();
     if (Object.prototype.hasOwnProperty.call(SUBSET_LEVELS, normalized)) return normalized;
     if (Object.prototype.hasOwnProperty.call(SUBSET_ALIASES, normalized)) return SUBSET_ALIASES[normalized];
     if (normalized.endsWith("-")) {
@@ -1054,7 +1054,7 @@
   }
 
   function preprocessUseDirectives(sourceText, options = {}) {
-    const subset = normalizeSubsetName(options.subset || "C1-NATIVE");
+    const subset = normalizeSubsetName(options.subset || "C99");
     const native = isNativeSubset(subset);
     const c99 = isC99Subset(subset);
     const subsetIsS1OrHigher = subsetLevel(subset) >= subsetLevel("C0-S1");
@@ -1452,7 +1452,7 @@
 
   function compactSubsetMismatchDiagnostics(diagnostics, activeSubset) {
     const entries = Array.isArray(diagnostics) ? diagnostics : [];
-    const currentSubset = normalizeSubsetName(activeSubset || "C1-NATIVE");
+    const currentSubset = normalizeSubsetName(activeSubset || "C99");
     const currentLevel = subsetLevel(currentSubset);
     const subsetDiagnostics = [];
     const independentDiagnostics = [];
@@ -1872,7 +1872,7 @@
       symbol.pointerBound = null;
       pointerBindings.push(symbol);
     }
-    const activeSubset = normalizeSubsetName(options.subset || "C1-NATIVE");
+    const activeSubset = normalizeSubsetName(options.subset || "C99");
     const activeSubsetLevel = subsetLevel(activeSubset);
     const nativeSubsetEnabled = activeSubsetLevel >= subsetLevel("C1-NATIVE");
     const c99SubsetEnabled = activeSubsetLevel >= subsetLevel("C99");
@@ -5336,7 +5336,7 @@
   function compile(sourceText, options = {}) {
     const rawSource = String(sourceText ?? "");
     const sourceName = String(options.sourceName || "program.c");
-    const requestedSubset = String(options.subset || "C1-NATIVE");
+    const requestedSubset = String(options.subset || "C99");
     const subset = normalizeSubsetName(requestedSubset);
     const subsetLabel = isRecognizedSubsetToken(requestedSubset)
       ? String(requestedSubset || subset).trim().toUpperCase()

@@ -71,12 +71,12 @@
   <meta name="twitter:image" content="https://webmars.nfiles.top/assets/images/screenshot-main.png">
 
   <link rel="icon" id="webmars-favicon" href="data:," />
-  <link rel="stylesheet" href="./assets/css/styles.css?v=0.8.5&amp;b=202612.28.1302" />
-  <script src="./webmars-config.js?b=202612.28.1302"></script>
-  <script defer src="./assets/js/usage-metrics.js?b=202612.28.1302"></script>
-  <script defer src="./assets/js/active-heartbeat.js?b=202612.28.1302"></script>
-  <script src="./assets/js/app-version.js?v=0.8.5&amp;b=202612.28.1302"></script>
-  <script src="./assets/js/build-update.js?b=202612.28.1302"></script>
+  <link rel="stylesheet" href="./assets/css/styles.css?v=0.8.5&amp;b=202612.28.1516" />
+  <script src="./webmars-config.js?b=202612.28.1516"></script>
+  <script defer src="./assets/js/usage-metrics.js?b=202612.28.1516"></script>
+  <script defer src="./assets/js/active-heartbeat.js?b=202612.28.1516"></script>
+  <script src="./assets/js/app-version.js?v=0.8.5&amp;b=202612.28.1516"></script>
+  <script src="./assets/js/build-update.js?b=202612.28.1516"></script>
   <script>
     /*
      * Pick the theme before first paint so the splash and the interface never
@@ -84,17 +84,23 @@
      * this from the `theme` preference through WebMarsModules.runtimeSettings.
      */
     (function bootstrapWebMarsTheme() {
+      const darkThemes = new Set(["dark", "dracula", "gruvbox-dark", "antigravity-dark"]);
+      const lightThemes = new Set(["light", "mars", "solarized-light"]);
       try {
         const raw = localStorage.getItem("mars45-web-preferences");
-        const theme = raw ? String(JSON.parse(raw)?.theme || "system").trim().toLowerCase() : "system";
+        const pref = raw ? String(JSON.parse(raw)?.theme || "system").trim().toLowerCase() : "system";
         const browserPrefersDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches === true;
-        if (theme === "dark" || (theme !== "light" && browserPrefersDark)) {
-          document.documentElement.setAttribute("data-theme", "dark");
+        const resolved = (darkThemes.has(pref) || lightThemes.has(pref))
+          ? pref
+          : (browserPrefersDark ? "dark" : "light");
+        if (resolved !== "light") {
+          document.documentElement.setAttribute("data-theme", resolved);
         }
+        document.documentElement.setAttribute("data-theme-tone", darkThemes.has(resolved) ? "dark" : "light");
       } catch {
-        if (window.matchMedia?.("(prefers-color-scheme: dark)").matches === true) {
-          document.documentElement.setAttribute("data-theme", "dark");
-        }
+        const dark = window.matchMedia?.("(prefers-color-scheme: dark)").matches === true;
+        if (dark) document.documentElement.setAttribute("data-theme", "dark");
+        document.documentElement.setAttribute("data-theme-tone", dark ? "dark" : "light");
       }
     })();
   </script>

@@ -124,7 +124,12 @@ function auditContrast(css) {
   const measurements = [];
   const themes = [
     { name: "light", tokens: readTokens(css, ":root {") },
-    { name: "dark", tokens: readTokens(css, ':root[data-theme="dark"]') }
+    { name: "mars", tokens: readTokens(css, ':root[data-theme="mars"]') },
+    { name: "solarized-light", tokens: readTokens(css, ':root[data-theme="solarized-light"]') },
+    { name: "dark", tokens: readTokens(css, ':root[data-theme="dark"]') },
+    { name: "dracula", tokens: readTokens(css, ':root[data-theme="dracula"]') },
+    { name: "gruvbox-dark", tokens: readTokens(css, ':root[data-theme="gruvbox-dark"]') },
+    { name: "antigravity-dark", tokens: readTokens(css, ':root[data-theme="antigravity-dark"]') }
   ];
 
   themes.forEach((theme) => {

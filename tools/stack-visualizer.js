@@ -37,7 +37,7 @@
       .sv-exec-group { display:flex; align-items:center; gap:4px; }
       .sv-exec-sep { width:1px; height:20px; background:var(--line-soft); flex:0 0 1px; }
       .sv-connect-btn { display:inline-flex; align-items:center; gap:6px; font-weight:700; border-radius:4px; }
-      .sv-exec .tool-btn.sv-connect-btn.is-primary { background:var(--accent); border-color:var(--accent); color:#ffffff; }
+      .sv-exec .tool-btn.sv-connect-btn.is-primary { background:var(--accent); border-color:var(--accent); color:var(--text-on-accent, #ffffff); }
       .sv-exec .tool-btn.sv-connect-btn.is-primary:hover { filter:brightness(1.06); }
       .sv-connect-dot { width:8px; height:8px; border-radius:50%; background:currentColor; opacity:.75; flex:0 0 8px; }
       .sv-connect-btn.is-connected .sv-connect-dot { background:#3fa06a; opacity:1; }

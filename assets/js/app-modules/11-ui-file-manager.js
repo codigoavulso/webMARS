@@ -952,8 +952,8 @@
       z-index: 12000;
       box-sizing: border-box;
       width: max-content;
-      min-width: 172px;
-      max-width: 260px;
+      min-width: 184px;
+      max-width: 310px;
       max-height: calc(100vh - 8px);
       overflow: auto;
       border: 1px solid var(--line);
@@ -997,6 +997,26 @@
       cursor: pointer;
     }
 
+    .fm-menu-item-label {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .fm-menu-shortcut {
+      flex: 0 0 auto;
+      margin-inline-start: 16px;
+      color: var(--text-muted);
+      font-size: 11px;
+      white-space: nowrap;
+    }
+
+    .fm-menu-item:disabled .fm-menu-shortcut {
+      color: var(--text-faint);
+    }
+
     .fm-menu-item:hover:enabled, .fm-menu-item:focus-visible {
       background: var(--accent-soft);
     }
@@ -1034,6 +1054,8 @@
   // sharing it keeps every file-manager instance consistent.
   let sharedMenu = null;
   let contextMenuInvoker = null;
+  let contextMenuCloseCallback = null;
+  let contextMenuPreservesFocus = false;
 
   function getSharedMenu() {
     if (sharedMenu && sharedMenu.isConnected) return sharedMenu;
@@ -1044,6 +1066,9 @@
     sharedMenu.setAttribute("role", "menu");
     sharedMenu.tabIndex = -1;
     sharedMenu.addEventListener("contextmenu", (event) => event.preventDefault());
+    sharedMenu.addEventListener("mousedown", (event) => {
+      if (contextMenuPreservesFocus) event.preventDefault();
+    });
     document.body.appendChild(sharedMenu);
     return sharedMenu;
   }
@@ -1051,10 +1076,16 @@
   function closeContextMenu(restoreFocus = false) {
     if (!sharedMenu || sharedMenu.hidden) return;
     const invoker = contextMenuInvoker;
+    const onClose = contextMenuCloseCallback;
     contextMenuInvoker = null;
+    contextMenuCloseCallback = null;
+    contextMenuPreservesFocus = false;
     sharedMenu.hidden = true;
     sharedMenu.innerHTML = "";
-    if (restoreFocus && invoker?.isConnected) invoker.focus?.({ preventScroll: true });
+    if (typeof onClose === "function") onClose();
+    if (restoreFocus && invoker?.isConnected && document.activeElement !== invoker) {
+      invoker.focus?.({ preventScroll: true });
+    }
   }
 
   function contextMenuPosition(event, anchor) {
@@ -1065,19 +1096,26 @@
     return { x: rect.left, y: rect.bottom };
   }
 
-  function openContextMenu(items, position, onPick, titleText = "", invoker = document.activeElement) {
+  function openContextMenu(items, position, onPick, titleText = "", invoker = document.activeElement, options = {}) {
     const menu = getSharedMenu();
     const usable = (Array.isArray(items) ? items : []).filter(Boolean);
     if (!usable.length) {
       closeContextMenu();
       return;
     }
+    if (!menu.hidden && typeof contextMenuCloseCallback === "function") {
+      contextMenuCloseCallback();
+    }
     contextMenuInvoker = invoker;
+    contextMenuCloseCallback = typeof options?.onClose === "function" ? options.onClose : null;
+    contextMenuPreservesFocus = options?.preserveFocus === true;
     menu.setAttribute("aria-label", titleText || t("More actions"));
     menu.innerHTML = `${titleText ? `<div class="fm-menu-title" aria-hidden="true">${esc(titleText)}</div>` : ""}${usable.map((item) => {
       if (item === "-") return "<div class=\"fm-menu-sep\" role=\"separator\"></div>";
       const classes = ["fm-menu-item", item.danger ? "danger" : ""].filter(Boolean).join(" ");
-      return `<button type="button" tabindex="-1" class="${classes}" data-fm-menu-id="${esc(item.id)}"${item.disabled ? " disabled" : ""} role="menuitem">${item.icon ? icon(item.icon) : ""}<span>${esc(item.label)}</span></button>`;
+      const shortcut = item.shortcut ? `<span class="fm-menu-shortcut" aria-hidden="true">${esc(item.shortcut)}</span>` : "";
+      const shortcutAttr = item.shortcut ? ` aria-keyshortcuts="${esc(item.shortcut)}"` : "";
+      return `<button type="button" tabindex="-1" class="${classes}" data-fm-menu-id="${esc(item.id)}"${item.disabled ? " disabled" : ""}${shortcutAttr} role="menuitem">${item.icon ? icon(item.icon) : ""}<span class="fm-menu-item-label">${esc(item.label)}</span>${shortcut}</button>`;
     }).join("")}`;
     menu.style.left = "0px";
     menu.style.top = "0px";
@@ -1096,7 +1134,9 @@
       closeContextMenu(true);
       if (id) onPick(id);
     };
-    (menu.querySelector("button:enabled") || menu).focus({ preventScroll: true });
+    if (!contextMenuPreservesFocus) {
+      (menu.querySelector("button:enabled") || menu).focus({ preventScroll: true });
+    }
   }
 
   if (typeof document !== "undefined") {
@@ -1117,7 +1157,12 @@
         closeContextMenu(true);
         return;
       }
-      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+        if (contextMenuPreservesFocus && !["Shift", "Control", "Alt", "Meta"].includes(event.key)) {
+          closeContextMenu();
+        }
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       const buttons = [...sharedMenu.querySelectorAll("button:enabled")];

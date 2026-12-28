@@ -110,6 +110,7 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
         { label: "Cloud projects", command: "cloudOpenProject" },
         { label: "Browse Public Library...", command: "publicBrowse" },
         { label: "My Publications...", command: "publicManage", enabled: () => cloudAuthenticated },
+        { label: "Messages...", command: "cloudOpenMessages" },
         "-",
         { label: "Project", submenu: [
           { label: "Save Project", command: "cloudSaveProject", enabled: () => cloudAuthenticated && hasOpenProject },
@@ -134,7 +135,11 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
         { label: "Select All", command: "selectAll", shortcut: "Ctrl+A" }
       ],
       Run: [
-        { label: "Compile C0", command: "compileC0", shortcut: "F4", enabled: () => refs.buttons?.compileC0?.disabled !== true },
+        { label: (st) => {
+          const token = String(st?.preferences?.miniCSubset || "C99").trim().toUpperCase();
+          const profile = token === "C99" ? "C99" : token.startsWith("C1") ? "C1" : token.startsWith("C0") ? "C0" : (token || "C99");
+          return translateText("Compile {profile}", { profile });
+        }, command: "compileC0", shortcut: "F4", enabled: () => refs.buttons?.compileC0?.disabled !== true },
         { label: "Assemble", command: "assemble", shortcut: "F3", enabled: () => refs.buttons?.assemble?.disabled !== true },
         { label: "Go", command: "go", shortcut: "F5", enabled: () => refs.buttons?.go?.disabled !== true },
         { label: "Pause", command: "pause", shortcut: "F9", enabled: () => refs.buttons?.pause?.disabled !== true },
@@ -164,7 +169,7 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
         { label: "Strict MARS 4.5 compatibility mode", command: "toggleStrictMarsCompatibility", check: (st) => st.preferences.strictMarsCompatibility },
         "-",
         { label: "Open Mini-C output window after compile", command: "toggleMiniCOutputWindow", check: (st) => st.preferences.miniCOpenOutputWindow },
-        { label: "Mini-C (C0) Compiler...", command: "showMiniCCompilerPreferences" },
+        { label: "Mini-C Compiler...", command: "showMiniCCompilerPreferences" },
         "-",
         { label: "Store/Load state...", command: "manageProjectStates" },
         { label: "Clear localStorage and loaded states...", command: "clearLocalData" },
@@ -360,6 +365,7 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
     const items = menuMap[menuName];
     if (!items) return;
 
+    window.WebMarsFileManager?.closeContextMenu?.();
     hideSubmenu();
     const state = getState();
     renderRows(popup, items, state);
@@ -420,19 +426,61 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
     hideDeepSubmenu();
   });
 
-  refs.root.querySelectorAll(".menu-item").forEach((button) => {
+  const menuItems = [...refs.root.querySelectorAll(".menu-item")];
+  const setRovingMenuItem = (target) => {
+    menuItems.forEach((item) => { item.tabIndex = item === target ? 0 : -1; });
+  };
+  if (menuItems.length) setRovingMenuItem(menuItems[0]);
+
+  const switchToAdjacentMenu = (currentButton, delta, openMenu) => {
+    const idx = menuItems.indexOf(currentButton);
+    if (idx < 0 || !menuItems.length) return;
+    const nextButton = menuItems[(idx + delta + menuItems.length) % menuItems.length];
+    if (!(nextButton instanceof HTMLElement)) return;
+    setRovingMenuItem(nextButton);
+    nextButton.focus({ preventScroll: true });
+    if (openMenu) open(nextButton.dataset.menu || nextButton.textContent.trim(), nextButton);
+  };
+
+  menuItems.forEach((button) => {
     button.setAttribute("aria-haspopup", "menu");
     button.setAttribute("aria-expanded", "false");
+    button.addEventListener("focus", () => setRovingMenuItem(button));
+    button.addEventListener("pointerenter", () => {
+      if (!activeMenu || !opensSubmenuOnHover()) return;
+      const menuName = button.dataset.menu || button.textContent.trim();
+      if (menuName === activeMenu) return;
+      setRovingMenuItem(button);
+      open(menuName, button);
+    });
     button.addEventListener("click", (event) => {
       const menuName = button.dataset.menu || button.textContent.trim();
       if (menuName === activeMenu) {
         hide();
         return;
       }
+      setRovingMenuItem(button);
       open(menuName, button);
       if (event.detail === 0) popup.querySelector(".menu-row:not(:disabled)")?.focus();
     });
     button.addEventListener("keydown", (event) => {
+      const rtl = document.documentElement.dir === "rtl";
+      if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+        event.preventDefault();
+        const delta = (event.key === "ArrowRight" ? 1 : -1) * (rtl ? -1 : 1);
+        switchToAdjacentMenu(button, delta, activeMenu !== null);
+        return;
+      }
+      if (event.key === "Home" || event.key === "End") {
+        event.preventDefault();
+        const target = event.key === "Home" ? menuItems[0] : menuItems[menuItems.length - 1];
+        if (target) {
+          setRovingMenuItem(target);
+          target.focus({ preventScroll: true });
+          if (activeMenu !== null) open(target.dataset.menu || target.textContent.trim(), target);
+        }
+        return;
+      }
       if (event.key === "Enter" || event.key === " ") {
         event.preventDefault();
         button.click();
@@ -440,6 +488,7 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
       }
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
       event.preventDefault();
+      setRovingMenuItem(button);
       open(button.dataset.menu || button.textContent.trim(), button);
       const rows = popup.querySelectorAll(".menu-row:not(:disabled)");
       rows[event.key === "ArrowDown" ? 0 : rows.length - 1]?.focus();
@@ -493,6 +542,16 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
         if (menu === submenuPopupLevel2) hideDeepSubmenu();
         else hideSubmenu();
         anchor?.focus();
+      } else if (menu === popup && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+        const rtl = document.documentElement.dir === "rtl";
+        const isNext = event.key === (rtl ? "ArrowLeft" : "ArrowRight");
+        const activeRow = rows[current];
+        if (isNext && activeRow?.classList.contains("has-submenu")) return;
+        const anchor = refs.root.querySelector(".menu-item.active");
+        if (anchor instanceof HTMLElement) {
+          event.preventDefault();
+          switchToAdjacentMenu(anchor, isNext ? 1 : -1, true);
+        }
       } else if (event.key === "Escape") {
         event.preventDefault();
         if (menu === submenuPopupLevel2) {

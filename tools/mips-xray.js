@@ -59,13 +59,13 @@
       .xray-svg .xr-sig-text[data-active="true"] { fill:#dc2626; font-weight:700; stroke:none; }
       .xray-svg .xr-val-pill rect { fill:var(--surface); stroke:#1e88e5; stroke-width:1; opacity:0.96; }
       .xray-svg .xr-val-pill text { fill:#1d4ed8; font:700 8px Consolas, monospace; text-anchor:middle; pointer-events:none; stroke:none; }
-      :root[data-theme="dark"] .xray-svg .xr-val-pill text { fill:#93c5fd; }
+      :root[data-theme-tone="dark"] .xray-svg .xr-val-pill text { fill:#93c5fd; }
       .xray-svg .xr-val-pill[data-kind="wb"] rect { stroke:#16a34a; }
       .xray-svg .xr-val-pill[data-kind="wb"] text { fill:#15803d; }
-      :root[data-theme="dark"] .xray-svg .xr-val-pill[data-kind="wb"] text { fill:#86efac; }
+      :root[data-theme-tone="dark"] .xray-svg .xr-val-pill[data-kind="wb"] text { fill:#86efac; }
       .xray-svg .xr-val-pill[data-kind="ctrl"] rect { stroke:#e53935; }
       .xray-svg .xr-val-pill[data-kind="ctrl"] text { fill:#dc2626; }
-      :root[data-theme="dark"] .xray-svg .xr-val-pill[data-kind="ctrl"] text { fill:#fca5a5; }
+      :root[data-theme-tone="dark"] .xray-svg .xr-val-pill[data-kind="ctrl"] text { fill:#fca5a5; }
       .xray-svg .xr-val-pill[hidden], .xray-svg .xr-hidden { display:none; }
       .xray-svg .xr-stage-hd { fill:var(--accent-strong); font:700 11.5px "Segoe UI", Tahoma, sans-serif; }
       .xray-svg .xr-flow-overlay { fill:none; stroke:#93c5fd; stroke-width:2.2; stroke-dasharray:4 10; stroke-linecap:round; pointer-events:none; opacity:0; }
@@ -107,7 +107,7 @@
       .xray-sig b { font-weight:700; }
       .xray-sig[data-on="true"] { border-color:#e53935; background:color-mix(in srgb, #e53935 12%, var(--surface)); color:var(--text); }
       .xray-sig[data-on="true"] b { color:#dc2626; }
-      :root[data-theme="dark"] .xray-sig[data-on="true"] b { color:#fca5a5; }
+      :root[data-theme-tone="dark"] .xray-sig[data-on="true"] b { color:#fca5a5; }
       .xray-list { display:flex; flex-direction:column; gap:3px; font:10.5px Consolas, monospace; }
       .xray-list-row { display:flex; justify-content:space-between; gap:6px; padding:3px 6px; border:1px solid var(--line); border-radius:3px; background:var(--surface); }
       .xray-list-row small { color:var(--text-muted); display:block; font-size:9.5px; }
