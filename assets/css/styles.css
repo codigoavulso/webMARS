@@ -3377,6 +3377,17 @@ textarea {
 .dialog-password-control { display:flex; align-items:stretch; gap:4px; min-width:0; }
 .dialog-password-control input { flex:1; min-width:0; }
 .dialog-password-control > button { flex:0 0 auto; min-height:26px; padding:2px 6px; }
+/* Masked numeric PIN field using type="text" so browsers/password managers never autofill login passwords. */
+.dialog-pin-control {
+  -webkit-text-security: disc;
+  text-security: disc;
+  letter-spacing: 0.25em;
+  font-variant-numeric: tabular-nums;
+}
+.dialog-pin-control.is-revealed {
+  -webkit-text-security: none;
+  text-security: none;
+}
 
 /* Social sign-in buttons adapt to every theme via --google-button-* tokens. */
 .dialog-social-grid {

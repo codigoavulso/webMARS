@@ -1294,8 +1294,10 @@
           fields: [{
             name: "pin",
             label: t("4-digit PIN"),
-            type: "password",
+            type: "pin",
             inputMode: "numeric",
+            maxLength: 4,
+            pattern: "\\d{4}",
             autocomplete: "off",
             value: ""
           }]
@@ -1330,9 +1332,11 @@
           fields: [{
             name: "pin",
             label: t("4-digit PIN (leave blank to clear)"),
-            type: "password",
+            type: "pin",
             reveal: true,
             inputMode: "numeric",
+            maxLength: 4,
+            pattern: "\\d{4}",
             autocomplete: "off",
             value: currentPin
           }]
@@ -1549,9 +1553,11 @@
               fields: [{
                 name: "pin",
                 label: t("4-digit PIN"),
-                type: "password",
+                type: "pin",
                 reveal: true,
                 inputMode: "numeric",
+                maxLength: 4,
+                pattern: "\\d{4}",
                 autocomplete: "off",
                 value: ""
               }]

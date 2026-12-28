@@ -3700,26 +3700,38 @@ function createDialogSystem(windowManager, desktop, options = {}) {
         const min = Number.isFinite(field?.min) ? ` min="${field.min}"` : "";
         const max = Number.isFinite(field?.max) ? ` max="${field.max}"` : "";
         const step = Number.isFinite(field?.step) ? ` step="${field.step}"` : "";
+        const isPin = type === "pin";
         const inputType = type === "number"
           ? "number"
           : (type === "password" ? "password" : "text");
-        const revealPassword = inputType === "password" && field.reveal === true;
+        const revealPassword = (inputType === "password" || isPin) && field.reveal === true;
         const fieldName = String(field?.name || "").toLowerCase();
-        const inferredInputMode = inputType === "number"
-          ? (Number.isFinite(field?.step) && !Number.isInteger(field.step) ? "decimal" : "numeric")
-          : (fieldName.includes("email")
-            ? "email"
-            : (fieldName.includes("url") || fieldName.includes("uri") || fieldName.includes("apibase")
-              ? "url"
-              : "text"));
+        const inferredInputMode = isPin
+          ? "numeric"
+          : (inputType === "number"
+            ? (Number.isFinite(field?.step) && !Number.isInteger(field.step) ? "decimal" : "numeric")
+            : (fieldName.includes("email")
+              ? "email"
+              : (fieldName.includes("url") || fieldName.includes("uri") || fieldName.includes("apibase")
+                ? "url"
+                : "text")));
         const inputMode = String(field?.inputMode || inferredInputMode);
         const hasFollowingInput = fields.slice(currentFieldIndex + 1).some((candidate) => {
           const candidateType = String(candidate?.type || "text");
-          return ["text", "number", "password", "textarea"].includes(candidateType);
+          return ["text", "number", "password", "pin", "textarea"].includes(candidateType);
         });
         const enterKeyHint = String(field?.enterKeyHint || (hasFollowingInput ? "next" : "done"));
         const autocomplete = String(field?.autocomplete || "off");
         const autocapitalize = String(field?.autocapitalize || "off");
+        const maxLengthAttr = Number.isInteger(field?.maxLength) && field.maxLength > 0
+          ? ` maxlength="${field.maxLength}"`
+          : "";
+        const patternAttr = field?.pattern
+          ? ` pattern="${escapeHtml(String(field.pattern))}"`
+          : "";
+        const pinIgnoreAttrs = isPin
+          ? ' data-lpignore="true" data-1p-ignore="true" data-bwignore="true" data-form-type="other"'
+          : "";
         const placeholder = field?.placeholder === undefined
           ? ""
           : ` placeholder="${escapeHtml(String(field.placeholder))}"`;
@@ -3730,7 +3742,7 @@ function createDialogSystem(windowManager, desktop, options = {}) {
             <input
               id="${fieldId}"
               data-field-name="${escapeHtml(String(field?.name || ""))}"
-              class="dialog-form-control"
+              class="dialog-form-control${isPin ? " dialog-pin-control" : ""}"
               type="${inputType}"
               inputmode="${escapeHtml(inputMode)}"
               enterkeyhint="${escapeHtml(enterKeyHint)}"
@@ -3739,7 +3751,7 @@ function createDialogSystem(windowManager, desktop, options = {}) {
               autocorrect="off"
               spellcheck="false"
               value="${escapeHtml(String(value ?? ""))}"
-              ${min}${max}${step}${placeholder}${description}
+              ${min}${max}${step}${maxLengthAttr}${patternAttr}${pinIgnoreAttrs}${placeholder}${description}
             >
             ${revealPassword ? `<button type="button" class="tool-btn" data-password-target="${fieldId}" aria-pressed="false" aria-label="${escapeHtml(translateText("Show password"))}">${escapeHtml(translateText("Show"))}</button></span>` : ""}
           </label>`));
@@ -4009,6 +4021,13 @@ function createDialogSystem(windowManager, desktop, options = {}) {
     event.preventDefault();
     const input = document.getElementById(button.dataset.passwordTarget);
     if (!(input instanceof HTMLInputElement) || !formNode.contains(input)) return;
+    const isPinInput = input.classList.contains("dialog-pin-control");
+    if (isPinInput) {
+      const visible = !input.classList.contains("is-revealed");
+      input.classList.toggle("is-revealed", visible);
+      updatePasswordToggle(button, visible);
+      return;
+    }
     const visible = input.type === "password";
     input.type = visible ? "text" : "password";
     updatePasswordToggle(button, visible);
