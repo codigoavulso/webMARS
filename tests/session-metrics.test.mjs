@@ -285,7 +285,8 @@ test("global exceptions, promise rejection and early bundle network failure coun
     failed.ready(); failed.emit("pagehide");
     assert.equal(failed.sent.length, 1);
     assert.equal(failed.sent[0].body.ready, false);
-    assert.deepEqual(failed.sent[0].body.totals.startup, { count: 1, failed: 1, total_ms: 2456, max_ms: 2456 });
+    assert.deepEqual(failed.sent[0].body.totals.startup, { count: 1, failed: 1 });
+    assert.deepEqual(failed.sent[0].body.totals.startup_diag.failed, { count: 1, total_ms: 2456, max_ms: 2456 });
     assert.doesNotMatch(JSON.stringify(failed.sent), /private source text/);
   }
   const early = batchHarness({ bootstrapBeforeMetrics: true, bootstrapFailure: true, monotonic: 3123 });
@@ -293,7 +294,8 @@ test("global exceptions, promise rejection and early bundle network failure coun
   assert.equal(early.sent.length, 1);
   assert.equal(early.sent[0].body.ready, false);
   assert.equal(early.sent[0].body.totals.startup.failed, 1);
-  assert.equal(early.sent[0].body.totals.startup.max_ms, 3123);
+  assert.equal(early.sent[0].body.totals.startup.max_ms, undefined);
+  assert.equal(early.sent[0].body.totals.startup_diag.failed.max_ms, 3123);
   const started = batchHarness(); started.ready(); started.emit("error"); started.emit("pagehide");
   assert.equal(started.sent[1].body.totals.startup.failed, undefined);
 });
@@ -440,7 +442,8 @@ test("failed startup is close-only while abandonment does not fabricate a failur
   failed.emit("pagehide");
   assert.equal(failed.sent.length, 1);
   assert.equal(failed.sent[0].body.ready, false);
-  assert.deepEqual(failed.sent[0].body.totals.startup, { count: 1, failed: 1, total_ms: 5678, max_ms: 5678 });
+  assert.deepEqual(failed.sent[0].body.totals.startup, { count: 1, failed: 1 });
+  assert.deepEqual(failed.sent[0].body.totals.startup_diag.failed, { count: 1, total_ms: 5678, max_ms: 5678 });
   assert.equal(JSON.stringify(failed.sent[0].body).includes("private"), false);
   const abandoned = batchHarness(); abandoned.emit("pagehide");
   assert.equal(abandoned.sent[0].body.ready, false);

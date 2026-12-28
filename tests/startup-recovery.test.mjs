@@ -186,8 +186,11 @@ test("a stalled required script reports a startup failure instead of leaving the
     assert.equal(h.timers.size, 0);
     assert.equal(h.scripts.at(-1), src);
     assert.equal(h.events.filter(event => event.type === "webmars:startup-failed").length, 1);
-    assert.deepEqual(h.events.find(event => event.type === "webmars:scripts-loaded").detail,
-      { ok: false, failedModule: src });
+    const detail = h.events.find(event => event.type === "webmars:scripts-loaded").detail;
+    assert.equal(detail.ok, false);
+    assert.equal(detail.failedModule, src);
+    assert.equal(detail.reason, "timeout");
+    assert.equal(detail.stage, src === engine ? "engine" : (src === ui ? "interface" : "i18n"));
   }
 });
 

@@ -118,18 +118,19 @@
     }
 
     function validOptionalFields(snapshot, machine) {
-      if (Object.hasOwn(snapshot, "cop0") && !isWordArray(snapshot.cop0, machine.cop0Registers.length)) return false;
-      if (Object.hasOwn(snapshot, "cop1") && !isWordArray(snapshot.cop1, machine.cop1Registers.length)) return false;
+      const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+      if (hasOwn(snapshot, "cop0") && !isWordArray(snapshot.cop0, machine.cop0Registers.length)) return false;
+      if (hasOwn(snapshot, "cop1") && !isWordArray(snapshot.cop1, machine.cop1Registers.length)) return false;
       if (
-        Object.hasOwn(snapshot, "fpuFlags")
+        hasOwn(snapshot, "fpuFlags")
         && (
           !Array.isArray(snapshot.fpuFlags)
           || snapshot.fpuFlags.length < machine.fpuConditionFlags.length
           || snapshot.fpuFlags.some((value) => value !== 0 && value !== 1 && value !== false && value !== true)
         )
       ) return false;
-      if (Object.hasOwn(snapshot, "fpuControlStatus") && !isWordValue(snapshot.fpuControlStatus)) return false;
-      if (Object.hasOwn(snapshot, "pendingExternalInterrupt") && !isUint32(snapshot.pendingExternalInterrupt)) return false;
+      if (hasOwn(snapshot, "fpuControlStatus") && !isWordValue(snapshot.fpuControlStatus)) return false;
+      if (hasOwn(snapshot, "pendingExternalInterrupt") && !isUint32(snapshot.pendingExternalInterrupt)) return false;
 
       for (const field of [
         "delayedBranchTarget",
@@ -137,26 +138,26 @@
         "llReservationAddress",
         "lastMemoryWriteAddress"
       ]) {
-        if (Object.hasOwn(snapshot, field) && snapshot[field] !== null && !isUint32(snapshot[field])) return false;
+        if (hasOwn(snapshot, field) && snapshot[field] !== null && !isUint32(snapshot[field])) return false;
       }
 
-      if (Object.hasOwn(snapshot, "memoryMap")) {
+      if (hasOwn(snapshot, "memoryMap")) {
         if (!isRecord(snapshot.memoryMap)) return false;
         for (const field of memoryMapFields) {
-          if (Object.hasOwn(snapshot.memoryMap, field) && !isUint32(snapshot.memoryMap[field])) {
+          if (hasOwn(snapshot.memoryMap, field) && !isUint32(snapshot.memoryMap[field])) {
             return false;
           }
         }
       }
-      if (Object.hasOwn(snapshot, "source") && typeof snapshot.source !== "string") return false;
+      if (hasOwn(snapshot, "source") && typeof snapshot.source !== "string") return false;
       if (
-        Object.hasOwn(snapshot, "breakpoints")
+        hasOwn(snapshot, "breakpoints")
         && (!Array.isArray(snapshot.breakpoints) || snapshot.breakpoints.some((address) => !isUint32(address)))
       ) return false;
       for (const field of ["virtualFileSystem", "imageHandles"]) {
-        if (Object.hasOwn(snapshot, field) && !isEntryCollection(snapshot[field])) return false;
+        if (hasOwn(snapshot, field) && !isEntryCollection(snapshot[field])) return false;
       }
-      if (Object.hasOwn(snapshot, "openFiles")) {
+      if (hasOwn(snapshot, "openFiles")) {
         const openFiles = snapshot.openFiles;
         if (!isEntryCollection(openFiles)) return false;
         const entryCount = openFiles instanceof Map ? openFiles.size : openFiles.length;
@@ -175,21 +176,21 @@
           return false;
         }
       }
-      if (Object.hasOwn(snapshot, "randomStreams")) {
+      if (hasOwn(snapshot, "randomStreams")) {
         const streams = snapshot.randomStreams;
         if (!isEntryCollection(streams)) return false;
         const count = streams instanceof Map ? streams.size : streams.length;
         if (count > randomStreamLimit) return false;
       }
       for (const field of ["labels", "warnings", "errors", "argsRegistry", "lastProgramArguments"]) {
-        if (Object.hasOwn(snapshot, field) && !Array.isArray(snapshot[field])) return false;
+        if (hasOwn(snapshot, field) && !Array.isArray(snapshot[field])) return false;
       }
-      return !Object.hasOwn(snapshot, "stdinClosed") || typeof snapshot.stdinClosed === "boolean";
+      return !hasOwn(snapshot, "stdinClosed") || typeof snapshot.stdinClosed === "boolean";
     }
 
     function prepareZeroTextWords(snapshot, memoryMap, memoryBytes, textRows) {
       const zeroTextWords = new Set();
-      if (!Object.hasOwn(snapshot, "zeroTextWords")) return zeroTextWords;
+      if (!Object.prototype.hasOwnProperty.call(snapshot, "zeroTextWords")) return zeroTextWords;
       if (!Array.isArray(snapshot.zeroTextWords)) return null;
       const isTextAddress = createTextAddressCheck(memoryMap);
       const assembledAddresses = new Set(textRows.map((row) => Number.isFinite(row?.address) ? row.address >>> 0 : 0));
@@ -307,7 +308,7 @@
           derivedNextImageHandleId = sequence + 1;
         }
       });
-      const requestedNextImageHandleId = Object.hasOwn(snapshot, "nextImageHandleId")
+      const requestedNextImageHandleId = Object.prototype.hasOwnProperty.call(snapshot, "nextImageHandleId")
         ? Math.max(1, Number(snapshot.nextImageHandleId) | 0)
         : 1;
       return Math.max(derivedNextImageHandleId, requestedNextImageHandleId);
@@ -336,25 +337,26 @@
     }
 
     function prepareResources(snapshot, state, machine) {
-      const openFiles = Object.hasOwn(snapshot, "openFiles")
+      const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+      const openFiles = hasOwn(snapshot, "openFiles")
         ? machine.cloneOpenFilesTable(serviceMap(snapshot.openFiles))
         : new Map();
       machine.createStdioOpenFileTable().forEach((file, fd) => {
         if (!openFiles.has(fd)) openFiles.set(fd, file);
       });
-      const imageHandles = Object.hasOwn(snapshot, "imageHandles")
+      const imageHandles = hasOwn(snapshot, "imageHandles")
         ? machine.cloneImageHandleMap(serviceMap(snapshot.imageHandles))
         : new Map();
       return {
         openFiles,
         imageHandles,
         nextImageHandleId: nextImageHandleId(snapshot, imageHandles),
-        randomStreams: readRandomStreams(Object.hasOwn(snapshot, "randomStreams") ? snapshot.randomStreams : null),
-        virtualFileSystem: Object.hasOwn(snapshot, "virtualFileSystem")
+        randomStreams: readRandomStreams(hasOwn(snapshot, "randomStreams") ? snapshot.randomStreams : null),
+        virtualFileSystem: hasOwn(snapshot, "virtualFileSystem")
           ? machine.cloneVirtualFileSystemMap(serviceMap(snapshot.virtualFileSystem))
           : null,
-        argsRegistry: Object.hasOwn(snapshot, "argsRegistry") ? machine.cloneArgsRegistry(snapshot.argsRegistry) : [],
-        lastProgramArguments: Object.hasOwn(snapshot, "lastProgramArguments")
+        argsRegistry: hasOwn(snapshot, "argsRegistry") ? machine.cloneArgsRegistry(snapshot.argsRegistry) : [],
+        lastProgramArguments: hasOwn(snapshot, "lastProgramArguments")
           ? snapshot.lastProgramArguments.map((value) => String(value))
           : [],
         program: state.preserveProgram ? null : readProgram(snapshot)

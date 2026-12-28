@@ -2368,7 +2368,7 @@
         context.beginPath();
         context.moveTo(0, height - 1);
         depths.forEach((depth, index) => context.lineTo(stepX(index), depthY(depth)));
-        context.lineTo(width - 1, depthY(depths.at(-1)));
+        context.lineTo(width - 1, depthY(depths[depths.length - 1]));
         context.lineTo(width - 1, height - 1);
         context.closePath();
         context.fillStyle = withAlpha(SEGMENT_COLORS.stack, 0.28);
@@ -2381,7 +2381,7 @@
           if (index === 0) context.moveTo(x, y);
           else context.lineTo(x, y);
         });
-        context.lineTo(width - 1, depthY(depths.at(-1)));
+        context.lineTo(width - 1, depthY(depths[depths.length - 1]));
         context.strokeStyle = SEGMENT_COLORS.stack;
         context.stroke();
 

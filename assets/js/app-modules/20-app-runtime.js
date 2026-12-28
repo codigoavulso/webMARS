@@ -1,3 +1,7 @@
+if (typeof window !== "undefined" && window.__webMarsStartupTrace?.marks && typeof window.performance?.now === "function") {
+  window.__webMarsStartupTrace.marks.runtime_init_start_ms = Math.round(window.performance.now());
+  window.__webMarsStartupTrace.stage = "runtime";
+}
 const { uiUsable: startupUiUsable, resources: startupResources } = window.WebMarsModules.startup;
 const startupResourceFiles = startupResources.files;
 const loadStartupTextResource = path => startupResources.readText(path, loadTextResource);
@@ -720,9 +724,15 @@ function linkCloudMetricsSession() {
   const key = `${cloudApiBase}:${cloudUser.id}:${token}`;
   if (linkedMetricsSession === key || linkingMetricsSession === key) return;
   linkingMetricsSession = key;
-  const send = () => cloudRequestJson("/statistics/session", {
-    method: "POST", body: { session: token, app_session: appSession }, signal: AbortSignal.timeout(5000)
-  });
+  const send = () => {
+    const useNative = typeof AbortSignal?.timeout === "function";
+    const controller = !useNative && typeof AbortController === "function" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+    const signal = useNative ? AbortSignal.timeout(5000) : controller?.signal;
+    return cloudRequestJson("/statistics/session", {
+      method: "POST", body: { session: token, app_session: appSession }, ...(signal ? { signal } : {})
+    }).finally(() => { if (timer !== null) clearTimeout(timer); });
+  };
   void send().catch(async (error) => {
     if (error.status && error.status < 500) throw error;
     await new Promise(resolve => setTimeout(resolve, 5000));
@@ -893,8 +903,13 @@ async function resolveCloudProjectConflict(local, remote, { epoch, previous } = 
 
 async function cloudSocialSections(intent = "login", configured = null) {
   const isCurrentSession = captureCloudAuthScope(intent === "link");
-  try { configured ||= await cloudRequestJson("/auth/providers", { signal: AbortSignal.timeout(3000) }); }
+  const useNativeTimeout = typeof AbortSignal?.timeout === "function";
+  const providersController = !useNativeTimeout && typeof AbortController === "function" ? new AbortController() : null;
+  const providersTimer = providersController ? setTimeout(() => providersController.abort(), 3000) : null;
+  const providersSignal = useNativeTimeout ? AbortSignal.timeout(3000) : providersController?.signal;
+  try { configured ||= await cloudRequestJson("/auth/providers", { ...(providersSignal ? { signal: providersSignal } : {}) }); }
   catch { return []; }
+  finally { if (providersTimer !== null) clearTimeout(providersTimer); }
   if (!isCurrentSession()) return [];
   const providers = (configured?.providers || []).filter((name) => name === "google"
     && (intent !== "link" || !(configured.connected || []).includes(name)));
@@ -7855,13 +7870,17 @@ if (typeof window !== "undefined") {
       if (!draft) {
         return { ok: false, status: 0, message: "No session draft available." };
       }
+      const useNativeUploadTimeout = typeof AbortSignal?.timeout === "function";
+      const uploadController = !useNativeUploadTimeout && typeof AbortController === "function" ? new AbortController() : null;
+      const uploadTimer = uploadController ? setTimeout(() => uploadController.abort(), 8000) : null;
+      const uploadSignal = useNativeUploadTimeout ? AbortSignal.timeout(8000) : uploadController?.signal;
       try {
         const response = await fetch(String(url), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(draft),
           redirect: "error",
-          signal: AbortSignal.timeout(8000)
+          ...(uploadSignal ? { signal: uploadSignal } : {})
         });
         return {
           ok: response.ok,
@@ -7874,6 +7893,8 @@ if (typeof window !== "undefined") {
           status: 0,
           message: error instanceof Error ? error.message : String(error)
         };
+      } finally {
+        if (uploadTimer !== null) clearTimeout(uploadTimer);
       }
     }
   };

@@ -170,8 +170,8 @@
     const timeoutMs = settings.timeoutMs ?? DEFAULT_HTTP_RESPONSE_TIMEOUT_MS;
     validateLimit(maximumBytes);
     validateTimeout(timeoutMs);
-    const fetcher = Object.hasOwn(settings, "fetch") ? settings.fetch : root.fetch;
-    const XMLHttpRequestCtor = Object.hasOwn(settings, "XMLHttpRequest")
+    const fetcher = Object.prototype.hasOwnProperty.call(settings, "fetch") ? settings.fetch : root.fetch;
+    const XMLHttpRequestCtor = Object.prototype.hasOwnProperty.call(settings, "XMLHttpRequest")
       ? settings.XMLHttpRequest : root.XMLHttpRequest;
     let fetchError;
 

@@ -977,7 +977,7 @@
       const part = segment.trim();
       if (!part || part === ".") continue;
       if (part === "..") {
-        if (parts.length && parts.at(-1) !== "..") parts.pop();
+        if (parts.length && parts[parts.length - 1] !== "..") parts.pop();
         else if (preserveFileAnchors && !anchored) parts.push("..");
         else return "";
       } else {
@@ -3027,7 +3027,7 @@
           if (list?._pointerBinding) list._pointerBinding.pointerAddressTaken = true;
           expr.inferredType = "void";
           if (expr.type === "va_start") {
-            const last = fn.params.at(-1);
+            const last = fn.params[fn.params.length - 1];
             bindExpr(expr.last, { allowArrayReference: true });
             if (!fn.isVariadic || !last || expr.last.type !== "identifier" || expr.last.slot !== last.slot) {
               diagnostics.push(createDiagnostic("va_start requires the final named parameter of the enclosing variadic function.", expr, "semantic"));

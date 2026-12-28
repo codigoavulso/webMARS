@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
 import { readFile } from "node:fs/promises";
+import { batchHarness } from "./helpers/session-metrics.mjs";
 
 const ui = await readFile(new URL("../assets/js/app-modules/19-usage-statistics.js", import.meta.url), "utf8");
 const httpResponse = await readFile(new URL("../assets/js/app-modules/19-http-response.js", import.meta.url), "utf8");
@@ -52,7 +53,7 @@ test("startup diagnostics retain disjoint one-second groups through eight second
   const tables = new Map(), translate = text => text;
   const context = { renderTable: (target, columns, rows) => tables.set(target, { columns, rows }), field: name => name,
     translate, count: value => value ?? "—", milliseconds: value => value == null ? "—" : `${value} ms`, diagnosticLabel: key => key };
-  const constants = ui.match(/  const STARTUP_BANDS = \[[\s\S]*?;\n/)[0];
+  const constants = ui.match(/  const STARTUP_BANDS = \[[\s\S]*?\n  const STARTUP_CONTEXT_LABELS = \{[^\n]+;\n/)[0];
   const render = ui.match(/    function renderDiagnostics\(data\) \{[\s\S]*?\n    \}/)[0];
   vm.createContext(context); vm.runInContext(`${constants}\n${render}`, context);
   context.renderDiagnostics({ diagnostics: { startup: { count: 4, failures: 1, mean_ms: 2100, max_ms: 8000,
@@ -61,6 +62,88 @@ test("startup diagnostics retain disjoint one-second groups through eight second
   assert.deepEqual(Array.from(table.rows, row => row[0]), ["Under 1 second", "1 to under 2 seconds", "2 to under 3 seconds", "3 to under 4 seconds", "4 to under 5 seconds", "5 to under 6 seconds", "6 to under 7 seconds", "7 to under 8 seconds", "8 seconds or more"]);
   assert.equal(table.rows[0][1], 1); assert.equal(table.rows[0][2], 2); assert.equal(table.rows.at(-1)[2], 1);
   assert.equal(tables.get("diagnostic-startup").rows[0][2], "2100 ms");
+});
+
+test("startup diagnostics display clean visible timing, percentiles, phases, failures and context", () => {
+  const tables = new Map(), notes = new Map(), translate = text => text;
+  const field = name => (name.endsWith("-note") ? (notes.get(name) || notes.set(name, { textContent: "" }).get(name)) : name);
+  const context = { renderTable: (target, columns, rows) => tables.set(target, { columns, rows }), field,
+    translate, count: value => value ?? "—", milliseconds: value => value == null ? "—" : `${value} ms`, diagnosticLabel: key => key };
+  const startupConstants = ui.match(/  const STARTUP_BANDS = \[[\s\S]*?\n  const STARTUP_CONTEXT_LABELS = \{[^\n]+;\n/)[0];
+  const render = ui.match(/    function renderDiagnostics\(data\) \{[\s\S]*?\n    \}/)[0];
+  vm.createContext(context); vm.runInContext(`${startupConstants}\n${render}`, context);
+  context.renderDiagnostics({ diagnostics: { startup: {
+    count: 3, failures: 1, mean_ms: 1500, max_ms: 1500, ok_hidden: 1, delayed_reports: 1,
+    ok_visible: { count: 1, mean_ms: 1500, p50_ms: 1500, p95_ms: 1500, max_ms: 1500 },
+    failed_detail: { count: 1, mean_ms: 35203, max_ms: 35203, hidden_count: 0 },
+    phases: [{ key: "engine", count: 1, mean_ms: 300, max_ms: 300 }],
+    fail_pairs: [{ key: "interface:timeout", count: 1, sessions: 1 }],
+    fail_assets: [{ key: "startup_ui", count: 1, sessions: 1 }],
+    fail_browsers: [{ key: "chrome_lt93", count: 1, sessions: 1 }],
+    cache: [{ key: "cold", count: 2, sessions: 2 }],
+    conn: [{ key: "3g", count: 1, sessions: 1 }],
+    nav: [{ key: "navigate", count: 2, sessions: 2 }],
+    browsers: [{ key: "chrome_130_plus", count: 1, sessions: 1 }],
+    bands: [{ key: "1_to_2s", count: 1, sessions: 1 }]
+  } } });
+  const summary = tables.get("diagnostic-startup").rows;
+  assert.equal(summary[1][2], "35203 ms");
+  assert.equal(summary[2][0], "App startup (visible tab)");
+  assert.equal(summary[3][0], "Startup p50 / p95");
+  assert.equal(summary[4][0], "App startup (hidden tab)");
+  assert.equal(summary[5][0], "Delayed startup reports");
+  assert.equal(tables.get("diagnostic-startup-phases").rows[0][0], "Engine load");
+  assert.equal(tables.get("diagnostic-startup-failures").rows[0][0], "Interface load · Timeout");
+  assert.equal(tables.get("diagnostic-startup-failures").rows[2][0], "Browser: Chrome < 93");
+  assert.equal(tables.get("diagnostic-startup-context").rows.length, 4);
+  assert.match(notes.get("diagnostic-startup-note").textContent, /Delayed reports started earlier/);
+});
+
+test("startup telemetry isolates failed and hidden startups and ignores extension errors", () => {
+  const failEnv = batchHarness({
+    monotonic: 35203,
+    navigator: { userAgent: "Mozilla/5.0 (Windows NT 6.1) Chrome/87.0.4280.88 Safari/537.36", connection: { effectiveType: "3g" } }
+  });
+  failEnv.window.__webMarsStartupTrace = {
+    stage: "interface", hidden_ever: false, marks: { html_ms: 0 },
+    failure: { stage: "interface", reason: "timeout", asset: "startup_ui", at_ms: 35203, hidden_ever: false }
+  };
+  failEnv.emit("error", { type: "error", filename: "chrome-extension://abcdef/content.js", message: "ext boom" });
+  assert.equal(failEnv.api.getSnapshot().totals.startup, undefined);
+  failEnv.emit("webmars:startup-failed", { ok: false, failedModule: "./assets/js/app-modules/startup-ui.js" });
+  const failSnap = failEnv.api.getSnapshot().totals;
+  assert.deepEqual(JSON.parse(JSON.stringify(failSnap.startup)), { count: 1, failed: 1 });
+  assert.equal(failSnap.startup_diag.failed.max_ms, 35203);
+  assert.deepEqual(JSON.parse(JSON.stringify(failSnap.startup_diag.fail_pairs)), { "interface:timeout": 1 });
+  assert.deepEqual(JSON.parse(JSON.stringify(failSnap.startup_diag.fail_assets)), { startup_ui: 1 });
+  assert.deepEqual(JSON.parse(JSON.stringify(failSnap.startup_diag.fail_browsers)), { chrome_lt93: 1 });
+  assert.deepEqual(JSON.parse(JSON.stringify(failSnap.startup_diag.conn)), { "3g": 1 });
+
+  const okEnv = batchHarness({
+    monotonic: 950,
+    navigator: { userAgent: "Mozilla/5.0 Chrome/159.0.0.0 Safari/537.36", connection: { effectiveType: "4g" } }
+  });
+  okEnv.window.__webMarsStartupTrace = {
+    stage: "runtime", hidden_ever: false,
+    marks: { html_ms: 0, bundle_load_ms: 100, start_ms: 110, engine_done_ms: 260, i18n_done_ms: 310, recovery_done_ms: 330, runtime_init_start_ms: 780, runtime_ready_ms: 940 }
+  };
+  okEnv.ready();
+  const okSnap = okEnv.api.getSnapshot().totals;
+  assert.equal(okSnap.startup.total_ms, 950);
+  assert.deepEqual(JSON.parse(JSON.stringify(okSnap.startup.bands)), { under_1s: 1 });
+  assert.deepEqual(JSON.parse(JSON.stringify(okSnap.startup_diag.ok_visible)), { count: 1, total_ms: 950, max_ms: 950 });
+  assert.equal(okSnap.startup_diag.phases.engine.total_ms, 150);
+  assert.equal(okSnap.startup_diag.phases.interface.total_ms, 450);
+  assert.equal(okSnap.startup_diag.phases.runtime.total_ms, 160);
+  assert.deepEqual(JSON.parse(JSON.stringify(okSnap.startup_diag.browsers)), { chrome_130_plus: 1 });
+
+  const hiddenEnv = batchHarness({ monotonic: 48000 });
+  hiddenEnv.window.__webMarsStartupTrace = { stage: "runtime", hidden_ever: true, marks: { html_ms: 0 } };
+  hiddenEnv.ready();
+  const hiddenSnap = hiddenEnv.api.getSnapshot().totals;
+  assert.deepEqual(JSON.parse(JSON.stringify(hiddenSnap.startup)), { count: 1 });
+  assert.equal(hiddenSnap.startup_diag.ok_hidden, 1);
+  assert.equal(hiddenSnap.startup_diag.ok_visible, undefined);
 });
 
 test("an accepted beacon is queued and never reported as a server acknowledgement", () => {
@@ -131,7 +214,7 @@ function loadHarness(fetch) {
         ? { processing: { totals: { operations: 5 }, recent: [] } }
         : sample(parsed.searchParams.get("window"), parsed.searchParams.get("audience")) };
     } };
-  const context = { state, URL, AbortController, AbortSignal, Event, TextDecoder, window: scope, scope, isSessionStatistics: evaluate("isSessionStatistics"),
+  const context = { state, URL, AbortController, AbortSignal, Event, TextDecoder, setTimeout, clearTimeout, window: scope, scope, isSessionStatistics: evaluate("isSessionStatistics"),
     processingReport: evaluate("processingReport"), getApi: () => scope.WebMarsConfig.backMarsApiBase,
     field: key => fields[key], processingClock: () => 0, recordClientProcess: (...args) => metrics.push(args),
     render: () => renders.push({ data: state.data, loading: state.loading }), renderProcessing() {}, renderTransmissions() {}, loadCloud() { throw Error("Unexpected Cloud request"); },
@@ -147,8 +230,9 @@ function loadHarness(fetch) {
     if (response?.body) return readBoundedResponseText(response, maximumBytes);
     return Promise.resolve(response?.json?.()).then(value => value == null ? "" : JSON.stringify(value));
   } };
-  const requestOptions = ui.match(/    const requestOptions = [^\n]+/)[0];
-  vm.runInContext(`${definition("createStatisticsCache")}\n${definition("statisticsUrl")}\nconst statisticsCache=createStatisticsCache(), cloudCache=createStatisticsCache();\n${requestOptions}\nconst statisticsEndpoint=()=>statisticsUrl(scope,getApi());\n${["checkAccess", "stopCloud", "closeRequests", "revoke", "load", "loadProcessing"].map(nested).join("\n")}`, context);
+  const requestOptions = ui.match(/    function requestOptions\(signal, timeout\) \{[\s\S]*?\n    \}\n/)[0];
+  const fetchWithOptions = ui.match(/    const fetchWithOptions = async [\s\S]*?\n    \};\n/)[0];
+  vm.runInContext(`${definition("createStatisticsCache")}\n${definition("statisticsUrl")}\nconst statisticsCache=createStatisticsCache(), cloudCache=createStatisticsCache();\n${requestOptions}\n${fetchWithOptions}\nconst statisticsEndpoint=()=>statisticsUrl(scope,getApi());\n${["checkAccess", "stopCloud", "closeRequests", "revoke", "load", "loadProcessing"].map(nested).join("\n")}`, context);
   return { context, state, scope, requests, metrics, renders, fields, tables, events, classes, load: context.load, loadProcessing: context.loadProcessing, revoke: context.revoke };
 }
 

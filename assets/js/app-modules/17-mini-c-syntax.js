@@ -505,10 +505,17 @@
       let nextLocalTag = 0;
       const isRecordKeyword = token => token?.type === "keyword" && (token.value === "struct" || token.value === "union");
 
+      const findLastMatch = (list, predicate) => {
+        for (let i = list.length - 1; i >= 0; i -= 1) {
+          if (predicate(list[i])) return list[i];
+        }
+        return undefined;
+      };
+
       function registerTag(name, token, declaration = false) {
         if (!name || !native) return name;
-        const scope = tagScopes.at(-1);
-        const binding = declaration ? scope.get(name) : tagScopes.findLast(table => table.has(name))?.get(name);
+        const scope = tagScopes[tagScopes.length - 1];
+        const binding = declaration ? scope.get(name) : findLastMatch(tagScopes, table => table.has(name))?.get(name);
         if (binding) {
           if (binding.kind !== token.value) {
             diagnostics.push(createDiagnostic(`Tag '${name}' was already declared as '${binding.kind}'.`, token, "parse"));
@@ -924,7 +931,7 @@
 
       function noteOrdinaryName(token) {
         if (!native || !token) return;
-        const scope = ordinaryScopes.at(-1);
+        const scope = ordinaryScopes[ordinaryScopes.length - 1];
         if (scope?.get(token.value) != null) diagnostics.push(createDiagnostic(`Identifier '${token.value}' conflicts with an enumerator.`, token, "parse"));
         scope?.set(token.value, null);
       }
@@ -944,7 +951,7 @@
       }
 
       function enumeratorValue(name) {
-        const local = ordinaryScopes.findLast(scope => scope.has(name));
+        const local = findLastMatch(ordinaryScopes, scope => scope.has(name));
         return local ? local.get(name) : enumConstants.get(name);
       }
 
@@ -979,7 +986,7 @@
             diagnostics.push(createDiagnostic("Implicit enumerator value is outside the signed integer range.", nameToken, "parse"));
             nextValue = 0;
           }
-          const constants = ordinaryScopes.at(-1) || enumConstants;
+          const constants = ordinaryScopes[ordinaryScopes.length - 1] || enumConstants;
           if (constants.has(memberName)) {
             diagnostics.push(createDiagnostic(translateText("Duplicate enumerator '{name}'.", { name: memberName }), nameToken, "parse"));
           }

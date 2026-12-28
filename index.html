@@ -54,8 +54,8 @@
         document.head.appendChild(link);
       };
       preload("./assets/js/app-modules/startup-engine.js");
-      preload("./assets/js/app-modules/startup-ui.js");
       preload("./assets/js/i18n/" + language + ".js");
+      preload("./assets/js/app-modules/startup-ui.js");
     })();
   </script>
   <link rel="canonical" href="https://webmars.nfiles.top/">
@@ -71,12 +71,12 @@
   <meta name="twitter:image" content="https://webmars.nfiles.top/assets/images/screenshot-main.png">
 
   <link rel="icon" id="webmars-favicon" href="data:," />
-  <link rel="stylesheet" href="./assets/css/styles.css?v=0.8.5&amp;b=202612.28.0318" />
-  <script src="./webmars-config.js?b=202612.28.0318"></script>
-  <script defer src="./assets/js/usage-metrics.js?b=202612.28.0318"></script>
-  <script defer src="./assets/js/active-heartbeat.js?b=202612.28.0318"></script>
-  <script src="./assets/js/app-version.js?v=0.8.5&amp;b=202612.28.0318"></script>
-  <script src="./assets/js/build-update.js?b=202612.28.0318"></script>
+  <link rel="stylesheet" href="./assets/css/styles.css?v=0.8.5&amp;b=202612.28.1302" />
+  <script src="./webmars-config.js?b=202612.28.1302"></script>
+  <script defer src="./assets/js/usage-metrics.js?b=202612.28.1302"></script>
+  <script defer src="./assets/js/active-heartbeat.js?b=202612.28.1302"></script>
+  <script src="./assets/js/app-version.js?v=0.8.5&amp;b=202612.28.1302"></script>
+  <script src="./assets/js/build-update.js?b=202612.28.1302"></script>
   <script>
     /*
      * Pick the theme before first paint so the splash and the interface never
@@ -222,14 +222,80 @@
         }
       }
 
-      function showLoaderFailure(title, message) {
+      const now = () => (window.performance && typeof window.performance.now === "function")
+        ? window.performance.now() : 0;
+      const trace = window.__webMarsStartupTrace ||= {
+        stage: "bundle",
+        hidden_ever: document.visibilityState !== "visible",
+        marks: { html_ms: Math.round(now()) },
+        failure: null,
+        external_errors: 0
+      };
+      const markVisibility = () => {
+        if (!loaderHidden && document.visibilityState !== "visible") trace.hidden_ever = true;
+      };
+      if (typeof document.addEventListener === "function") document.addEventListener("visibilitychange", markVisibility);
+
+      function isExtensionOrigin(source) {
+        return /^(?:chrome|moz|ms-browser|safari(?:-web)?)-extension:\/\//i.test(String(source || ""));
+      }
+
+      function classifyAsset(value) {
+        const raw = String(value || "").toLowerCase();
+        if (!raw) return "unknown";
+        if (isExtensionOrigin(raw)) return "external";
+        if (raw.includes("startup-ui")) return "startup_ui";
+        if (raw.includes("startup-engine")) return "startup_engine";
+        if (raw.includes("app.bundle")) return "app_bundle";
+        if (raw.includes("startup.mjs")) return "startup_mjs";
+        if (raw.includes("/i18n/")) return "i18n";
+        if (raw.includes("styles.css")) return "styles";
+        if (raw.includes("webmars-config")) return "config";
+        if (raw.includes("app-version")) return "version";
+        if (raw.includes("build-update")) return "build_update";
+        if (raw.includes("usage-metrics")) return "metrics";
+        if (raw.includes("startup-resources")) return "resources";
+        if (raw.includes("index.html") || raw.endsWith("/")) return "index";
+        return "unknown";
+      }
+
+      function classifyErrorReason(errorLike, fallback) {
+        const name = String(errorLike?.name || "");
+        const msg = String(errorLike?.message || errorLike || "");
+        if (/timeout|timed out/i.test(msg)) return "timeout";
+        if (name === "TypeError" || /^TypeError\b/.test(msg)) return "js_type_error";
+        if (name === "ReferenceError" || /^ReferenceError\b/.test(msg)) return "js_reference_error";
+        if (name === "SyntaxError" || /^SyntaxError\b/.test(msg)) return "js_syntax_error";
+        if (name === "RangeError" || /^RangeError\b/.test(msg)) return "js_range_error";
+        if (name === "SecurityError" || /^SecurityError\b/.test(msg)) return "js_security_error";
+        if (/import/i.test(msg) && /module|dynamically/i.test(msg)) return "module_import";
+        return fallback || "js_other_error";
+      }
+
+      function recordFailureMeta(meta) {
+        if (trace.failure) return;
+        trace.failure = {
+          stage: meta?.stage || trace.stage || "unknown",
+          reason: meta?.reason || "unknown",
+          asset: meta?.asset || "unknown",
+          at_ms: Math.max(0, Math.round(now())),
+          hidden_ever: trace.hidden_ever === true
+        };
+      }
+
+      function showLoaderFailure(title, message, meta) {
+        markVisibility();
+        recordFailureMeta(meta);
         if (window.__webMarsStartupFailed !== true) {
           window.__webMarsStartupFailed = true;
-          window.__webMarsStartupFailureAtMs = window.performance.now();
+          window.__webMarsStartupFailureAtMs = now();
           // The metrics script is deferred and can observe this flag later.
-          window.dispatchEvent(new CustomEvent("webmars:startup-failed", { detail: { category: "startup" } }));
+          window.dispatchEvent(new CustomEvent("webmars:startup-failed", {
+            detail: { category: "startup", ...trace.failure }
+          }));
         }
         loaderFailed = true;
+        if (typeof document.removeEventListener === "function") document.removeEventListener("visibilitychange", markVisibility);
         if (splashTimer !== null) { window.clearTimeout(splashTimer); splashTimer = null; }
         if (appBundleTimer !== null) { window.clearTimeout(appBundleTimer); appBundleTimer = null; }
         setLoaderTitle(title || "Startup error");
@@ -237,21 +303,31 @@
         showLoaderRetry();
       }
 
-      function settleAppBundle(script, failed) {
+      function settleAppBundle(script, failed, reason) {
         if (appBundleTimer !== null) {
           window.clearTimeout(appBundleTimer);
           appBundleTimer = null;
         }
         script.onload = null;
         script.onerror = null;
-        if (!failed) return;
+        if (!failed) {
+          trace.marks.bundle_load_ms = Math.round(now());
+          return;
+        }
         script.remove?.();
-        showLoaderFailure("Load error", "Failed to load application modules. Check browser console for details.");
+        showLoaderFailure("Load error", "Failed to load application modules. Check browser console for details.", {
+          stage: "bundle",
+          reason: reason || "script_load",
+          asset: "app_bundle"
+        });
       }
 
       function hideLoader() {
         if (loaderFailed || loaderHidden || !runtimeReady || !scriptsReady) return;
+        markVisibility();
+        trace.marks.usable_ms = Math.round(now());
         loaderHidden = true;
+        if (typeof document.removeEventListener === "function") document.removeEventListener("visibilitychange", markVisibility);
         document.getElementById("webmars-public-intro")?.remove();
         if (splashTimer !== null) {
           window.clearTimeout(splashTimer);
@@ -280,53 +356,84 @@
         script.onerror = () => {
           if (settled) return;
           settled = true;
-          settleAppBundle(script, true);
+          settleAppBundle(script, true, "script_load");
         };
         appBundleTimer = window.setTimeout(() => {
           if (settled) return;
           settled = true;
-          settleAppBundle(script, true);
+          settleAppBundle(script, true, "timeout");
         }, APP_BUNDLE_TIMEOUT_MS);
         document.body.appendChild(script);
       }
 
       window.addEventListener("webmars:startup-stage", (event) => {
         if (loaderFailed || loaderHidden) return;
-        setLoaderText(event.detail?.stage === "engine"
+        const stage = event.detail?.stage;
+        if (typeof stage === "string" && stage) trace.stage = stage;
+        setLoaderText(stage === "engine"
           ? "Loading the MIPS engine..."
           : "Loading the editor and interface...");
       });
       window.addEventListener("webmars:ready", () => {
+        trace.marks.runtime_ready_ms = Math.round(now());
         runtimeReady = true;
         hideLoader();
       }, { once: true });
       window.addEventListener("webmars:startup-failed", (event) => {
-        showLoaderFailure("Load error", `Failed to load: ${event.detail?.failedModule || APP_BUNDLE_SRC}`);
+        const detail = event.detail || {};
+        showLoaderFailure("Load error", `Failed to load: ${detail.failedModule || APP_BUNDLE_SRC}`, {
+          stage: detail.stage || trace.stage || "unknown",
+          reason: detail.reason || "script_load",
+          asset: detail.asset || classifyAsset(detail.failedModule || APP_BUNDLE_SRC)
+        });
       }, { once: true });
       window.addEventListener("webmars:scripts-loaded", (event) => {
         if (event.detail?.ok === false) {
-          showLoaderFailure("Load error", `Failed to load: ${event.detail.failedModule || APP_BUNDLE_SRC}`);
+          showLoaderFailure("Load error", `Failed to load: ${event.detail.failedModule || APP_BUNDLE_SRC}`, {
+            stage: event.detail.stage || trace.stage || "unknown",
+            reason: event.detail.reason || "script_load",
+            asset: event.detail.asset || classifyAsset(event.detail.failedModule || APP_BUNDLE_SRC)
+          });
           return;
         }
+        trace.marks.scripts_loaded_ms = Math.round(now());
         scriptsReady = event.detail?.ok === true;
         hideLoader();
       }, { once: true });
       window.addEventListener("error", (event) => {
         if (loaderHidden) return;
+        if (isExtensionOrigin(event?.filename)) {
+          trace.external_errors += 1;
+          return;
+        }
         const message = event?.message
           ? `Startup hit an error: ${String(event.message)}`
           : "Startup hit an unexpected error. Check browser console for details.";
-        showLoaderFailure("Startup error", message);
+        showLoaderFailure("Startup error", message, {
+          stage: trace.stage || "unknown",
+          reason: classifyErrorReason(event?.error || event?.message, "js_other_error"),
+          asset: classifyAsset(event?.filename)
+        });
       });
       window.addEventListener("unhandledrejection", (event) => {
         if (loaderHidden) return;
         const reason = event?.reason;
+        const stack = String(reason?.stack || "");
+        if (stack && isExtensionOrigin(stack.match(/(?:chrome|moz|ms-browser|safari(?:-web)?)-extension:\/\/[^\s)]+/i)?.[0])
+            && !stack.includes(window.location.origin)) {
+          trace.external_errors += 1;
+          return;
+        }
         const message = typeof reason === "string" && reason.trim()
           ? `Startup hit an error: ${reason.trim()}`
           : (reason && typeof reason.message === "string" && reason.message.trim()
             ? `Startup hit an error: ${reason.message.trim()}`
             : "Startup hit an unexpected promise rejection. Check browser console for details.");
-        showLoaderFailure("Startup error", message);
+        showLoaderFailure("Startup error", message, {
+          stage: trace.stage || "unknown",
+          reason: classifyErrorReason(reason, "unhandled_rejection"),
+          asset: classifyAsset(stack)
+        });
       });
       splashTimer = window.setTimeout(() => {
         if (loaderFailed || loaderHidden) return;

@@ -28,6 +28,19 @@
   const EXAMPLES = new Set(["other", ...Array.from({ length: 15 }, (_, index) => "lesson" + String(index + 1).padStart(2, "0"))]);
   const MANUAL_PARTS = new Set(Array.from({ length: 8 }, (_, index) => "part_" + (index + 1)));
   const STARTUP_BANDS = ["under_1s", "1_to_2s", "2_to_3s", "3_to_4s", "4_to_5s", "5_to_6s", "6_to_7s", "7_to_8s", "8s_or_more"];
+  const STARTUP_STAGES = ["pre_bundle", "bundle", "engine", "i18n", "recovery", "interface", "runtime", "unknown"];
+  const STARTUP_REASONS = ["timeout", "script_load", "module_import", "js_type_error", "js_reference_error", "js_syntax_error", "js_range_error", "js_security_error", "js_other_error", "unhandled_rejection", "unknown"];
+  const STARTUP_ASSETS = ["index", "app_bundle", "startup_mjs", "startup_engine", "startup_ui", "i18n", "styles", "config", "version", "build_update", "metrics", "resources", "external", "unknown"];
+  const STARTUP_PHASES = ["ttfb", "bundle", "engine", "i18n", "recovery", "interface", "runtime"];
+  const STARTUP_CACHE = ["cold", "warm", "mixed", "unknown"];
+  const STARTUP_NAV = ["navigate", "reload", "back_forward", "prerender", "unknown"];
+  const STARTUP_CONN = ["slow_2g", "2g", "3g", "4g", "offline", "unknown"];
+  const STARTUP_BROWSERS = ["chrome_lt93", "chrome_93_109", "chrome_110_129", "chrome_130_plus", "firefox_lt104", "firefox_104_plus", "safari_lt15_4", "safari_15_4_plus", "other"];
+  const STARTUP_STAGE_SET = new Set(STARTUP_STAGES);
+  const STARTUP_REASON_SET = new Set(STARTUP_REASONS);
+  const STARTUP_ASSET_SET = new Set(STARTUP_ASSETS);
+  const STARTUP_FAIL_PAIRS = STARTUP_STAGES.flatMap(stage => STARTUP_REASONS.map(reason => `${stage}:${reason}`));
+  const STARTUP_FAIL_PAIR_SET = new Set(STARTUP_FAIL_PAIRS);
   const DAY = 86400000;
   const HOUR = 3600000;
   const SAMPLE_MS = 5000;
@@ -259,6 +272,41 @@
     }
     return result;
   }
+  function cleanSimpleMeasure(value, includeHidden = false) {
+    const result = {};
+    for (const key of ["count", "total_ms", "max_ms", ...(includeHidden ? ["hidden_count"] : [])]) {
+      const cap = key === "count" || key === "hidden_count" ? MAX_COUNT : MAX_DURATION_MS;
+      if (integer(value?.[key], cap) && value[key] > 0) result[key] = value[key];
+    }
+    if (result.max_ms > (result.total_ms || 0)) delete result.max_ms;
+    return result;
+  }
+  function cleanStartupDiag(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    const result = {};
+    const okVisible = cleanSimpleMeasure(value.ok_visible);
+    if (Object.keys(okVisible).length) result.ok_visible = okVisible;
+    if (integer(value.ok_hidden, MAX_COUNT) && value.ok_hidden > 0) result.ok_hidden = value.ok_hidden;
+    const failed = cleanSimpleMeasure(value.failed, true);
+    if (Object.keys(failed).length) result.failed = failed;
+    const phases = {};
+    if (value.phases && typeof value.phases === "object" && !Array.isArray(value.phases)) {
+      for (const phase of STARTUP_PHASES) {
+        const measure = cleanSimpleMeasure(value.phases[phase]);
+        if (Object.keys(measure).length) phases[phase] = measure;
+      }
+    }
+    if (Object.keys(phases).length) result.phases = phases;
+    for (const [key, allowed] of [
+      ["cache", STARTUP_CACHE], ["nav", STARTUP_NAV], ["conn", STARTUP_CONN], ["browsers", STARTUP_BROWSERS],
+      ["fail_stages", STARTUP_STAGES], ["fail_reasons", STARTUP_REASONS], ["fail_assets", STARTUP_ASSETS],
+      ["fail_browsers", STARTUP_BROWSERS], ["fail_pairs", STARTUP_FAIL_PAIRS]
+    ]) {
+      const map = cleanMap(value[key], allowed);
+      if (Object.keys(map).length) result[key] = map;
+    }
+    return result;
+  }
   function cleanTotals(value = {}) {
     const totals = {};
     for (const key of ["visible_ms", "active_ms", "reloads"]) {
@@ -274,6 +322,8 @@
     }
     const startup = cleanMeasure(value.startup, true);
     if (Object.keys(startup).length) totals.startup = startup;
+    const startupDiag = cleanStartupDiag(value.startup_diag);
+    if (Object.keys(startupDiag).length) totals.startup_diag = startupDiag;
     const operations = {};
     for (const key of OPERATION_TIMES) {
       const measure = cleanMeasure(value.operations?.[key]);
@@ -535,18 +585,143 @@
     else if (phase === "close") recordAttempt(wire, body, "beacon", true, payload);
     return true;
   }
+  function browserBucket() {
+    const ua = String(scope.navigator?.userAgent || "");
+    const chrome = /(?:Chrome|CriOS)\/(\d+)/.exec(ua);
+    if (chrome) {
+      const major = Number(chrome[1]);
+      if (major < 93) return "chrome_lt93";
+      if (major < 110) return "chrome_93_109";
+      if (major < 130) return "chrome_110_129";
+      return "chrome_130_plus";
+    }
+    const firefox = /Firefox\/(\d+)/.exec(ua);
+    if (firefox) return Number(firefox[1]) < 104 ? "firefox_lt104" : "firefox_104_plus";
+    const safari = /Version\/(\d+)\.(\d+).*Safari\//.exec(ua);
+    if (safari) {
+      const major = Number(safari[1]), minor = Number(safari[2]);
+      return major < 15 || (major === 15 && minor < 4) ? "safari_lt15_4" : "safari_15_4_plus";
+    }
+    return "other";
+  }
+  function startupCacheBucket() {
+    try {
+      const entries = scope.performance?.getEntriesByType?.("resource") || [];
+      let seen = 0, cached = 0, transferred = 0;
+      for (const entry of entries) {
+        const name = String(entry?.name || "");
+        if (!/startup-engine\.js|startup-ui\.js|app\.bundle\.js|styles\.css|\/i18n\/[a-z]{2}\.js/.test(name)) continue;
+        if (!Number.isFinite(entry?.decodedBodySize) || entry.decodedBodySize <= 0) continue;
+        seen += 1;
+        if (entry.transferSize === 0) cached += 1;
+        else transferred += 1;
+      }
+      if (!seen) return "unknown";
+      if (cached === seen) return "warm";
+      if (transferred === seen) return "cold";
+      return "mixed";
+    } catch { return "unknown"; }
+  }
+  function startupNavBucket() {
+    return STARTUP_NAV.includes(navigationType) ? navigationType : "unknown";
+  }
+  function startupConnBucket() {
+    if (scope.navigator?.onLine === false) return "offline";
+    const eff = String(scope.navigator?.connection?.effectiveType || "").toLowerCase();
+    if (eff === "slow-2g") return "slow_2g";
+    if (eff === "2g" || eff === "3g" || eff === "4g") return eff;
+    return "unknown";
+  }
+  function isExtensionStartupEvent(event) {
+    const ext = /^(?:chrome|moz|ms-browser|safari(?:-web)?)-extension:\/\//i;
+    if (event?.type === "error" && ext.test(String(event?.filename || ""))) return true;
+    if (event?.type === "unhandledrejection") {
+      const stack = String(event?.reason?.stack || "");
+      const match = stack.match(/(?:chrome|moz|ms-browser|safari(?:-web)?)-extension:\/\/[^\s)]+/i);
+      if (match && !stack.includes(scope.location?.origin || "")) return true;
+    }
+    return false;
+  }
+  function recordSimpleMeasure(target, milliseconds, hidden = false) {
+    add(target, "count");
+    if (hidden) add(target, "hidden_count");
+    if (milliseconds > 0) {
+      add(target, "total_ms", milliseconds, MAX_DURATION_MS);
+      target.max_ms = Math.max(target.max_ms || 0, milliseconds);
+    }
+  }
+  function recordStartupPhases(diag, trace, readyMs) {
+    const marks = trace?.marks || {};
+    let ttfb = null;
+    try {
+      const nav = scope.performance?.getEntriesByType?.("navigation")?.[0];
+      if (nav && Number.isFinite(nav.responseStart) && Number.isFinite(nav.requestStart) && nav.responseStart >= nav.requestStart) {
+        ttfb = Math.round(nav.responseStart - nav.requestStart);
+      }
+    } catch {}
+    const span = (from, to) => (Number.isFinite(from) && Number.isFinite(to) && to >= from) ? Math.round(to - from) : null;
+    const htmlMs = Number.isFinite(marks.html_ms) ? marks.html_ms : null;
+    const bundleMs = span(htmlMs, marks.bundle_load_ms);
+    const engineMs = span(marks.start_ms, marks.engine_done_ms);
+    const i18nMs = span(marks.engine_done_ms, marks.i18n_done_ms);
+    const recoveryMs = span(marks.i18n_done_ms, marks.recovery_done_ms);
+    const uiEndMs = Number.isFinite(marks.runtime_init_start_ms)
+      ? marks.runtime_init_start_ms
+      : (Number.isFinite(marks.interface_done_ms) ? marks.interface_done_ms : marks.runtime_ready_ms);
+    const interfaceMs = span(marks.recovery_done_ms, uiEndMs);
+    const runtimeStartMs = Number.isFinite(marks.runtime_init_start_ms) ? marks.runtime_init_start_ms : marks.interface_done_ms;
+    const runtimeEndMs = Number.isFinite(marks.runtime_ready_ms) ? marks.runtime_ready_ms : readyMs;
+    const runtimeMs = span(runtimeStartMs, runtimeEndMs);
+    const entries = { ttfb, bundle: bundleMs, engine: engineMs, i18n: i18nMs, recovery: recoveryMs, interface: interfaceMs, runtime: runtimeMs };
+    for (const phase of STARTUP_PHASES) {
+      const duration = entries[phase];
+      if (duration === null || duration < 0 || duration > MAX_DURATION_MS) continue;
+      const phases = diag.phases ||= {};
+      recordSimpleMeasure(phases[phase] ||= {}, duration);
+    }
+  }
   function recordStartup(ok) {
     if (startupMeasured || surface !== "app") return;
     startupMeasured = true;
+    const trace = scope.__webMarsStartupTrace;
+    const hidden = trace?.hidden_ever === true || document.visibilityState !== "visible";
     const failureAt = scope.__webMarsStartupFailureAtMs;
     const measured = !ok && Number.isFinite(failureAt) ? failureAt : monotonic();
     const milliseconds = Math.max(0, Math.min(MAX_DURATION_MS, Math.round(measured)));
+    const browser = browserBucket();
     const stats = session.totals.startup ||= {};
     add(stats, "count");
-    if (!ok) add(stats, "failed");
-    else add(stats.bands ||= {}, STARTUP_BANDS[Math.min(8, Math.floor(milliseconds / 1000))]);
-    add(stats, "total_ms", milliseconds, MAX_DURATION_MS);
-    stats.max_ms = Math.max(stats.max_ms || 0, milliseconds);
+    if (!ok) {
+      add(stats, "failed");
+    } else if (!hidden) {
+      add(stats.bands ||= {}, STARTUP_BANDS[Math.min(8, Math.floor(milliseconds / 1000))]);
+      add(stats, "total_ms", milliseconds, MAX_DURATION_MS);
+      stats.max_ms = Math.max(stats.max_ms || 0, milliseconds);
+    }
+    const diag = session.totals.startup_diag ||= {};
+    add(diag.cache ||= {}, startupCacheBucket());
+    add(diag.nav ||= {}, startupNavBucket());
+    add(diag.conn ||= {}, startupConnBucket());
+    add(diag.browsers ||= {}, browser);
+    if (ok) {
+      if (hidden) add(diag, "ok_hidden");
+      else {
+        recordSimpleMeasure(diag.ok_visible ||= {}, milliseconds);
+        recordStartupPhases(diag, trace, milliseconds);
+      }
+    } else {
+      recordSimpleMeasure(diag.failed ||= {}, milliseconds, hidden);
+      const failure = trace?.failure || {};
+      const stage = STARTUP_STAGE_SET.has(failure.stage) ? failure.stage : (STARTUP_STAGE_SET.has(trace?.stage) ? trace.stage : "unknown");
+      const reason = STARTUP_REASON_SET.has(failure.reason) ? failure.reason : "unknown";
+      const asset = STARTUP_ASSET_SET.has(failure.asset) ? failure.asset : "unknown";
+      const pair = `${stage}:${reason}`;
+      add(diag.fail_stages ||= {}, stage);
+      add(diag.fail_reasons ||= {}, reason);
+      add(diag.fail_assets ||= {}, asset);
+      add(diag.fail_browsers ||= {}, browser);
+      if (STARTUP_FAIL_PAIR_SET.has(pair)) add(diag.fail_pairs ||= {}, pair);
+    }
     save();
   }
   let observing = false;
@@ -712,8 +887,9 @@
     if (event.detail.ok) markReady();
     else startupFailure();
   });
-  function startupFailure() {
+  function startupFailure(event) {
     if (surface !== "app" || documentReady) return;
+    if (isExtensionStartupEvent(event)) return;
     startupFailed = true;
     scriptsReady = false;
     scope.__webMarsStartupFailed = true;

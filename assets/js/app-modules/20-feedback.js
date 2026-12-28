@@ -104,16 +104,20 @@
               }
               data.append("project", blob, "webmars-project.json");
             }
+            const uploadTimeout = typeof AbortController === "function" ? new AbortController() : null;
+            const uploadTimer = uploadTimeout ? setTimeout(() => uploadTimeout.abort(), 25000) : null;
             try {
               const response = await scope.fetch(endpoint(), {
                 method: "POST", credentials: "omit", redirect: "error",
-                body: data, signal: AbortSignal.timeout(25000)
+                body: data, signal: uploadTimeout?.signal
               });
               if (response.status !== 204) throw new Error("Delivery failed");
               return { result: { ok: true, value: true } };
             } catch {
               form.setMessage(translate("Could not send feedback. Please try again."), "error");
               return { close: false };
+            } finally {
+              if (uploadTimer !== null) clearTimeout(uploadTimer);
             }
           }
         }, { windowIdPrefix: "window-feedback" }).then(result => {
@@ -129,9 +133,11 @@
       if (shown || checking || editing || document.visibilityState !== "visible" || Date.now() < nextCheck) return;
       checking = true;
       nextCheck = Date.now() + minute;
+      const checkTimeout = typeof AbortController === "function" ? new AbortController() : null;
+      const checkTimer = checkTimeout ? setTimeout(() => checkTimeout.abort(), 3000) : null;
       try {
         const response = await scope.fetch(endpoint(), {
-          credentials: "omit", redirect: "error", signal: AbortSignal.timeout(3000)
+          credentials: "omit", redirect: "error", signal: checkTimeout?.signal
         });
         if (!(await isFeedbackEnabledResponse(response)) || shown || document.visibilityState !== "visible") return;
         nudge = document.createElement("aside");
@@ -154,7 +160,10 @@
         shown = true;
         try { scope.sessionStorage.setItem(storageKey, "1"); } catch {}
       } catch { /* Feedback is optional on static installations. */ }
-      finally { checking = false; }
+      finally {
+        if (checkTimer !== null) clearTimeout(checkTimer);
+        checking = false;
+      }
     }
 
     const gate = createGate(() => { void prompt(); });

@@ -1878,14 +1878,14 @@ class MarsEngine {
 
     this.pc = state.p >>> 0;
     this.steps = normalizeStepCount(state.s);
-    if (Object.hasOwn(state, "h")) this.halted = state.h === true;
+    if (Object.prototype.hasOwnProperty.call(state, "h")) this.halted = state.h === true;
     this.applyUndoPairs(this.registers, state.r);
     this.applyUndoPairs(this.cop0Registers, state.c0);
     this.applyUndoPairs(this.cop1Registers, state.c1);
     this.applyUndoPairs(this.fpuConditionFlags, state.ff);
-    if (Object.hasOwn(state, "fc")) this.fpuControlStatus = clamp32(state.fc);
-    if (Object.hasOwn(state, "hp")) this.heapPointer = state.hp >>> 0;
-    if (Object.hasOwn(state, "xi")) this.pendingExternalInterrupt = state.xi | 0;
+    if (Object.prototype.hasOwnProperty.call(state, "fc")) this.fpuControlStatus = clamp32(state.fc);
+    if (Object.prototype.hasOwnProperty.call(state, "hp")) this.heapPointer = state.hp >>> 0;
+    if (Object.prototype.hasOwnProperty.call(state, "xi")) this.pendingExternalInterrupt = state.xi | 0;
     this.activeHistoryJournal = null;
     this.activeRuntimeMemoryAccesses = null;
 
@@ -1917,7 +1917,7 @@ class MarsEngine {
       });
     }
 
-    if (Object.hasOwn(state, "si")) this.stdinClosed = state.si === true;
+    if (Object.prototype.hasOwnProperty.call(state, "si")) this.stdinClosed = state.si === true;
     if (Number.isSafeInteger(state.ar)) {
       this.argsRegistry.length = Math.max(0, Math.min(this.argsRegistry.length, state.ar));
     }
@@ -1932,8 +1932,8 @@ class MarsEngine {
         if (restored) this.imageHandles.set(handle, restored);
       });
     }
-    if (Object.hasOwn(state, "ni")) this.nextImageHandleId = Math.max(1, Number(state.ni) | 0);
-    if (Object.hasOwn(state, "bc")) {
+    if (Object.prototype.hasOwnProperty.call(state, "ni")) this.nextImageHandleId = Math.max(1, Number(state.ni) | 0);
+    if (Object.prototype.hasOwnProperty.call(state, "bc")) {
       this.bitmapMmioConfig = cloneBitmapMmioConfig(state.bc);
     }
 
@@ -1953,7 +1953,7 @@ class MarsEngine {
       dirtyWords.forEach((baseAddress) => this.syncWordCache(baseAddress));
     }
     state.zeroTextWords?.forEach((present, address) => this.setZeroTextWordPresent(address, present));
-    if (Object.hasOwn(state, "hm")) {
+    if (Object.prototype.hasOwnProperty.call(state, "hm")) {
       const restoredHeapMappedBytes = Number(state.hm);
       this.reservedHeapMappedBytes = Math.max(0, Math.min(
         this.memoryBytes.size,
@@ -1962,17 +1962,17 @@ class MarsEngine {
       ));
     }
 
-    if (Object.hasOwn(state, "db")) {
+    if (Object.prototype.hasOwnProperty.call(state, "db")) {
       this.delayedBranchTarget = state.db == null ? null : (state.db >>> 0);
     }
-    if (Object.hasOwn(state, "da")) {
+    if (Object.prototype.hasOwnProperty.call(state, "da")) {
       this.delayedBranchAddress = state.da == null ? null : (state.da >>> 0);
     }
-    if (Object.hasOwn(state, "ll")) {
+    if (Object.prototype.hasOwnProperty.call(state, "ll")) {
       this.llReservationAddress = state.ll == null ? null : (state.ll >>> 0);
     }
     this.breakpointResumeAddress = null;
-    if (Object.hasOwn(state, "mw")) {
+    if (Object.prototype.hasOwnProperty.call(state, "mw")) {
       this.lastMemoryWriteAddress = state.mw == null ? null : (state.mw >>> 0);
     }
     return true;
@@ -1985,7 +1985,7 @@ class MarsEngine {
   importRuntimeState(snapshot = {}, options = {}) {
     const state = mipsRuntimeState.prepareImport(snapshot, options, this);
     if (!state) return false;
-    if (Object.hasOwn(snapshot, "virtualFileSystem")
+    if (Object.prototype.hasOwnProperty.call(snapshot, "virtualFileSystem")
         && !this.isImportedVirtualFileSystemWithinStorageLimit(snapshot.virtualFileSystem)) return false;
     const heapLimit = heapAddressLimit(state.memoryMap, state.stackPointer);
     if (state.heapPointer < state.heapBase || state.heapPointer > heapLimit) {
@@ -2000,7 +2000,7 @@ class MarsEngine {
     let bitmapMmioConfig;
     try {
       resources = mipsRuntimeState.prepareResources(snapshot, state, this);
-      bitmapMmioConfig = Object.hasOwn(snapshot, "bitmapMmioConfig")
+      bitmapMmioConfig = Object.prototype.hasOwnProperty.call(snapshot, "bitmapMmioConfig")
         ? normalizeBitmapMmioConfig(snapshot.bitmapMmioConfig, state.memoryMap)
         : null;
     } catch {
@@ -2049,7 +2049,7 @@ class MarsEngine {
     this.randomStreams = resources.randomStreams;
     this.openFiles = resources.openFiles;
     if (resources.virtualFileSystem) this.virtualFileSystem = resources.virtualFileSystem;
-    this.stdinClosed = Object.hasOwn(snapshot, "stdinClosed") && snapshot.stdinClosed === true;
+    this.stdinClosed = Object.prototype.hasOwnProperty.call(snapshot, "stdinClosed") && snapshot.stdinClosed === true;
     this.argsRegistry = resources.argsRegistry;
     this.lastProgramArguments = resources.lastProgramArguments;
     this.imageHandles = resources.imageHandles;
@@ -2061,7 +2061,7 @@ class MarsEngine {
         snapshot.breakpoints.map((address) => Number(address) >>> 0)
       );
     }
-    if (!state.preserveBreakpoints && Object.hasOwn(snapshot, "breakpointsEnabled")) {
+    if (!state.preserveBreakpoints && Object.prototype.hasOwnProperty.call(snapshot, "breakpointsEnabled")) {
       this.breakpointsEnabled = snapshot.breakpointsEnabled !== false;
     }
 
@@ -7216,7 +7216,7 @@ class MarsEngine {
       return null;
     }
 
-    if (Object.hasOwn(REGISTER_ALIASES, normalized)) {
+    if (Object.prototype.hasOwnProperty.call(REGISTER_ALIASES, normalized)) {
       return REGISTER_ALIASES[normalized];
     }
 

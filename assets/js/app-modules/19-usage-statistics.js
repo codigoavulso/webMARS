@@ -15,6 +15,11 @@
   const STARTUP_BANDS = [["under_1s", "Under 1 second"], ["1_to_2s", "1 to under 2 seconds"], ["2_to_3s", "2 to under 3 seconds"],
     ["3_to_4s", "3 to under 4 seconds"], ["4_to_5s", "4 to under 5 seconds"], ["5_to_6s", "5 to under 6 seconds"],
     ["6_to_7s", "6 to under 7 seconds"], ["7_to_8s", "7 to under 8 seconds"], ["8s_or_more", "8 seconds or more"]];
+  const STARTUP_PHASE_LABELS = { ttfb: "Server response (TTFB)", bundle: "Bundle download", engine: "Engine load", i18n: "Language catalog", recovery: "Project recovery", interface: "Interface load", runtime: "Runtime init" };
+  const STARTUP_STAGE_LABELS = { pre_bundle: "Pre-bundle", bundle: "Bundle download", engine: "Engine load", i18n: "Language catalog", recovery: "Project recovery", interface: "Interface load", runtime: "Runtime init", unknown: "Unknown" };
+  const STARTUP_REASON_LABELS = { timeout: "Timeout", script_load: "Script load error", module_import: "Module import error", js_type_error: "TypeError", js_reference_error: "ReferenceError", js_syntax_error: "SyntaxError", js_range_error: "RangeError", js_security_error: "SecurityError", js_other_error: "Runtime error", unhandled_rejection: "Unhandled rejection", unknown: "Unknown" };
+  const STARTUP_BROWSER_LABELS = { chrome_lt93: "Chrome < 93", chrome_93_109: "Chrome 93-109", chrome_110_129: "Chrome 110-129", chrome_130_plus: "Chrome 130+", firefox_lt104: "Firefox < 104", firefox_104_plus: "Firefox 104+", safari_lt15_4: "Safari < 15.4", safari_15_4_plus: "Safari 15.4+", other: "Other" };
+  const STARTUP_CONTEXT_LABELS = { cold: "Cold", warm: "Warm", mixed: "Mixed", navigate: "Navigate", reload: "Reload", back_forward: "Back/Forward", prerender: "Prerender", offline: "Offline", slow_2g: "Slow 2G", "2g": "2G", "3g": "3G", "4g": "4G", unknown: "Unknown" };
   const ERROR_DETAILS = {
     include: "Include files", lexical: "Lexical analysis", syntax: "Syntax", semantic: "Semantic analysis",
     subset: "Language subset", entry_point: "Entry point", codegen: "Code generation", internal: "Internal error",
@@ -114,7 +119,7 @@
       <p data-stat-role="chart-help" class="usage-stats-note" aria-live="polite"></p><details><summary data-stat-label="Show values"></summary><div class="usage-stats-table-wrap" data-stat-role="trend-table"></div></details></section>
       ${panel("Observed results", "overview-totals")}${panel("Collection reports", "collection")}</section>
       <section data-stat-view="analysis" id="usage-stats-analysis" role="tabpanel" hidden>${panel("Languages", "analysis-language")}${panel("Input devices", "analysis-device")}${panel("Sources", "analysis-source")}${panel("Traffic classification", "analysis-classification")}</section>
-      <section data-stat-view="diagnostics" id="usage-stats-diagnostics" role="tabpanel" hidden>${panel("App startup", "diagnostic-startup", "diagnostic-startup-bands")}${panel("Operation duration", "diagnostic-operations")}${panel("Detailed errors", "diagnostic-errors")}${panel("Automatic updates", "diagnostic-updates")}</section>
+      <section data-stat-view="diagnostics" id="usage-stats-diagnostics" role="tabpanel" hidden>${panel("App startup", "diagnostic-startup", "diagnostic-startup-bands")}<p class="usage-stats-note" data-stat-role="diagnostic-startup-note"></p>${panel("Startup phase timing", "diagnostic-startup-phases")}${panel("Startup failure causes", "diagnostic-startup-failures")}${panel("Startup context", "diagnostic-startup-context")}${panel("Operation duration", "diagnostic-operations")}${panel("Detailed errors", "diagnostic-errors")}${panel("Automatic updates", "diagnostic-updates")}</section>
       <section data-stat-view="resources" id="usage-stats-resources" role="tabpanel" hidden>${panel("Tools", "resources-tools")}${panel("Features", "resources-features")}${panel("Examples", "resources-examples")}${panel("Visible window time", "resources-windows")}</section>
       <section data-stat-view="builds" id="usage-stats-builds" role="tabpanel" hidden>${panel("Builds", "builds-table")}</section>
       <section data-stat-view="manual" id="usage-stats-manual" role="tabpanel" hidden>${panel("Manual", "manual-totals")}${panel("Part", "manual-parts")}</section>
@@ -208,9 +213,40 @@
     }
     function renderDiagnostics(data) {
       const diagnostics = data?.diagnostics || {}, startup = diagnostics.startup || {}, updates = diagnostics.updates || {};
-      renderTable(field("diagnostic-startup"), ["Measure", "Count", "Mean", "Maximum"], [[translate("App startup"), count(startup.count), milliseconds(startup.mean_ms), milliseconds(startup.max_ms)], [translate("Startup failed"), count(startup.failures), "—", "—"]]);
+      const okVisible = startup.ok_visible || null, failedDetail = startup.failed_detail || null;
+      const summaryRows = [
+        [translate("App startup"), count(startup.count), milliseconds(startup.mean_ms), milliseconds(startup.max_ms)],
+        [translate("Startup failed"), count(startup.failures), failedDetail?.count ? milliseconds(failedDetail.mean_ms) : "—", failedDetail?.count ? milliseconds(failedDetail.max_ms) : "—"]
+      ];
+      if (okVisible?.count) {
+        summaryRows.push([translate("App startup (visible tab)"), count(okVisible.count), milliseconds(okVisible.mean_ms), milliseconds(okVisible.max_ms)]);
+        summaryRows.push([translate("Startup p50 / p95"), count(okVisible.count), milliseconds(okVisible.p50_ms), milliseconds(okVisible.p95_ms)]);
+      }
+      if (startup.ok_hidden) summaryRows.push([translate("App startup (hidden tab)"), count(startup.ok_hidden), "—", "—"]);
+      if (startup.delayed_reports) summaryRows.push([translate("Delayed startup reports"), count(startup.delayed_reports), "—", "—"]);
+      renderTable(field("diagnostic-startup"), ["Measure", "Count", "Mean", "Maximum"], summaryRows);
+      const noteEl = field("diagnostic-startup-note");
+      if (noteEl) noteEl.textContent = startup.delayed_reports ? translate("Delayed reports started earlier: {count}", { count: count(startup.delayed_reports) }) : "";
       const bands = new Map((startup.bands || []).map(row => [row.key, row]));
       renderTable(field("diagnostic-startup-bands"), ["Measure", "Sessions", "Count"], STARTUP_BANDS.map(([key, label]) => [translate(label), count(bands.get(key)?.sessions), count(bands.get(key)?.count)]));
+      const phaseRows = (startup.phases || []).map(row => [translate(STARTUP_PHASE_LABELS[row.key] || row.key), count(row.count), milliseconds(row.mean_ms), milliseconds(row.max_ms)]);
+      if (field("diagnostic-startup-phases")) renderTable(field("diagnostic-startup-phases"), ["Measure", "Count", "Mean", "Maximum"], phaseRows);
+      const failureRows = [
+        ...(startup.fail_pairs || []).map(row => {
+          const [stage, reason] = String(row.key).split(":");
+          return [`${translate(STARTUP_STAGE_LABELS[stage] || stage)} · ${translate(STARTUP_REASON_LABELS[reason] || reason)}`, count(row.count), count(row.sessions)];
+        }),
+        ...(startup.fail_assets || []).map(row => [`${translate("File")}: ${row.key}`, count(row.count), count(row.sessions)]),
+        ...(startup.fail_browsers || []).map(row => [`${translate("Browser")}: ${translate(STARTUP_BROWSER_LABELS[row.key] || row.key)}`, count(row.count), count(row.sessions)])
+      ];
+      if (field("diagnostic-startup-failures")) renderTable(field("diagnostic-startup-failures"), ["Measure", "Count", "Sessions"], failureRows);
+      const contextRows = [
+        ...(startup.cache || []).map(row => [`${translate("Cache")}: ${translate(STARTUP_CONTEXT_LABELS[row.key] || row.key)}`, count(row.count), count(row.sessions)]),
+        ...(startup.conn || []).map(row => [`${translate("Connection")}: ${translate(STARTUP_CONTEXT_LABELS[row.key] || row.key)}`, count(row.count), count(row.sessions)]),
+        ...(startup.nav || []).map(row => [`${translate("Navigation")}: ${translate(STARTUP_CONTEXT_LABELS[row.key] || row.key)}`, count(row.count), count(row.sessions)]),
+        ...(startup.browsers || []).map(row => [`${translate("Browser")}: ${translate(STARTUP_BROWSER_LABELS[row.key] || row.key)}`, count(row.count), count(row.sessions)])
+      ];
+      if (field("diagnostic-startup-context")) renderTable(field("diagnostic-startup-context"), ["Measure", "Count", "Sessions"], contextRows);
       renderTable(field("diagnostic-operations"), ["Action", "Count", "Mean", "Maximum"], (diagnostics.operations || []).map(row => [diagnosticLabel(row.key), count(row.count), milliseconds(row.mean_ms), milliseconds(row.max_ms)]));
       renderTable(field("diagnostic-errors"), ["Measure", "Count", "Sessions"], (diagnostics.errors || []).map(row => [diagnosticLabel(row.key), count(row.count), count(row.sessions)]));
       renderTable(field("diagnostic-updates"), ["Measure", "Count"], [[translate("Update reloads requested"), count(updates.attempted)], [translate("Updates confirmed"), count(updates.completed)]]);
@@ -248,7 +284,35 @@
         else if (state.activeTab === "cloud") renderCloud();
       } finally { recordClientProcess("client_render", started, { window: data?.window, audience: data?.audience }); }
     }
-    const requestOptions = (signal, timeout) => ({ credentials: "include", mode: "cors", referrerPolicy: "no-referrer", cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]) });
+    function requestOptions(signal, timeout) {
+      let controller = null;
+      let timer = null;
+      let onAbort = null;
+      if (typeof AbortController === "function") {
+        controller = new AbortController();
+        if (signal?.aborted) controller.abort();
+        else if (signal && typeof signal.addEventListener === "function") {
+          onAbort = () => controller.abort();
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+        timer = setTimeout(() => controller.abort(), timeout);
+      }
+      const options = {
+        credentials: "include", mode: "cors", referrerPolicy: "no-referrer", cache: "no-store", redirect: "error",
+        ...(controller ? { signal: controller.signal } : {})
+      };
+      options._cleanup = () => {
+        if (timer !== null) clearTimeout(timer);
+        if (onAbort && signal && typeof signal.removeEventListener === "function") signal.removeEventListener("abort", onAbort);
+      };
+      return options;
+    }
+    const fetchWithOptions = async (url, signal, timeout) => {
+      const options = requestOptions(signal, timeout);
+      const cleanup = options._cleanup;
+      delete options._cleanup;
+      try { return await scope.fetch(url, options); } finally { cleanup(); }
+    };
     const statisticsEndpoint = () => statisticsUrl(scope, getApi());
     function checkAccess(response) {
       if (response.status === 401 || response.status === 403) {
@@ -267,7 +331,7 @@
       if (state.cloudPending && !force) return;
       stopCloud(); const request = ++state.cloudRequest; state.cloudController = new AbortController(); state.cloudPending = true; renderCloud();
       try { const api = new URL(getApi(), scope.location.origin); if (api.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(api.hostname)) return; api.pathname = api.pathname.replace(/\/$/, "") + "/statistics"; api.searchParams.set("window", period); api.searchParams.set("context", audience);
-        const response = await scope.fetch(api.href, requestOptions(state.cloudController.signal, 3000)); checkAccess(response); if (!response.ok) return;
+        const response = await fetchWithOptions(api.href, state.cloudController.signal, 3000); checkAccess(response); if (!response.ok) return;
         const readBoundedResponseText = scope.WebMarsModules?.httpResponse?.readBoundedResponseText;
         if (typeof readBoundedResponseText !== "function") throw new Error("Bounded HTTP response reader is unavailable.");
         const rawText = await readBoundedResponseText(response); const data = rawText ? JSON.parse(rawText) : null;
@@ -283,7 +347,7 @@
       state.cloudData = cloudCache.get(period, audience)?.data || null; state.loading = !cacheHit; state.error = false; let outcome = "ok";
       render();
       try { if (cacheHit) return; const endpoint = statisticsEndpoint(); endpoint.searchParams.set("window", period); endpoint.searchParams.set("audience", audience); endpoint.searchParams.set("part", "sessions");
-        const response = await scope.fetch(endpoint.href, requestOptions(state.controller.signal, 15000)); checkAccess(response); if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const response = await fetchWithOptions(endpoint.href, state.controller.signal, 15000); checkAccess(response); if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const readBoundedResponseText = scope.WebMarsModules?.httpResponse?.readBoundedResponseText;
         if (typeof readBoundedResponseText !== "function") throw new Error("Bounded HTTP response reader is unavailable.");
         const rawText = await readBoundedResponseText(response); const data = rawText ? JSON.parse(rawText) : null; if (request !== state.request) return;
@@ -304,7 +368,7 @@
         endpoint.searchParams.set("window", "60m");
         endpoint.searchParams.set("part", "processing");
         if (earlier) endpoint.searchParams.set("before", state.processingData.history.next_before);
-        const response = await scope.fetch(endpoint.href, requestOptions(state.processingController.signal, 5000));
+        const response = await fetchWithOptions(endpoint.href, state.processingController.signal, 5000);
         checkAccess(response);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const readBoundedResponseText = scope.WebMarsModules?.httpResponse?.readBoundedResponseText;

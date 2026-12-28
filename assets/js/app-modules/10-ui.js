@@ -3173,10 +3173,10 @@ function createWindowManager(refs) {
     const wasStacked = isStackedMode();
     if (!wasStacked && nextLayoutMode !== "desktop") {
       const focusedPanel = document.activeElement?.closest(".mobile-panel-window:not(.window-hidden)");
-      const openDialog = [...windows.values()]
+      const openDialogs = [...windows.values()]
         .filter((entry) => entry.element.classList.contains("dialog-window") && !isHiddenEntry(entry))
-        .sort((a, b) => Number.parseInt(a.element.style.zIndex || "0", 10) - Number.parseInt(b.element.style.zIndex || "0", 10))
-        .at(-1);
+        .sort((a, b) => Number.parseInt(a.element.style.zIndex || "0", 10) - Number.parseInt(b.element.style.zIndex || "0", 10));
+      const openDialog = openDialogs[openDialogs.length - 1];
       if (openDialog) {
         const returnPanelId = focusedPanel && focusedPanel.id !== openDialog.id ? focusedPanel.id : mobileActivePanelId;
         if (!mobileDialogReturnPanels.has(openDialog.id)) mobileDialogReturnPanels.set(openDialog.id, returnPanelId);

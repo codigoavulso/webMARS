@@ -168,14 +168,14 @@
     function translatedComment(comment, catalog) {
       const text = comment.trim();
       const key = catalog.ids ? catalog.ids[text] : text;
-      if (!key || !Object.hasOwn(catalog.translations, key)) return comment;
+      if (!key || !Object.prototype.hasOwnProperty.call(catalog.translations, key)) return comment;
       const translation = catalog.translations[key];
       if (typeof translation !== "string" || !translation.trim() || /[\r\n\u2028\u2029]/.test(translation)) return comment;
       return comment.replace(/\S(?:[\s\S]*\S)?/, () => translation);
     }
 
     function runtimeLiteral(original, key, strings) {
-      if (!strings || !Object.hasOwn(strings, key)) return original;
+      if (!strings || !Object.prototype.hasOwnProperty.call(strings, key)) return original;
       const value = strings[key];
       // Translation values are single source-literal bodies. They cannot close
       // the enclosing quote, introduce control bytes, or change a printf argument.
@@ -243,7 +243,7 @@
         example.localizedStrings && language
           ? loadSharedCatalog(`./examples/${language}/runtime-strings.json`).then(catalog => {
             const strings = catalog[example.id];
-            if (!Object.hasOwn(catalog, example.id) || !strings || typeof strings !== "object" || Array.isArray(strings)) {
+            if (!Object.prototype.hasOwnProperty.call(catalog, example.id) || !strings || typeof strings !== "object" || Array.isArray(strings)) {
               throw new Error("Missing example strings: " + example.id);
             }
             return Object.keys(strings).length ? strings : null;

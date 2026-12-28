@@ -186,18 +186,21 @@ function loadClassicScript(scope, document, path) {
     script.src = src;
     script.async = false;
     let timer;
-    function settle(loaded) {
+    function settle(loaded, reason = "script_load") {
       if (timer !== undefined) scope.clearTimeout(timer);
       script.onload = script.onerror = null;
       if (loaded) resolve();
       else {
         script.remove();
-        reject(`./${path}`);
+        const failed = new Error(`./${path}`);
+        failed.failedModule = `./${path}`;
+        failed.startupReason = reason;
+        reject(failed);
       }
     }
     script.onload = () => settle(true);
-    script.onerror = () => settle(false);
-    timer = scope.setTimeout(script.onerror, SCRIPT_LOAD_TIMEOUT_MS);
+    script.onerror = () => settle(false, "script_load");
+    timer = scope.setTimeout(() => settle(false, "timeout"), SCRIPT_LOAD_TIMEOUT_MS);
     document.head.appendChild(script);
   });
 }
@@ -241,15 +244,16 @@ function dispatch(scope, name, detail) {
   }
 }
 
-export function reportStartupFailure(scope, document, failedModule) {
+export function reportStartupFailure(scope, document, failedModule, meta = {}) {
   scope.console.error(`[mars-web] Failed to load module: ${failedModule}`);
   const message = document.createElement("pre");
   message.textContent = `MARS web loader error: failed to load ${failedModule}`;
   message.style.color = "#8b0000";
   message.style.padding = "8px";
   (document.querySelector("#app") || document.body).appendChild(message);
-  dispatch(scope, "webmars:startup-failed", { failedModule });
-  dispatch(scope, "webmars:scripts-loaded", { ok: false, failedModule });
+  const detail = { failedModule, ...(meta.stage ? { stage: meta.stage } : {}), ...(meta.reason ? { reason: meta.reason } : {}) };
+  dispatch(scope, "webmars:startup-failed", detail);
+  dispatch(scope, "webmars:scripts-loaded", { ok: false, ...detail });
 }
 
 export async function startWebMars(scope, document) {
@@ -281,13 +285,26 @@ export async function startWebMars(scope, document) {
   });
   registry.startup = { uiUsable, resources, loadCompiler, loadScript };
 
+  const traceNow = () => (typeof scope.performance?.now === "function" ? Math.round(scope.performance.now()) : null);
+  const trace = scope.__webMarsStartupTrace;
+  const setTrace = (stage, mark) => {
+    if (!trace || typeof trace !== "object") return;
+    if (stage) trace.stage = stage;
+    const at = traceNow();
+    if (mark && at !== null && trace.marks && typeof trace.marks === "object") trace.marks[mark] = at;
+  };
+  let activeStage = "engine";
   try {
+    setTrace("engine", "start_ms");
     dispatch(scope, "webmars:startup-stage", { stage: "engine" });
     for (const path of stagePaths(startupStages.engine)) await loadScript(path);
+    setTrace("recovery", "engine_done_ms");
     const repository = scope.WebMarsProjectRepository;
     const pendingRecovery = repository?.recoverStartupLibrary();
     const recovery = pendingRecovery && resolveProjectRecovery(scope, pendingRecovery);
 
+    activeStage = "i18n";
+    setTrace("i18n");
     dispatch(scope, "webmars:startup-stage", { stage: "interface" });
     const i18n = scope.WebMarsI18n;
     if (!packaged) await loadScript(englishCatalogPath);
@@ -302,15 +319,26 @@ export async function startWebMars(scope, document) {
       preload.href = scriptUrl(scope, startupStages.interface.bundle);
       document.head.appendChild(preload);
     }
-    if (!hasLanguage) await waitForActiveLanguage(scope, i18n, language);
+    if (!hasLanguage) {
+      activeStage = "i18n";
+      await waitForActiveLanguage(scope, i18n, language);
+    }
+    setTrace("recovery", "i18n_done_ms");
     // The runtime consumes this recovery result synchronously while seeding
     // project state. The head preloads let its bundle download in parallel
     // without starting writable state from an unverified empty catalogue.
+    activeStage = "recovery";
     if (repository) registry.startup.projectLibraryRecovery = recovery ? await recovery : { hadValidLocal: true };
+    activeStage = "interface";
+    setTrace("interface", "recovery_done_ms");
     for (const path of stagePaths(startupStages.interface)) await loadScript(path);
+    setTrace("runtime", "interface_done_ms");
   } catch (error) {
-    const failedModule = typeof error === "string" ? error : String(error?.message || error);
-    reportStartupFailure(scope, document, failedModule);
+    const failedModule = typeof error === "string"
+      ? error
+      : String(error?.failedModule || error?.message || error);
+    const reason = typeof error?.startupReason === "string" ? error.startupReason : "script_load";
+    reportStartupFailure(scope, document, failedModule, { stage: activeStage, reason });
     return;
   }
   scope.__marsWebAppBootstrapped = true;
