@@ -197,4 +197,17 @@ test("E2EE ECDH P-256 + HKDF-SHA-256 + AES-256-GCM and optional 4-digit PIN laye
   await assert.rejects(() => api.encryptMessageEnvelope({
     senderId: 1, recipientId: 2, senderKeyPair: alice, recipientPublicJwk: bob.publicJwk, plaintext: "x", pin: "12ab"
   }));
+
+  // Standalone PIN-only encrypted envelope works even when recipient has not published an E2EE key yet
+  const pinOnlyEnv = await api.encryptPinOnlyEnvelope({
+    senderId: 1, recipientId: 2, plaintext: "Combinado por fora!", pin: "4321"
+  });
+  assert.equal(pinOnlyEnv.pinOnly, true);
+  assert.equal(JSON.stringify(pinOnlyEnv).includes("Combinado por fora!"), false);
+  const pinOnlyLocked = await api.decryptMessageEnvelope({
+    envelope: pinOnlyEnv, myUserId: 2, myKeyPair: null, senderId: 1, recipientId: 2
+  });
+  assert.equal(pinOnlyLocked.pinLocked, true);
+  assert.equal(await api.unlockPinPayload({ ...pinOnlyLocked, pin: "4321" }), "Combinado por fora!");
+  await assert.rejects(() => api.unlockPinPayload({ ...pinOnlyLocked, pin: "1111" }));
 });

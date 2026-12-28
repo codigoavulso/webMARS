@@ -233,12 +233,50 @@
     };
   }
 
+  async function encryptPinOnlyEnvelope({ senderId, recipientId, plaintext, pin }) {
+    const subtle = getSubtleCrypto();
+    if (!subtle) throw new Error("Web Crypto API is unavailable in this browser.");
+    if (!isValidPin(pin)) throw new Error("PIN must be exactly 4 digits.");
+    const pinSalt = getRandomValues(new Uint8Array(16));
+    const pinIv = getRandomValues(new Uint8Array(12));
+    const pinKey = await derivePinAesKey(String(pin).trim(), pinSalt);
+    const pinAad = encoder.encode(`webmars-pin-v1:${senderId}:${recipientId}`);
+    const pinCipher = await subtle.encrypt(
+      { name: "AES-GCM", iv: pinIv, additionalData: pinAad },
+      pinKey,
+      encoder.encode(String(plaintext ?? ""))
+    );
+    return {
+      v: E2EE_VERSION,
+      alg: "PBKDF2-SHA256+AES-256-GCM",
+      pinOnly: true,
+      pinLocked: true,
+      ct: bytesToBase64(new Uint8Array(pinCipher)),
+      pin: {
+        kdf: "PBKDF2-SHA256",
+        iter: PIN_PBKDF2_ITERATIONS,
+        salt: bytesToBase64(pinSalt),
+        iv: bytesToBase64(pinIv)
+      }
+    };
+  }
+
   async function decryptMessageEnvelope({
     envelope, myUserId, myKeyPair, senderId, recipientId
   }) {
     const data = typeof envelope === "string" ? JSON.parse(envelope) : envelope;
     if (!data || typeof data !== "object" || data.v !== E2EE_VERSION) {
       throw new Error("Unsupported encrypted message format.");
+    }
+    if (data.pinOnly === true) {
+      return {
+        pinLocked: true,
+        pinOnly: true,
+        innerCipherBytes: base64ToBytes(data.ct),
+        pinMeta: data.pin,
+        senderId,
+        recipientId
+      };
     }
     const isSender = Number(myUserId) === Number(senderId);
     const peerPub = isSender ? data.recipientPub : data.senderPub;
@@ -1014,6 +1052,16 @@
         return { text: "", e2ee: true, locked: true, pinData: cached };
       }
       if (!myKeyPair || !me?.id) {
+        try {
+          const parsed = JSON.parse(msg.encryptedBody);
+          if (parsed?.pinOnly === true) {
+            const res = await decryptMessageEnvelope({
+              envelope: parsed, myUserId: me?.id || 0, myKeyPair: null, senderId: msg.senderId, recipientId: msg.recipientId
+            });
+            decryptedCache.set(msg.id, res);
+            return { text: "", e2ee: true, locked: true, pinData: res };
+          }
+        } catch {}
         return { text: t("Encrypted message (key unavailable on this device)."), e2ee: true, locked: false, undecryptable: true };
       }
       try {
@@ -1454,10 +1502,6 @@
 
       let pinToUse = null;
       if (pinLockOutgoing) {
-        if (!myKeyPair || !peerPublicKey?.publicKeyJwk) {
-          setStatus(t("PIN protection requires end-to-end encryption (recipient must open Messages first)."), "error");
-          return;
-        }
         pinToUse = await getContactPin(draft.peerId);
         if (!isValidPin(pinToUse)) {
           const pinRes = await runDialogForm({
@@ -1507,13 +1551,24 @@
           bodyPayload.recipientUsername = draft.recipient.username;
         }
 
-        // Encrypt client-side with ECDH P-256 + HKDF-SHA-256 + AES-256-GCM (+ optional PBKDF2 PIN layer).
+        // Encrypt client-side:
+        // - Full E2EE (ECDH P-256 + HKDF-SHA-256 + AES-256-GCM) when recipient key exists (+ optional PIN layer).
+        // - Standalone PIN encryption (PBKDF2-HMAC-SHA-256 + AES-256-GCM) when PIN is enabled before recipient opens Messages.
         if (myKeyPair && peerPublicKey?.publicKeyJwk && me?.id && draft.peerId && draft.body) {
           const envelope = await encryptMessageEnvelope({
             senderId: me.id,
             recipientId: draft.peerId,
             senderKeyPair: myKeyPair,
             recipientPublicJwk: peerPublicKey.publicKeyJwk,
+            plaintext: draft.body,
+            pin: pinToUse
+          });
+          bodyPayload.encryptedBody = envelope;
+          bodyPayload.body = "";
+        } else if (pinToUse && me?.id && draft.peerId && draft.body) {
+          const envelope = await encryptPinOnlyEnvelope({
+            senderId: me.id,
+            recipientId: draft.peerId,
             plaintext: draft.body,
             pin: pinToUse
           });
@@ -1916,6 +1971,8 @@
     computeKeyFingerprint,
     computeSafetyNumber,
     encryptMessageEnvelope,
+    encryptPinOnlyEnvelope,
+    decryptMessageEnvelope,
     decryptMessageEnvelope,
     unlockPinPayload,
     createUserMessagingWindow
