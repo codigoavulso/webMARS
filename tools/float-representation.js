@@ -108,11 +108,11 @@
     id: "float-representation",
     label: "Floating Point Representation",
     create(ctx) {
-      const shell = ctx.createToolWindowShell("float-representation", "Floating Point Representation", 620, 320, `
+      const shell = ctx.createToolWindowShell("float-representation", "Floating Point Representation", 620, 360, `
         <div class="float-tool">
           <h2>32-bit IEEE 754 Floating Point Representation</h2>
           <div class="float-hex-row">
-              <input class="float-hex" aria-labelledby="float-hex-label" maxlength="8" data-fr="hex" inputmode="text" enterkeyhint="next" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" value="00000000">
+              <input class="float-hex" aria-labelledby="float-hex-label" maxlength="10" data-fr="hex" inputmode="text" enterkeyhint="next" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" value="00000000">
             <div class="float-note" id="float-hex-label">&lt; Hexadecimal representation</div>
           </div>
           <div class="float-bin-row">
@@ -165,12 +165,18 @@
         const { sign, exponent, fraction } = toBinary(bits);
         const signValue = sign === "1" ? "-" : "";
         const exponentValue = Number.parseInt(exponent, 2) | 0;
-        const exponentPow = toSignedExp(exponent);
-        expansion.innerHTML = `${signValue}1<sup>${sign}</sup> * 2<sup>${exponentPow}</sup> * .${fraction} =`;
-
-        if (exponentValue === 0) {
+        if (exponentValue === 255) {
+          const isZeroFrac = /^0+$/.test(fraction);
+          expansion.innerHTML = `${signValue}${isZeroFrac ? "∞" : "NaN"} =`;
+          instructions.textContent = isZeroFrac
+            ? t("Special value: Infinity.")
+            : t("Special value: NaN (Not a Number).");
+        } else if (exponentValue === 0) {
+          expansion.innerHTML = `${signValue}1<sup>${sign}</sup> * 2<sup>-126</sup> * 0.${fraction} =`;
           instructions.textContent = t("Denormalized representation (no hidden bit).");
         } else {
+          const exponentPow = toSignedExp(exponent);
+          expansion.innerHTML = `${signValue}1<sup>${sign}</sup> * 2<sup>${exponentPow}</sup> * 1.${fraction} =`;
           instructions.textContent = t("Normalized representation (hidden leading 1).");
         }
       }

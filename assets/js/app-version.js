@@ -2,7 +2,7 @@
   const globalScope = typeof window !== "undefined" ? window : globalThis;
   const APP_NAME = "webMARS";
   const APP_VERSION = "0.9.1";
-  const APP_BUILD = "202612.28.1956";
+  const APP_BUILD = "202612.29.1423";
   const buildId = globalScope.document?.querySelector?.('meta[name="webmars-build-id"]')?.content || "";
   const artifactId = /^[a-f0-9]{64}$/.test(buildId) ? buildId : null;
   const VERSION_TOKEN = "__WEBMARS_APP_VERSION__";

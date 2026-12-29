@@ -310,3 +310,18 @@ test("localized help labels are integrated into every UI catalog", async () => {
     ]
   );
 });
+
+test("all 20 localized help sets document C99 as default without stray C0 menu labels", async () => {
+  for (const locale of locales) {
+    const cmdHtml = await readFile(resolve(helpBase, locale, "MarsHelpCommand.html"), "utf8");
+    const introHtml = await readFile(resolve(helpBase, locale, "MarsHelpIntro.html"), "utf8");
+    const ideHtml = await readFile(resolve(helpBase, locale, "MarsHelpIDE.html"), "utf8");
+    const infoHtml = await readFile(resolve(helpBase, locale, "info.html"), "utf8");
+    assert.match(cmdHtml, /<code>C99<\/code>/, `${locale}/MarsHelpCommand.html must document C99`);
+    assert.match(introHtml, /C99/, `${locale}/MarsHelpIntro.html must mention C99`);
+    assert.match(infoHtml, /C99/, `${locale}/info.html must mention C99`);
+    for (const [name, html] of [["MarsHelpCommand.html", cmdHtml], ["MarsHelpIntro.html", introHtml], ["MarsHelpIDE.html", ideHtml]]) {
+      assert.equal(/<b>[^<]*C0[^<]*<\/b>/.test(html), false, `${locale}/${name} still contains a stray C0 menu label`);
+    }
+  }
+});

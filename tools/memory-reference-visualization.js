@@ -201,7 +201,8 @@
       }
 
       function clearCanvas() {
-        context.fillStyle = "#ffffff";
+        const bg = getComputedStyle(document.documentElement).getPropertyValue("--surface").trim() || "#ffffff";
+        context.fillStyle = bg;
         context.fillRect(0, 0, canvas.width, canvas.height);
       }
 
@@ -210,20 +211,39 @@
         canvas.height = displayHeight;
         canvas.style.width = `${displayWidth}px`;
         canvas.style.height = `${displayHeight}px`;
-        clearCanvas();
 
         const g = grid();
-        for (let unitIndex = 0; unitIndex < g.units; unitIndex += 1) {
-          const count = counts.get(unitIndex) ?? 0;
+        // Paint the zero-count background once and draw only touched units so
+        // 1024x1024 grids at 1x1 stay O(touched) instead of 2M draw calls.
+        context.fillStyle = colorForCount(0);
+        context.fillRect(0, 0, displayWidth, displayHeight);
+
+        const maxUnits = g.units;
+        counts.forEach((count, unitIndex) => {
+          if (!count || unitIndex < 0 || unitIndex >= maxUnits) return;
           const col = unitIndex % g.cols;
           const row = Math.floor(unitIndex / g.cols);
           context.fillStyle = colorForCount(count);
           context.fillRect(col * unitPixelWidth, row * unitPixelHeight, unitPixelWidth, unitPixelHeight);
+        });
 
-          if (hashCheck.checked) {
-            context.strokeStyle = "rgba(255,255,255,0.08)";
-            context.strokeRect(col * unitPixelWidth + 0.5, row * unitPixelHeight + 0.5, unitPixelWidth, unitPixelHeight);
+        if (hashCheck.checked && unitPixelWidth >= 3 && unitPixelHeight >= 3) {
+          context.strokeStyle = "rgba(255,255,255,0.08)";
+          context.beginPath();
+          const maxX = g.cols * unitPixelWidth;
+          const maxY = Math.ceil(g.units / g.cols) * unitPixelHeight;
+          for (let col = 0; col <= g.cols; col += 1) {
+            const x = col * unitPixelWidth + 0.5;
+            context.moveTo(x, 0);
+            context.lineTo(x, maxY);
           }
+          const rows = Math.ceil(g.units / g.cols);
+          for (let row = 0; row <= rows; row += 1) {
+            const y = row * unitPixelHeight + 0.5;
+            context.moveTo(0, y);
+            context.lineTo(maxX, y);
+          }
+          context.stroke();
         }
 
         updateScaleLegend();
@@ -302,6 +322,8 @@
       // pass cannot keep it in the current language on its own.
       function refreshToolText() {
         connectButton.textContent = connected ? t("Disconnect from MIPS") : t("Connect to MIPS");
+        fillBaseOptions();
+        updateScaleLegend();
       }
 
       connectButton.addEventListener("click", () => {
@@ -326,6 +348,15 @@
         isConnected: () => connected,
         open: shell.open,
         close: shell.close,
+        onSnapshot: (() => {
+          let lastRevision = null;
+          return (snapshot) => {
+            if (!snapshot) return;
+            const revision = snapshot.runtimeRevision >>> 0;
+            if (lastRevision !== null && lastRevision !== revision) resetCounts();
+            lastRevision = revision;
+          };
+        })(),
         onRuntimeEvent(event, delivery = {}) {
           if (!connected || !event) return;
           if (event.type === "backstep") {

@@ -89,6 +89,7 @@
       const source = String(sourceText ?? "");
       const tokens = [];
       const diagnostics = [];
+      let sawImaginary = false;
       let index = 0;
       let line = startLine;
       let column = startColumn;
@@ -127,7 +128,7 @@
         const expressionColumn = tokenColumn + 3 + header[0].length
           + rawExpression.length - rawExpression.trimStart().length;
         const body = tokenize(expression, {
-          startLine: tokenLine, startColumn: expressionColumn, allowAnnotations: false, native
+          startLine: tokenLine, startColumn: expressionColumn, allowAnnotations: false, native, c99
         });
         tokens.push({ type: "keyword", value: kind, line: tokenLine, column: keywordColumn, annotation: true });
         addToken("punct", "(", tokenLine, expressionColumn);
@@ -329,7 +330,7 @@
           continue;
         }
 
-        if (c99 && ch === "<" && peek(1) === ":") {
+        if (c99 && ch === "<" && peek(1) === ":" && (peek(2) !== ":" || peek(3) === ":" || peek(3) === ">")) {
           advance(); advance(); addToken("punct", "[", tokenLine, tokenColumn); continue;
         }
         if (c99 && ch === ":" && peek(1) === ">") {
@@ -361,8 +362,16 @@
               raw += advance(); // p or P
               if (peek() === "+" || peek() === "-") raw += advance();
               while (/[0-9]/.test(peek())) raw += advance();
-              if (/[fFlL]/.test(peek())) raw += advance();
-              addToken("float", raw, tokenLine, tokenColumn);
+              let suffix = "";
+              if (/[fFlL]/.test(peek())) suffix += advance();
+              let isImag = false;
+              if (/[iIjJ]/.test(peek())) {
+                isImag = true;
+                sawImaginary = true;
+                suffix += advance();
+                if (!/[fFlL]/.test(suffix) && /[fFlL]/.test(peek())) suffix += advance();
+              }
+              addToken(isImag ? "imaginary" : "float", raw + suffix, tokenLine, tokenColumn);
               continue;
             }
           }
@@ -388,22 +397,48 @@
                 while (/[0-9]/.test(peek())) raw += advance();
               }
               let suffix = "";
-              if (/[fFlL]/.test(peek())) suffix = advance();
-              addToken("float", raw + suffix, tokenLine, tokenColumn);
+              if (/[fFlL]/.test(peek())) suffix += advance();
+              let isImag = false;
+              if (/[iIjJ]/.test(peek())) {
+                isImag = true;
+                sawImaginary = true;
+                suffix += advance();
+                if (!/[fFlL]/.test(suffix) && /[fFlL]/.test(peek())) suffix += advance();
+              }
+              addToken(isImag ? "imaginary" : "float", raw + suffix, tokenLine, tokenColumn);
               continue;
             }
           }
         }
         if (/[0-9]/.test(ch)) {
           let value = "";
-          if (ch === "0" && (peek(1) === "x" || peek(1) === "X")) {
+          const isHexInt = ch === "0" && (peek(1) === "x" || peek(1) === "X");
+          if (isHexInt) {
             value += advance();
             value += advance();
             while (!atEnd() && /[0-9a-fA-F]/.test(peek())) value += advance();
           } else {
             while (!atEnd() && /[0-9]/.test(peek())) value += advance();
           }
-          if (native) while (!atEnd() && /[uUlL]/.test(peek())) value += advance();
+          let hadIntSuffix = false;
+          if (native) {
+            while (!atEnd() && /[uUlL]/.test(peek())) {
+              hadIntSuffix = true;
+              value += advance();
+            }
+          }
+          if (c99 && /[iIjJ]/.test(peek()) && !hadIntSuffix) {
+            if (isHexInt && value.length <= 2) {
+              diagnostics.push(createDiagnostic("Hexadecimal literal requires at least one hex digit.", { line: tokenLine, column: tokenColumn }));
+              while (!atEnd() && /[a-zA-Z0-9_]/.test(peek())) advance();
+              continue;
+            }
+            sawImaginary = true;
+            let imagSuffix = advance();
+            if (/[fFlL]/.test(peek())) imagSuffix += advance();
+            addToken("imaginary", value + imagSuffix, tokenLine, tokenColumn);
+            continue;
+          }
           addToken("number", value, tokenLine, tokenColumn);
           continue;
         }
@@ -487,7 +522,7 @@
       }
 
       addToken("eof", "", line, column);
-      return { tokens, diagnostics };
+      return { tokens, diagnostics, sawImaginary };
     }
 
     function createParser(tokens, { native = false, c99 = false } = {}) {
@@ -721,14 +756,19 @@
           if (native) readSpecifiers();
           let pointerDepth = 0;
           let topLevelConst = isConst;
+          let constMask = isConst ? 1 : 0;
           while (match("punct", "*")) {
             pointerDepth += 1;
             // C99 §6.7.5.1: qualifiers before '*' apply to the pointee, not the pointer object.
             if (c99) {
+              constMask <<= 1;
               topLevelConst = false;
               while (isTypeQualifier()) {
                 const q = advance();
-                if (q.value === "const") topLevelConst = true;
+                if (q.value === "const") {
+                  topLevelConst = true;
+                  constMask |= 1;
+                }
               }
             }
           }
@@ -741,7 +781,8 @@
             pointerDepth,
             baseTypeName,
             isConst: topLevelConst,
-            pointeeConst: pointerDepth > 0 && isConst,
+            pointeeConst: pointerDepth > 0 && (c99 ? ((constMask & 2) !== 0) : isConst),
+            constMask,
             isVolatile,
             storageClass,
             isInline,
@@ -858,7 +899,33 @@
         if (native && tagDefinition && match("punct", ";")) return { type: "empty" };
         const returnOrDeclType = typeSpec.typeName;
         if (startsGroupedPointer()) return parseDeclarationList(typeSpec, null, true, true);
-        const nameToken = consume("identifier", null, "Expected identifier after type specifier.");
+        let nameToken;
+        if (startsParenthesizedScalar()) {
+          let parenDepth = 0;
+          while (match("punct", "(")) parenDepth += 1;
+          nameToken = consume("identifier", null, "Expected identifier after type specifier.");
+          const innerArray = nameToken ? parseArrayLengthSpec(typeSpec.typeToken, nameToken.value, { elementType: typeSpec.typeName }) : null;
+          while (parenDepth > 0) {
+            consume("punct", ")", "Expected ')' after declarator.");
+            parenDepth -= 1;
+          }
+          if (!nameToken) return null;
+          const outerArray = check("punct", "[")
+            ? parseArrayLengthSpec(typeSpec.typeToken, nameToken.value, { elementType: typeSpec.typeName })
+            : null;
+          const combinedArray = (innerArray && outerArray)
+            ? {
+                ...outerArray,
+                isVla: Boolean(innerArray.isVla || outerArray.isVla),
+                arrayShape: [...innerArray.arrayShape, ...outerArray.arrayShape]
+              }
+            : (innerArray || outerArray);
+          if (combinedArray) {
+            return parseDeclarationList({ ...typeSpec, groupedArray: combinedArray }, nameToken, true, true);
+          }
+        } else {
+          nameToken = consume("identifier", null, "Expected identifier after type specifier.");
+        }
         if (!nameToken) return null;
 
         if (match("punct", "(")) {
@@ -1021,10 +1088,20 @@
         consume("punct", "{", "Expected '{' to start struct body.");
         const fields = [];
         let sawFlexibleMember = false;
-        function addField(typeName, isConst) {
+        function addField(typeName, isConst, fieldSpec = null) {
           const unnamed = native && check("punct", ":");
           const pointer = startsGroupedPointer() ? parseGroupedPointer({ typeName, typeToken: current() }, false) : null;
-          const token = unnamed ? current() : pointer?.nameToken || consume("identifier", null, "Expected struct field name.");
+          let token = null;
+          if (unnamed) token = current();
+          else if (pointer) token = pointer.nameToken;
+          else if (startsParenthesizedScalar()) {
+            let depth = 0;
+            while (match("punct", "(")) depth += 1;
+            token = consume("identifier", null, "Expected struct field name.");
+            while (depth > 0) { consume("punct", ")", "Expected ')' after declarator."); depth -= 1; }
+          } else {
+            token = consume("identifier", null, "Expected struct field name.");
+          }
           if (!token) return false;
           if (sawFlexibleMember) {
             diagnostics.push(createDiagnostic("A flexible array member must be the last field of a struct.", token, "parse"));
@@ -1058,7 +1135,7 @@
               bitWidth = 0;
             }
           }
-          fields.push({ type: "field", name: unnamed ? "" : token.value, valueType: typeName, isConst, bitWidth,
+          fields.push({ type: "field", name: unnamed ? "" : token.value, valueType: typeName, isConst, pointeeConst: fieldSpec?.pointeeConst === true, constMask: fieldSpec?.constMask || 0, bitWidth,
             flexibleArray, arrayShape: array?.arrayShape || [], line: token.line, column: token.column });
           return true;
         }
@@ -1068,13 +1145,14 @@
             continue;
           }
           const fieldType = parseTypeSpecifier({ allowVoid: false, allowConst: true });
-          if (!addField(fieldType.typeName, fieldType.isConst)) break;
+          if (!addField(fieldType.typeName, fieldType.isConst, fieldType)) break;
           while (native && match("punct", ",")) {
             let pointerDepth = 0;
             while (match("punct", "*")) pointerDepth += 1;
             const base = fieldType.baseTypeName;
             const depth = functionTypedefNames.has(base) ? Math.max(0, pointerDepth - 1) : pointerDepth;
-            if (!addField(depth > 0 ? pointerTypeName(base, depth) : base, fieldType.isConst)) break;
+            const extraConstMask = depth > 0 && fieldType.pointeeConst ? (1 << depth) : (fieldType.isConst ? 1 : 0);
+            if (!addField(depth > 0 ? pointerTypeName(base, depth) : base, depth > 0 ? false : fieldType.isConst, { pointeeConst: depth > 0 && (extraConstMask & 2) !== 0, constMask: extraConstMask })) break;
           }
           consume("punct", ";", "Expected ';' after struct field declaration.");
         }
@@ -1105,6 +1183,11 @@
           aliasToken = pointer.nameToken;
           valueType = pointer.valueType;
           if (pointer.arraySpec) diagnostics.push(createDiagnostic("Typedefs for array types are unsupported.", aliasToken, "parse"));
+        } else if (startsParenthesizedScalar()) {
+          let depth = 0;
+          while (match("punct", "(")) depth += 1;
+          aliasToken = consume("identifier", null, "Expected typedef alias name.");
+          while (depth > 0) { consume("punct", ")", "Expected ')' after declarator."); depth -= 1; }
         } else {
           aliasToken = consume("identifier", null, "Expected typedef alias name.");
           if (check("punct", "(")) {
@@ -1124,6 +1207,8 @@
           type: "typedef_decl",
           alias: aliasName || "__error_typedef",
           valueType,
+          pointeeConst: aliasedType?.pointeeConst === true,
+          constMask: aliasedType?.constMask || 0,
           line: typedefToken?.line || current().line,
           column: typedefToken?.column || current().column
         };
@@ -1137,24 +1222,54 @@
       }
 
       function startsGroupedPointer() {
-        return native && check("punct", "(") && peekToken(1)?.value === "*";
+        if (!native || !check("punct", "(")) return false;
+        let look = 1;
+        while (peekToken(look)?.value === "(") look += 1;
+        return peekToken(look)?.value === "*";
+      }
+
+      function startsParenthesizedScalar() {
+        if (!native || !check("punct", "(")) return false;
+        let look = 1;
+        while (peekToken(look)?.value === "(") look += 1;
+        const tok = peekToken(look);
+        if (!tok || tok.type !== "identifier") return false;
+        if (KEYWORDS.has(tok.value) || (native && NATIVE_KEYWORDS.has(tok.value)) || (c99 && C99_KEYWORDS.has(tok.value))) return false;
+        const afterIdent = peekToken(look + 1)?.value;
+        return afterIdent === ")" || afterIdent === "[";
       }
 
       function parseGroupedPointer(typeSpec, allowUnnamed) {
-        advance(); // (
-        advance(); // *
-        const isConst = native && match("keyword", "const");
+        let parenDepth = 0;
+        while (match("punct", "(")) parenDepth += 1;
+        let ptrDepth = 0;
+        let isConst = false;
+        while (match("punct", "*")) {
+          ptrDepth += 1;
+          isConst = false;
+          while (isTypeQualifier()) {
+            if (current().value === "const") isConst = true;
+            advance();
+          }
+        }
         const nameToken = allowUnnamed && check("punct", ")") ? null
           : consume("identifier", null, "Expected pointer name.");
-        const arraySpec = native && parseArrayLengthSpec(typeSpec.typeToken, nameToken?.value, { elementType: "void*" });
-        consume("punct", ")", "Expected ')' after pointer declarator.");
+        const arraySpec = native && parseArrayLengthSpec(typeSpec.typeToken, nameToken?.value, { elementType: "void*", allowVla: c99 });
+        while (parenDepth > 0) {
+          consume("punct", ")", "Expected ')' after pointer declarator.");
+          parenDepth -= 1;
+        }
+        const basePtrType = ptrDepth > 1 ? pointerTypeName(typeSpec.typeName, ptrDepth - 1) : typeSpec.typeName;
         if (native && check("punct", "[")) {
-          const target = parseArrayLengthSpec(typeSpec.typeToken, nameToken?.value, { elementType: typeSpec.typeName, allowOmittedLeading: false });
-          if (resolveConstantType(typeSpec.typeName) === "void") diagnostics.push(createDiagnostic("An array cannot have void elements.", typeSpec.typeToken, "parse"));
-          return { nameToken, isConst, valueType: arrayPointerTypeName(typeSpec.typeName, target.arrayShape), arraySpec };
+          const target = parseArrayLengthSpec(typeSpec.typeToken, nameToken?.value, { elementType: basePtrType, allowOmittedLeading: false, allowVla: c99 });
+          if (resolveConstantType(basePtrType) === "void") diagnostics.push(createDiagnostic("An array cannot have void elements.", typeSpec.typeToken, "parse"));
+          return { nameToken, isConst, valueType: arrayPointerTypeName(basePtrType, target.arrayShape), arraySpec };
+        }
+        if (native && !check("punct", "(")) {
+          return { nameToken, isConst, valueType: pointerTypeName(typeSpec.typeName, ptrDepth), arraySpec };
         }
         consume("punct", "(", "Expected '(' before callback parameters.");
-        return { nameToken, isConst, valueType: parseCallbackSignature(typeSpec.typeName), arraySpec };
+        return { nameToken, isConst, valueType: parseCallbackSignature(basePtrType), arraySpec };
       }
 
       function parseParameters() {
@@ -1166,7 +1281,7 @@
         while (!atEnd() && !check("punct", ")")) {
           if (match("punct", "...")) {
             isVariadic = true;
-            if (!native) diagnostics.push(createDiagnostic("Variadic functions require the C1-NATIVE profile.", previous(), "parse"));
+            if (!native) diagnostics.push(createDiagnostic("Variadic functions require the C1-NATIVE profile (or C99).", previous(), "parse"));
             if (!params.length) diagnostics.push(createDiagnostic("A variadic function requires at least one fixed parameter.", previous(), "parse"));
             break;
           }
@@ -1178,6 +1293,11 @@
           let groupedArray;
           if (startsGroupedPointer()) {
             ({ nameToken, isConst, valueType, arraySpec: groupedArray } = parseGroupedPointer(paramTypeSpec, true));
+          } else if (startsParenthesizedScalar()) {
+            let depth = 0;
+            while (match("punct", "(")) depth += 1;
+            nameToken = consume("identifier", null, "Expected parameter name.");
+            while (depth > 0) { consume("punct", ")", "Expected ')' after declarator."); depth -= 1; }
           } else {
             const unnamed = native && (check("punct", ",") || check("punct", ")") || check("punct", "(") || check("punct", "["));
             nameToken = unnamed ? null : consume("identifier", null, "Expected parameter name.");
@@ -1218,6 +1338,8 @@
             name: nameToken?.value || "__error_param",
             valueType,
             isConst: isConst === true,
+            pointeeConst: paramTypeSpec?.pointeeConst === true,
+            constMask: paramTypeSpec?.constMask || 0,
             declarationKind,
             arrayShape,
             isVla: arraySpec?.isVla === true,
@@ -1274,6 +1396,7 @@
           position -= 1;
           return parseBlock();
         }
+        if (native && check("keyword", "typedef")) return parseTypedefItem();
         if (native && (isRecordKeyword(current()) || check("keyword", "enum"))) {
           const typeSpec = parseTypeSpecifier({ allowVoid: false, allowConst: true });
           if (match("punct", ";")) return { type: "empty" };
@@ -1712,6 +1835,8 @@
             storage: "local",
             valueType: declaredType,
             isConst: typeSpec?.isConst === true,
+            pointeeConst: typeSpec?.pointeeConst === true,
+            constMask: typeSpec?.constMask || 0,
             isVolatile: typeSpec?.isVolatile === true,
             storageClass: typeSpec?.storageClass || "",
             declarationKind: "array",
@@ -1734,6 +1859,8 @@
           storage: isGlobal ? "global" : "local",
           valueType: declaredType,
           isConst: typeSpec?.isConst === true,
+          pointeeConst: typeSpec?.pointeeConst === true,
+          constMask: typeSpec?.constMask || 0,
           isVolatile: typeSpec?.isVolatile === true,
           storageClass: typeSpec?.storageClass || "",
           declarationKind: arraySpec ? "array" : "scalar",
@@ -1759,6 +1886,27 @@
             }
             return parseDeclarationFromHeader({ ...spec, typeName: pointer.valueType, isConst: pointer.isConst, groupedArray: pointer.arraySpec }, pointer.nameToken, false, isGlobal);
           }
+          if (!existingName && startsParenthesizedScalar()) {
+            let parenDepth = 0;
+            while (match("punct", "(")) parenDepth += 1;
+            const name = consume("identifier", null, "Expected variable name after type specifier.");
+            const innerArray = name ? parseArrayLengthSpec(spec.typeToken, name.value, { elementType: spec.typeName, allowVla: c99 }) : null;
+            while (parenDepth > 0) {
+              consume("punct", ")", "Expected ')' after declarator.");
+              parenDepth -= 1;
+            }
+            const outerArray = (name && check("punct", "["))
+              ? parseArrayLengthSpec(spec.typeToken, name.value, { elementType: spec.typeName, allowVla: c99 })
+              : null;
+            const combinedArray = (innerArray && outerArray)
+              ? {
+                  ...outerArray,
+                  isVla: Boolean(innerArray.isVla || outerArray.isVla),
+                  arrayShape: [...innerArray.arrayShape, ...outerArray.arrayShape]
+                }
+              : (innerArray || outerArray);
+            return parseDeclarationFromHeader(combinedArray ? { ...spec, groupedArray: combinedArray } : spec, name, false, isGlobal);
+          }
           const name = existingName || consume("identifier", null, "Expected variable name after type specifier.");
           return parseDeclarationFromHeader(spec, name, false, isGlobal);
         }
@@ -1771,18 +1919,25 @@
           // In C the pointer stars belong to the declarator, not to the type: in
           // 'int* p, q' only p is a pointer, so each declarator counts its own.
           let pointerDepth = 0;
+          let pointerIsConst = false;
           while (match("punct", "*")) {
             pointerDepth += 1;
-            // C99 §6.7.5.1: allow qualifiers directly on pointer declarators (e.g. int * restrict p).
+            pointerIsConst = false;
+            // C99 §6.7.5.1: allow qualifiers directly on pointer declarators (e.g. int * const p, int * restrict p).
             if (c99) {
-              while (isTypeQualifier()) advance();
+              while (isTypeQualifier()) {
+                if (current().value === "const") pointerIsConst = true;
+                advance();
+              }
             }
           }
           const base = typeSpec?.baseTypeName || normalizeTypeName(typeSpec?.typeName || "int");
           const depth = native && functionTypedefNames.has(base) ? Math.max(0, pointerDepth - 1) : pointerDepth;
           const declaratorSpec = {
             ...typeSpec,
+            groupedArray: null,
             pointerDepth,
+            isConst: pointerDepth > 0 ? pointerIsConst : (typeSpec?.isConst === true),
             typeName: depth > 0 ? pointerTypeName(base, depth) : base
           };
           declarations.push(parseDeclarator(declaratorSpec, null));
@@ -2208,6 +2363,14 @@
           const pointerToken = peekToken(offset);
           if (!pointerToken || pointerToken.type !== "punct" || pointerToken.value !== "*") break;
           offset += 1;
+          while (true) {
+            const qualToken = peekToken(offset);
+            if (!qualToken || qualToken.type !== "keyword"
+              || (qualToken.value !== "const" && qualToken.value !== "volatile" && qualToken.value !== "restrict")) {
+              break;
+            }
+            offset += 1;
+          }
         }
 
         const closingToken = peekToken(offset);
@@ -2292,9 +2455,13 @@
           }
           if (native && measured && sizeSpec.typeToken?.value !== "enum") {
             if (isLargeStructTypeName(measured)) {
-              const record = completeRecordLayouts.get(measured.slice(measured.indexOf(" ") + 1));
-              if (!record) diagnostics.push(createDiagnostic("sizeof requires a complete aggregate type.", keywordToken, "parse"));
-              else builtinBytes = record.sizeBytes;
+              if (measured === "struct __wm_cdouble") builtinBytes = 16;
+              else if (measured === "struct __wm_cfloat") builtinBytes = 8;
+              else {
+                const record = completeRecordLayouts.get(measured.slice(measured.indexOf(" ") + 1));
+                if (!record) diagnostics.push(createDiagnostic("sizeof requires a complete aggregate type.", keywordToken, "parse"));
+                else builtinBytes = record.sizeBytes;
+              }
             } else builtinBytes = builtinSizeofBytes(measured);
             if (typeShape || operand?.type === "array_literal") builtinBytes *= arrayShapeProduct(typeShape || operand.arrayShape);
           }
@@ -2559,6 +2726,7 @@
           if (isSingle) {
             view.setFloat32(0, numericValue, true);
             lowWord = view.getInt32(0, true);
+            numericValue = view.getFloat32(0, true);
           } else {
             view.setFloat64(0, numericValue, true);
             lowWord = view.getInt32(0, true);
@@ -2570,6 +2738,76 @@
             floatType: isSingle ? "float" : "double",
             lowWord,
             highWord,
+            line: token.line,
+            column: token.column
+          };
+        }
+        if (c99 && match("imaginary")) {
+          const token = previous();
+          const rawValue = String(token.value || "0i");
+          const suffixMatch = /[fFlLiIjJ]+$/.exec(rawValue);
+          const suffix = suffixMatch ? suffixMatch[0] : "";
+          const isSingle = /[fF]/.test(suffix);
+          const numericText = suffixMatch ? rawValue.slice(0, suffixMatch.index) : rawValue;
+          let numericValue;
+          if (/^0[xX]/.test(numericText)) {
+            const m = /^0[xX]([0-9a-fA-F]*)(?:\.([0-9a-fA-F]*))?[pP]([+-]?[0-9]+)$/.exec(numericText);
+            if (m) {
+              const intPart = m[1] ? parseInt(m[1], 16) : 0;
+              let fracPart = 0;
+              if (m[2]) {
+                for (let i = 0; i < m[2].length; i += 1) {
+                  fracPart += parseInt(m[2][i], 16) * Math.pow(16, -(i + 1));
+                }
+              }
+              numericValue = (intPart + fracPart) * Math.pow(2, parseInt(m[3], 10));
+            } else {
+              numericValue = /^0[xX][0-9a-fA-F]+$/.test(numericText) ? Number(numericText) : NaN;
+            }
+          } else {
+            numericValue = Number(numericText);
+          }
+          const buffer = new ArrayBuffer(8);
+          const view = new DataView(buffer);
+          let lowWord = 0;
+          let highWord = 0;
+          if (isSingle) {
+            view.setFloat32(0, numericValue, true);
+            lowWord = view.getInt32(0, true);
+            numericValue = view.getFloat32(0, true);
+          } else {
+            view.setFloat64(0, numericValue, true);
+            lowWord = view.getInt32(0, true);
+            highWord = view.getInt32(4, true);
+          }
+          const zeroNode = {
+            type: "float_literal",
+            value: 0,
+            floatType: isSingle ? "float" : "double",
+            lowWord: 0,
+            highWord: 0,
+            line: token.line,
+            column: token.column
+          };
+          const imagNode = {
+            type: "float_literal",
+            value: numericValue,
+            floatType: isSingle ? "float" : "double",
+            lowWord,
+            highWord,
+            line: token.line,
+            column: token.column
+          };
+          return {
+            type: "struct_literal",
+            valueType: isSingle ? "struct __wm_cfloat" : "struct __wm_cdouble",
+            isConst: false,
+            initializer: {
+              type: "array_initializer",
+              elements: [zeroNode, imagNode],
+              line: token.line,
+              column: token.column
+            },
             line: token.line,
             column: token.column
           };
@@ -2619,7 +2857,105 @@
         parsePreprocessingConstant() {
           try {
             const expression = parseConditional();
-            return !atEnd() || diagnostics.length ? NaN : evaluateIntegerConstant(expression);
+            if (!atEnd() || diagnostics.length) return NaN;
+            const foldWide = (expr, depth = 0, skipEval = false) => {
+              if (!expr || depth >= MAX_PARSER_NESTING) return null;
+              const rec = (c, skip = skipEval) => foldWide(c, depth + 1, skip);
+              if (expr.type === "literal") {
+                const unsigned = String(expr.literalType || "").startsWith("unsigned");
+                if (skipEval) return { unsigned, value: 0n };
+                const lo = BigInt.asUintN(32, BigInt(expr.value | 0));
+                const hi = expr.highWord !== undefined
+                  ? BigInt.asUintN(32, BigInt(expr.highWord | 0))
+                  : (unsigned ? 0n : (BigInt(expr.value | 0) < 0n ? 0xffffffffn : 0n));
+                const u = (hi << 32n) | lo;
+                return { unsigned, value: unsigned ? u : BigInt.asIntN(64, u) };
+              }
+              if (expr.type === "unary") {
+                const a = rec(expr.argument);
+                if (!a) return null;
+                if (expr.operator === "!") return { unsigned: false, value: skipEval ? 0n : (a.value === 0n ? 1n : 0n) };
+                if (expr.operator === "+") return a;
+                if (expr.operator === "-") return { unsigned: a.unsigned, value: skipEval ? 0n : (a.unsigned ? BigInt.asUintN(64, -a.value) : BigInt.asIntN(64, -a.value)) };
+                if (expr.operator === "~") return { unsigned: a.unsigned, value: skipEval ? 0n : (a.unsigned ? BigInt.asUintN(64, ~a.value) : BigInt.asIntN(64, ~a.value)) };
+                return null;
+              }
+              if (expr.type === "ternary") {
+                const c = rec(expr.condition);
+                if (!c) return null;
+                const takeTrue = !skipEval && c.value !== 0n;
+                const y = rec(expr.whenTrue, skipEval || !takeTrue);
+                const n = rec(expr.whenFalse, skipEval || takeTrue);
+                if (!y || !n) return null;
+                const unsigned = y.unsigned || n.unsigned;
+                if (skipEval) return { unsigned, value: 0n };
+                const chosen = takeTrue ? y.value : n.value;
+                return { unsigned, value: unsigned ? BigInt.asUintN(64, chosen) : BigInt.asIntN(64, chosen) };
+              }
+              if (expr.type === "binary") {
+                if (expr.operator === "&&") {
+                  const l = rec(expr.left);
+                  if (!l) return null;
+                  if (skipEval || l.value === 0n) return { unsigned: false, value: 0n };
+                  const r = rec(expr.right);
+                  return r ? { unsigned: false, value: r.value !== 0n ? 1n : 0n } : null;
+                }
+                if (expr.operator === "||") {
+                  const l = rec(expr.left);
+                  if (!l) return null;
+                  if (!skipEval && l.value !== 0n) return { unsigned: false, value: 1n };
+                  const r = rec(expr.right, skipEval);
+                  return r ? { unsigned: false, value: (!skipEval && r.value !== 0n) ? 1n : 0n } : null;
+                }
+                const l = rec(expr.left), r = rec(expr.right);
+                if (!l || !r) return null;
+                if (expr.operator === "<<" || expr.operator === ">>") {
+                  const shiftUnsigned = l.unsigned;
+                  if (skipEval) return { unsigned: shiftUnsigned, value: 0n };
+                  const a = shiftUnsigned ? BigInt.asUintN(64, l.value) : BigInt.asIntN(64, l.value);
+                  const b = r.unsigned ? BigInt.asUintN(64, r.value) : BigInt.asIntN(64, r.value);
+                  if (b < 0n || b >= 64n) return null;
+                  const shifted = expr.operator === "<<"
+                    ? (BigInt.asUintN(64, a) << b)
+                    : (shiftUnsigned ? (BigInt.asUintN(64, a) >> b) : (a >> b));
+                  return { unsigned: shiftUnsigned, value: shiftUnsigned ? BigInt.asUintN(64, shifted) : BigInt.asIntN(64, shifted) };
+                }
+                const unsigned = l.unsigned || r.unsigned;
+                if (skipEval) {
+                  const isCmp = ["<", "<=", ">", ">=", "==", "!="].includes(expr.operator);
+                  return { unsigned: isCmp ? false : unsigned, value: 0n };
+                }
+                const a = unsigned ? BigInt.asUintN(64, l.value) : BigInt.asIntN(64, l.value);
+                const b = unsigned ? BigInt.asUintN(64, r.value) : BigInt.asIntN(64, r.value);
+                const wrap = (v) => ({ unsigned, value: unsigned ? BigInt.asUintN(64, v) : BigInt.asIntN(64, v) });
+                switch (expr.operator) {
+                  case "+": return wrap(a + b);
+                  case "-": return wrap(a - b);
+                  case "*": return wrap(a * b);
+                  case "/": return (b === 0n || (!unsigned && a === -(1n << 63n) && b === -1n)) ? null : wrap(a / b);
+                  case "%": return (b === 0n || (!unsigned && a === -(1n << 63n) && b === -1n)) ? null : wrap(a % b);
+                  case "&": return wrap(a & b);
+                  case "|": return wrap(a | b);
+                  case "^": return wrap(a ^ b);
+                  case "<": return { unsigned: false, value: a < b ? 1n : 0n };
+                  case "<=": return { unsigned: false, value: a <= b ? 1n : 0n };
+                  case ">": return { unsigned: false, value: a > b ? 1n : 0n };
+                  case ">=": return { unsigned: false, value: a >= b ? 1n : 0n };
+                  case "==": return { unsigned: false, value: a === b ? 1n : 0n };
+                  case "!=": return { unsigned: false, value: a !== b ? 1n : 0n };
+                  default: return null;
+                }
+              }
+              return null;
+            };
+            if (c99) {
+              const wide = foldWide(expression);
+              if (wide) return wide.value !== 0n ? 1 : 0;
+            }
+            const narrow = evaluateIntegerConstant(expression);
+            if (Number.isFinite(narrow)) return narrow;
+            const wide = foldWide(expression);
+            return wide ? (wide.value !== 0n ? 1 : 0) : NaN;
           } catch (error) {
             if (error !== PARSER_NESTING_LIMIT) throw error;
             return NaN;

@@ -38,8 +38,8 @@ test("focus can be asked not to take over the stacked panel", async () => {
   );
   assert.match(
     source,
-    /function focusForExecution\(windowId\) \{\s*focus\(windowId, \{ keepStackedPanel: isStackedMode\(\) \}\);\s*\}/,
-    "focusForExecution must keep the panel in stacked mode and behave like focus on the desktop"
+    /function focusForExecution\(windowId\) \{\s*focus\(windowId, \{ keepStackedPanel: isStackedMode\(\)(?:, keepBelowTools: true)? \}\);\s*\}/,
+    "focusForExecution must keep the panel in stacked mode and never bury open floating tools"
   );
   assert.match(source, /^\s*focusForExecution,$/m, "focusForExecution must be part of the window manager API");
 });

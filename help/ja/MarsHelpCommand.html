@@ -14,7 +14,8 @@
   <table>
     <tr><th>プロフィール</th><th>目的</th></tr>
     <tr><td><code>C0-S0</code> に <code>C0-S4</code></td><td>累積的な教育サブセット。式や制御フローから関数、配列、ポインタ、構造体、typedef、コントラクト、ライブラリに進みます。</td></tr>
-    <tr><td><code>C1-NATIVE</code></td><td>デフォルトの最も機能的なプロファイル: バイトアドレス指定 <code>char</code>/<code>char *</code>、ネイティブ文字列、 <code>argc/argv</code>、関数ポインタ、および <code>void *</code>.</td></tr>
+    <tr><td><code>C1-NATIVE</code></td><td>完全な教育拡張プロファイル: バイト単位の <code>char</code>/<code>char *</code>、ネイティブ文字列、<code>argc/argv</code>、関数ポインター、<code>void *</code>。</td></tr>
+    <tr><td><code>C99</code></td><td>デフォルトプロファイル: <code>C1-NATIVE</code> を拡張し、追加の C99 機能（<code>&lt;stdarg.h&gt;</code>、可変長引数関数、拡張された宣言と式）をサポートします。</td></tr>
   </table>
   <p>ソースがより高いプロファイルを必要とする場合、コンパイルでは焦点を絞ったプロファイルが出力されます。 <code>MC_SUBSET_MISMATCH</code> 一連の二次エラーではなく、診断に役立ちます。</p>
 
@@ -22,7 +23,7 @@
   <ol class="steps">
     <li>必要なプロファイルと出力オプションを選択します。 <b>設定 → Mini-C 設定</b>.</li>
     <li>1 つ以上開く <code>.c</code> 同じプロジェクト内のファイル。</li>
-    <li>選択 <b>実行 → C0 をコンパイル</b> または を押してください <kbd>F4</kbd>.</li>
+    <li>選択 <b>実行 →をコンパイル</b> または を押してください <kbd>F4</kbd>.</li>
     <li>診断と生成された MIPS アセンブリを確認します。生成されたプログラムを通常どおりアセンブルして実行します。</li>
   </ol>
 
@@ -30,7 +31,7 @@
   <ul>
     <li>引数の使用 <code>$a0</code>–<code>$a3</code>、追加の引数はスタックを使用し、戻り値は使用します。 <code>$v0</code> (そして <code>$v1</code> 該当する場合）。</li>
     <li>呼び出し先で保存されたレジスタとスタック フレームは MIPS o32 の期待に従います。</li>
-    <li><code>main(void)</code> そして、C1-NATIVE では、 <code>main(int argc, char **argv)</code> サポートされています。</li>
+    <li><code>main(void)</code> そして、C1-NATIVE/C99 では、 <code>main(int argc, char **argv)</code> サポートされています。</li>
     <li>webMARS プログラム引数の場合、 <code>argv[0]</code> ユーザーが指定した最初のトークンです。自動実行可能ファイル名のエントリはありません。</li>
   </ul>
 

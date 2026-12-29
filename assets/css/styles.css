@@ -1543,7 +1543,7 @@ th {
   position: fixed;
   z-index: 10000;
   inset-inline-end: 12px;
-  inset-block-end: 12px;
+  inset-block-end: 42px;
   max-inline-size: min(340px, calc(100vw - 24px));
   padding: 12px;
   border: 1px solid var(--line-strong);
@@ -1928,7 +1928,63 @@ circle.usage-stats-chart-cursor,
 .window-controls .win-btn { min-height: 14px; padding: 0 2px; }
 .subtabs { padding: 3px 4px; gap: 3px; }
 .editor-file-tabs { overflow-x: auto; overflow-y: hidden; flex-wrap: nowrap; }
-.editor-file-tab { flex: 0 0 auto; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editor-file-tab {
+  flex: 0 0 auto;
+  max-width: 240px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 3px 0 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.editor-file-tab-label {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 2px 2px 2px 8px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1 1 auto;
+  text-align: left;
+}
+.editor-file-tab-close {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.65;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  min-width: 16px;
+  min-height: 16px;
+  padding: 0 2px;
+  border-radius: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.editor-file-tab:hover .editor-file-tab-close,
+.editor-file-tab.active .editor-file-tab-close,
+.editor-file-tab-close:focus-visible {
+  opacity: 1;
+}
+.editor-file-tab-close:hover {
+  background: color-mix(in srgb, currentColor 18%, transparent);
+}
+.editor-file-tab-close:focus-visible,
+.editor-file-tab-label:focus-visible {
+  outline: 1px solid var(--focus, var(--accent));
+  outline-offset: -1px;
+}
 .subtab-btn { padding: 2px 8px; font-size: 11px; }
 .status-bar { padding: 3px 7px; font-size: 11px; }
 .tag { padding: 2px 6px; font-size: 10px; }
@@ -2625,6 +2681,10 @@ textarea {
   font-weight: 400;
   color: var(--flat-text);
   white-space: nowrap;
+}
+
+.desktop-window.window-active {
+  border-color: var(--line-strong, var(--accent));
 }
 
 .window-focus .window-titlebar {
@@ -5330,8 +5390,18 @@ body.window-interaction-active {
 
   .editor-file-tab {
     min-height: 28px;
-    padding: 4px 10px;
+    padding: 0 4px 0 0;
     -webkit-tap-highlight-color: transparent;
+  }
+  .editor-file-tab-label {
+    min-height: 28px;
+    padding: 4px 4px 4px 10px;
+  }
+  .editor-file-tab-close {
+    min-width: 24px;
+    min-height: 24px;
+    font-size: 15px;
+    opacity: 0.85;
   }
 
   .menu-item {

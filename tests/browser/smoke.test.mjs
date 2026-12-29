@@ -82,7 +82,10 @@ async function openLocalSmoke(t, root, locale = "pt-PT") {
   const browser = await chromium.launch(executablePath ? { executablePath } : {});
   t.after(() => browser.close());
   const context = await browser.newContext({ locale, viewport: { width: 1360, height: 900 } });
-  await context.addInitScript(() => localStorage.setItem("mars45-web-about-visited-v1", "1"));
+  await context.addInitScript(() => {
+    localStorage.setItem("mars45-web-about-visited-v1", "1");
+    sessionStorage.setItem("webmars-newyear-2027-seen-session", "1");
+  });
   const reads = [];
   await context.route("**/*", fixtureBackMars(origin, reads));
   const page = await context.newPage();
@@ -196,7 +199,7 @@ async function checkClosingProject(page) {
   await input.waitFor({ state: "visible" });
 
   await clickCloseProject(page);
-  const closeDialog = page.locator("#window-dialog-system");
+  const closeDialog = page.locator('[id^="window-dialog-system-"]').last();
   await closeDialog.locator('[data-dialog-role="cancel"]').click();
   await closeDialog.waitFor({ state: "hidden" });
   assert.equal(await input.isVisible(), true);
@@ -898,7 +901,7 @@ for (const [label, root, packaged] of [
       { label: "Cloud Server..." },
       { label: "Interface..." },
       { label: "Runtime & Memory..." },
-      { label: "Mini-C (C0) Compiler..." }
+      { label: "Mini-C Compiler..." }
     ];
     for (const entry of cases) {
       await page.locator('.mobile-mode-btn[data-mode="menu"]').click();

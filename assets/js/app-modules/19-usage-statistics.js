@@ -10,7 +10,7 @@
   const FEATURE_LABELS = { run: "Go", compile: "Compile", assemble: "Assemble", step: "Step", backstep: "Backstep", reset: "Reset", pause: "Pause",
     breakpoint: "Breakpoint", input_wait: "Input", project_manager: "Project Manager", project_save: "Save Project", project_import: "Import project",
     cloud_save: "Save Project", cloud_load: "Open Cloud Project...", help: "Help", teacher_kit: "Teacher Kit..." };
-  const MANUAL_PARTS = ["Começar", "Ambiente", "Programar", "Referência", "Explorar", "Serviços e configuração", "Aprender e manter", "Apêndices"];
+  const MANUAL_PARTS = ["Getting started", "Environment", "Programming", "Reference", "Explore", "Services and settings", "Learn and maintain", "Appendices"];
   const REPORT_PHASES = { start: "Start report", hour: "Hourly report", close: "Close report" };
   const STARTUP_BANDS = [["under_1s", "Under 1 second"], ["1_to_2s", "1 to under 2 seconds"], ["2_to_3s", "2 to under 3 seconds"],
     ["3_to_4s", "3 to under 4 seconds"], ["4_to_5s", "4 to under 5 seconds"], ["5_to_6s", "5 to under 6 seconds"],
@@ -258,7 +258,10 @@
     function renderManual(data) {
       const manual = data?.manual || {};
       renderTable(field("manual-totals"), ["Sessions", "Chapter views"], [[count(manual.sessions), count(manual.chapter_views)]]);
-      renderTable(field("manual-parts"), ["Part", "Chapter views", "Sessions"], (manual.parts || []).map(row => [MANUAL_PARTS[Number(row.key.replace("part_", "")) - 1] || row.key, count(row.views), count(row.sessions)]));
+      renderTable(field("manual-parts"), ["Part", "Chapter views", "Sessions"], (manual.parts || []).map(row => {
+        const partName = MANUAL_PARTS[Number(row.key.replace("part_", "")) - 1];
+        return [partName ? translate(partName) : row.key, count(row.views), count(row.sessions)];
+      }));
     }
     function renderCloud() {
       const period = field("window").value;
@@ -440,7 +443,8 @@
       field("kpis-primary").replaceChildren();
       const chart = field("trend-chart"); chart.replaceChildren(); chart.onpointermove = chart.onfocus = chart.onkeydown = null;
       for (const role of ["status", "coverage", "chart-help", "processing-status", "cloud-period"]) field(role).textContent = "";
-      win.classList.add("window-hidden");
+      if (typeof windowManager !== "undefined" && typeof windowManager?.hide === "function") windowManager.hide(win.id);
+      else win.classList.add("window-hidden");
     }
     win.querySelector('[data-win-action="close"]').addEventListener("click", closeRequests); win.querySelector('[data-win-action="min"]').addEventListener("click", stopCloud);
     document.addEventListener("visibilitychange", () => { if (document.visibilityState !== "visible") stopCloud(); });

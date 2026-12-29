@@ -129,9 +129,9 @@ test("startup telemetry isolates failed and hidden startups and ignores extensio
   };
   okEnv.ready();
   const okSnap = okEnv.api.getSnapshot().totals;
-  assert.equal(okSnap.startup.total_ms, 950);
+  assert.equal(okSnap.startup.total_ms, 940);
   assert.deepEqual(JSON.parse(JSON.stringify(okSnap.startup.bands)), { under_1s: 1 });
-  assert.deepEqual(JSON.parse(JSON.stringify(okSnap.startup_diag.ok_visible)), { count: 1, total_ms: 950, max_ms: 950 });
+  assert.deepEqual(JSON.parse(JSON.stringify(okSnap.startup_diag.ok_visible)), { count: 1, total_ms: 940, max_ms: 940 });
   assert.equal(okSnap.startup_diag.phases.engine.total_ms, 150);
   assert.equal(okSnap.startup_diag.phases.interface.total_ms, 450);
   assert.equal(okSnap.startup_diag.phases.runtime.total_ms, 160);
@@ -404,4 +404,14 @@ test("execution distinguishes normal exit, fall-through, cancellation, and struc
   vm.runInContext('postExecutionSuccess("Step", "exit"); postExecutionError("Go", "private-error", "address", "run_memory_read"); postExecutionError("Step", "another message")', context);
   assert.deepEqual(events.slice(2), [["run_success"], ["run_error"], ["run_fault_group", "address"], ["operation_error", "run_memory_read"],
     ["run_error"], ["run_fault_group", "other"], ["operation_error", "run_other"]]);
+});
+
+test("metrics accept all configured social auth providers, limit keepalive to close, and version the manual", async () => {
+  const metricsSource = await readFile(new URL("../assets/js/usage-metrics.js", import.meta.url), "utf8");
+  for (const provider of ["password", "google", "github", "microsoft", "discord", "facebook", "apple"]) {
+    assert.ok(metricsSource.includes(`"${provider}"`), `missing auth provider ${provider}`);
+  }
+  assert.match(metricsSource, /keepalive:\s*report\.phase\s*===\s*"close"/);
+  const manualHtml = await readFile(new URL("../manual/index.html", import.meta.url), "utf8");
+  assert.match(manualHtml, /<script src="\.\.\/assets\/js\/app-version\.js"><\/script>/);
 });

@@ -352,7 +352,13 @@
 
       function readByteSafe(address) {
         try {
-          return ctx.engine.readByte(address >>> 0, false) & 0xff;
+          const addr = address >>> 0;
+          if (typeof ctx.engine.readRawWord === "function") {
+            const aligned = (addr & ~3) >>> 0;
+            const shift = (addr & 3) * 8;
+            return (ctx.engine.readRawWord(aligned) >>> shift) & 0xff;
+          }
+          return ctx.engine.readByte(addr, false) & 0xff;
         } catch {
           return 0;
         }
@@ -360,7 +366,17 @@
 
       function writeByteSafe(address, value) {
         try {
-          ctx.engine.writeByte(address >>> 0, value & 0xff);
+          const addr = address >>> 0;
+          const byte = value & 0xff;
+          if (typeof ctx.engine.readRawWord === "function" && typeof ctx.engine.writeDeviceWord === "function") {
+            const aligned = (addr & ~3) >>> 0;
+            const shift = (addr & 3) * 8;
+            const current = ctx.engine.readRawWord(aligned) >>> 0;
+            const next = ((current & ~(0xff << shift)) | (byte << shift)) >>> 0;
+            ctx.engine.writeDeviceWord(aligned, next);
+            return true;
+          }
+          ctx.engine.writeByte(addr, byte);
           return true;
         } catch {
           return false;
@@ -701,6 +717,8 @@
         activeDisplayDelta = null;
       }
 
+      let attachedMmioBase = null;
+
       function detachDeviceObservers() {
         try {
           detachMemoryObserver();
@@ -710,12 +728,14 @@
         }
         detachMemoryObserver = () => {};
         detachInstructionObserver = () => {};
+        attachedMmioBase = null;
       }
 
       function attachDeviceObservers() {
         detachDeviceObservers();
         if (!ctx.engine || typeof ctx.engine.registerMemoryObserver !== "function") return;
         const { RECEIVER_DATA, TRANSMITTER_DATA } = addresses();
+        attachedMmioBase = RECEIVER_DATA >>> 0;
         detachMemoryObserver = ctx.engine.registerMemoryObserver({
           start: RECEIVER_DATA,
           end: TRANSMITTER_DATA,
@@ -754,14 +774,16 @@
         randomAccessMode = false;
         initializeDisplay(false);
         keyboardArea.value = "";
-        const { TRANSMITTER_CONTROL, RECEIVER_CONTROL } = addresses();
-        writeByteSafe(TRANSMITTER_CONTROL, readyBitSet(TRANSMITTER_CONTROL));
-        writeByteSafe(RECEIVER_CONTROL, readyBitCleared(RECEIVER_CONTROL));
+        if (connected) {
+          const { TRANSMITTER_CONTROL, RECEIVER_CONTROL } = addresses();
+          writeByteSafe(TRANSMITTER_CONTROL, readyBitSet(TRANSMITTER_CONTROL));
+          writeByteSafe(RECEIVER_CONTROL, readyBitCleared(RECEIVER_CONTROL));
+        }
         updateTitles();
       }
 
       keyboardArea.addEventListener("keydown", (event) => {
-        if (!connected) return;
+        if (!connected || event.ctrlKey || event.metaKey || event.altKey) return;
 
         if (event.key.length === 1) {
           queueKey(event.key.charCodeAt(0));
@@ -838,6 +860,7 @@
       refreshUiText();
 
       return {
+        root: shell.root,
         isConnected: () => connected,
         open() {
           shell.open();
@@ -858,6 +881,9 @@
             ? (snapshot.runtimeRevision >>> 0)
             : null;
           if (!connected || !snapshot) return;
+          if ((addresses().RECEIVER_DATA >>> 0) !== attachedMmioBase) {
+            attachDeviceObservers();
+          }
 
           const nextStep = getSnapshotStep(snapshot);
           const previousStep = getSnapshotStep(previous);

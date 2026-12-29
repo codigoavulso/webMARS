@@ -14,7 +14,8 @@
   <table>
     <tr><th>Profil</th><th>Cel</th></tr>
     <tr><td><code>C0-S0</code> do <code>C0-S4</code></td><td>Skumulowane podzbiory nauczania, przechodzące od wyrażeń i przepływu sterowania do funkcji, tablic, wskaźników, struktur, typedef, kontraktów i bibliotek.</td></tr>
-    <tr><td><code>C1-NATIVE</code></td><td>Domyślny, najbardziej wydajny profil: adresowany bajtowo <code>char</code>/<code>char *</code>, natywne ciągi znaków, <code>argc/argv</code>, wskaźniki funkcji i <code>void *</code>.</td></tr>
+    <tr><td><code>C1-NATIVE</code></td><td>Pełny profil rozszerzeń dydaktycznych: adresowane bajtowo <code>char</code>/<code>char *</code>, natywne napisy, <code>argc/argv</code>, wskaźniki do funkcji i <code>void *</code>.</td></tr>
+    <tr><td><code>C99</code></td><td>Profil domyślny: rozszerza <code>C1-NATIVE</code> o dodatkowe funkcje C99 (w tym <code>&lt;stdarg.h&gt;</code>, funkcje o zmiennej liczbie argumentów oraz rozszerzone deklaracje i wyrażenia).</td></tr>
   </table>
   <p>Jeśli źródło wymaga wyższego profilu, kompilacja emituje profil skupiony <code>MC_SUBSET_MISMATCH</code> diagnostycznym, a nie kaskadą błędów wtórnych.</p>
 
@@ -22,7 +23,7 @@
   <ol class="steps">
     <li>Wybierz żądany profil i opcje wyjściowe w <b>Ustawienia → Mini-C preferencje</b>.</li>
     <li>Otwórz jeden lub więcej <code>.c</code> plików w tym samym projekcie.</li>
-    <li>Wybierz <b>Uruchom → Skompiluj C0</b> lub naciśnij <kbd>F4</kbd>.</li>
+    <li>Wybierz <b>Uruchom → Skompiluj</b> lub naciśnij <kbd>F4</kbd>.</li>
     <li>Przejrzyj diagnostykę i wygenerowany zespół MIPS. Złóż i uruchom wygenerowany program normalnie.</li>
   </ol>
 
@@ -30,7 +31,7 @@
   <ul>
     <li>Używanie argumentów <code>$a0</code>–<code>$a3</code>, dodatkowe argumenty używają stosu, a zwracane wartości używają <code>$v0</code> (i <code>$v1</code> tam, gdzie to stosowne).</li>
     <li>Rejestry i ramki stosu zapisane przez wywołanie są zgodne z oczekiwaniami MIPS o32.</li>
-    <li><code>main(void)</code> oraz w C1-NATIVE, <code>main(int argc, char **argv)</code> są obsługiwane.</li>
+    <li><code>main(void)</code> oraz w C1-NATIVE/C99, <code>main(int argc, char **argv)</code> są obsługiwane.</li>
     <li>Dla webMARS argumentów programu, <code>argv[0]</code> jest pierwszym tokenem dostarczonym przez użytkownika; nie ma automatycznego wpisu nazwy pliku wykonywalnego.</li>
   </ul>
 

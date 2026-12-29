@@ -14,7 +14,8 @@
   <table>
     <tr><th>Profile</th><th>Purpose</th></tr>
     <tr><td><code>C0-S0</code> to <code>C0-S4</code></td><td>Cumulative teaching subsets, progressing from expressions and control flow to functions, arrays, pointers, structures, typedefs, contracts and libraries.</td></tr>
-    <tr><td><code>C1-NATIVE</code></td><td>The default, most capable profile: byte-addressed <code>char</code>/<code>char *</code>, native strings, <code>argc/argv</code>, function pointers and <code>void *</code>.</td></tr>
+    <tr><td><code>C1-NATIVE</code></td><td>Full teaching-extension profile: byte-addressed <code>char</code>/<code>char *</code>, native strings, <code>argc/argv</code>, function pointers and <code>void *</code>.</td></tr>
+    <tr><td><code>C99</code></td><td>Default profile: extends <code>C1-NATIVE</code> with additional C99 features (including <code>&lt;stdarg.h&gt;</code>, variadic functions, and expanded declarations and expressions).</td></tr>
   </table>
   <p>If a source requires a higher profile, compilation emits one focused <code>MC_SUBSET_MISMATCH</code> diagnostic rather than a cascade of secondary errors.</p>
 
@@ -22,7 +23,7 @@
   <ol class="steps">
     <li>Select the desired profile and output options in <b>Settings → Mini-C preferences</b>.</li>
     <li>Open one or more <code>.c</code> files in the same project.</li>
-    <li>Select <b>Run → Compile C0</b> or press <kbd>F4</kbd>.</li>
+    <li>Select <b>Run → Compile</b> or press <kbd>F4</kbd>.</li>
     <li>Review diagnostics and generated MIPS assembly. Assemble and run the generated program normally.</li>
   </ol>
 
@@ -30,7 +31,7 @@
   <ul>
     <li>Arguments use <code>$a0</code>–<code>$a3</code>, additional arguments use the stack, and return values use <code>$v0</code> (and <code>$v1</code> where appropriate).</li>
     <li>Callee-saved registers and stack frames follow MIPS o32 expectations.</li>
-    <li><code>main(void)</code> and, in C1-NATIVE, <code>main(int argc, char **argv)</code> are supported.</li>
+    <li><code>main(void)</code> and, in C1-NATIVE/C99, <code>main(int argc, char **argv)</code> are supported.</li>
     <li>For webMARS program arguments, <code>argv[0]</code> is the first token supplied by the user; there is no automatic executable-name entry.</li>
   </ul>
 

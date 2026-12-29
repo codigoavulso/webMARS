@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import vm from "node:vm";
 import { createJavaScriptEngine, loadMiniCCompiler, loadScripts } from "./helpers/engines.mjs";
 
 let compiler = null;
@@ -3778,5 +3779,36 @@ test("plain integer arrays and single structs still behave", async () => {
     await runC(`struct P{int x;int y;};
 int main(void){struct P* p = alloc(struct P);p->x=2;p->y=5;print_int(p->x*p->y);return 0;}`),
     "10"
+  );
+});
+
+test("lazy Mini-C diagnostic translator localizes static, pattern and preprocessor diagnostics in PT-PT while keeping English verbatim", async () => {
+  const compilerSource = await readFile(new URL("../assets/js/app-modules/17-mini-c-compiler.js", import.meta.url), "utf8");
+  const start = compilerSource.indexOf("  const MINI_C_DIAG_PT =");
+  const end = compilerSource.indexOf("  registry.miniCCompiler = Object.freeze({", start);
+  assert.ok(start >= 0 && end > start, "WebMarsMiniCDiagnosticsI18n block must exist inside 17-mini-c-compiler.js");
+  const scope = { window: undefined };
+  vm.runInNewContext(compilerSource.slice(start, end), { window: undefined, globalThis: scope, Object, String });
+  const translator = scope.WebMarsMiniCDiagnosticsI18n;
+  assert.equal(typeof translator?.translate, "function");
+  assert.equal(translator.translate("Missing required function 'main'.", "en"), "Missing required function 'main'.");
+  assert.equal(translator.translate("Missing required function 'main'.", "pt"), "Falta a função obrigatória 'main'.");
+  assert.equal(translator.translate("Variadic macros require the C99 profile.", "pt"), "Macros variádicas requerem o perfil C99.");
+  assert.equal(
+    translator.translate("Tag 'Foo' was already declared as 'struct'.", "pt"),
+    "A etiqueta 'Foo' já foi declarada como 'struct'."
+  );
+  const runtimeSource = await readFile(new URL("../assets/js/app-modules/20-app-runtime.js", import.meta.url), "utf8");
+  assert.match(runtimeSource, /globalThis\.WebMarsMiniCDiagnosticsI18n/);
+  const fnMatch = runtimeSource.match(/^function translateDiagnosticMessage\(message\) \{[\s\S]*?^\}/m);
+  assert.ok(fnMatch, "translateDiagnosticMessage must exist in 20-app-runtime.js");
+  const runtimeCtx = vm.createContext({
+    getI18nApi: () => ({ getLanguage: () => "pt" }),
+    translateText: (text) => text,
+    globalThis: { WebMarsMiniCDiagnosticsI18n: translator }
+  });
+  assert.equal(
+    vm.runInContext(`${fnMatch[0]}\ntranslateDiagnosticMessage("Missing required function 'main'.");`, runtimeCtx),
+    "Falta a função obrigatória 'main'."
   );
 });

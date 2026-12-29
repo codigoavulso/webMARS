@@ -130,23 +130,49 @@
         drawCtx.fill();
       }
 
+      let observedTarget = null;
+      let lastObservedWidth = -1;
+      let lastObservedHeight = -1;
+
       function detachResizeObserver() {
         if (resizeObserver) {
           try { resizeObserver.disconnect(); } catch {}
           resizeObserver = null;
         }
+        observedTarget = null;
+        lastObservedWidth = -1;
+        lastObservedHeight = -1;
       }
 
       function attachResizeObserver(target) {
+        if (!target || !autoResizeCheck.checked || typeof ResizeObserver !== "function") {
+          detachResizeObserver();
+          return;
+        }
+        if (resizeObserver && observedTarget === target) return;
         detachResizeObserver();
-        if (!target || !autoResizeCheck.checked || typeof ResizeObserver !== "function") return;
-        resizeObserver = new ResizeObserver(() => {
-          capture();
+        observedTarget = target;
+        const rect = target.getBoundingClientRect();
+        lastObservedWidth = Math.round(rect.width);
+        lastObservedHeight = Math.round(rect.height);
+        let skipInitial = true;
+        resizeObserver = new ResizeObserver((entries) => {
+          if (skipInitial) {
+            skipInitial = false;
+            return;
+          }
+          const entry = entries?.[entries.length - 1];
+          const w = Math.round(entry?.contentRect?.width ?? target.getBoundingClientRect().width);
+          const h = Math.round(entry?.contentRect?.height ?? target.getBoundingClientRect().height);
+          if (w === lastObservedWidth && h === lastObservedHeight) return;
+          lastObservedWidth = w;
+          lastObservedHeight = h;
+          capture({ fromResizeObserver: true });
         });
         resizeObserver.observe(target);
       }
 
-      function capture() {
+      function capture(options = {}) {
         const selector = targetSelect.value;
         const target = document.querySelector(selector);
         if (!(target instanceof HTMLElement)) {
@@ -155,6 +181,13 @@
         }
 
         const clone = target.cloneNode(true);
+        // Prevent exponential O(2^N) self-cloning when capturing #mars-desktop.
+        if (clone.id === "window-tool-screen-magnifier") {
+          return;
+        }
+        clone.querySelectorAll?.("#window-tool-screen-magnifier, .smag-content").forEach((node) => {
+          node.remove();
+        });
         clearIds(clone);
 
         content.innerHTML = "";
@@ -175,7 +208,7 @@
 
         updateOverlaySize();
         clearMarkup();
-        attachResizeObserver(target);
+        if (!options.fromResizeObserver) attachResizeObserver(target);
         lastTargetSelector = selector;
       }
 
@@ -229,6 +262,7 @@
       capture();
 
       return {
+        root: shell.root,
         isConnected: () => false,
         open() {
           shell.open();

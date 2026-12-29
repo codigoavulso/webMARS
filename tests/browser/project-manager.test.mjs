@@ -41,7 +41,10 @@ async function openFixture(t, root, { configure = false, mock = () => {} } = {})
     await context.close();
     await new Promise((done, reject) => server.close(error => error ? reject(error) : done()));
   });
-  await context.addInitScript(() => localStorage.setItem("mars45-web-about-visited-v1", "1"));
+  await context.addInitScript(() => {
+    localStorage.setItem("mars45-web-about-visited-v1", "1");
+    sessionStorage.setItem("webmars-newyear-2027-seen-session", "1");
+  });
   const headers = {
     "Access-Control-Allow-Origin": origin,
     "Access-Control-Allow-Credentials": "true",

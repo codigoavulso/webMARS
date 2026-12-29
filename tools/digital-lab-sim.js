@@ -40,9 +40,9 @@
       .dlab-digit {
         width: 80px;
         height: 108px;
-        border: 1px solid #8f8f8f;
+        border: 1px solid var(--line);
         border-radius: 3px;
-        background: #fff;
+        background: var(--surface);
         image-rendering: crisp-edges;
       }
 
@@ -50,6 +50,12 @@
         display: grid;
         grid-template-columns: repeat(4, minmax(38px, 1fr));
         gap: 5px;
+      }
+
+      .dlab-key.active {
+        background: #35b54a;
+        border-color: #2f9440;
+        color: #ffffff;
       }
 
       .dlab-key {
@@ -127,12 +133,15 @@
     const ctx2d = canvas.getContext("2d");
     const w = canvas.width;
     const h = canvas.height;
+    const styles = getComputedStyle(document.documentElement);
+    const bg = styles.getPropertyValue("--surface").trim() || "#ffffff";
+    const isDark = document.documentElement.getAttribute("data-theme-tone") === "dark";
     ctx2d.clearRect(0, 0, w, h);
-    ctx2d.fillStyle = "#ffffff";
+    ctx2d.fillStyle = bg;
     ctx2d.fillRect(0, 0, w, h);
 
-    const on = "#ff2020";
-    const off = "#d3d3d3";
+    const on = isDark ? "#ff4d4d" : "#ff2020";
+    const off = isDark ? "rgba(255,255,255,0.10)" : "#d3d3d3";
     const thick = Math.max(5, Math.floor(w * 0.1));
     const margin = Math.max(5, Math.floor(w * 0.14));
 
@@ -164,7 +173,7 @@
     id: "digital-lab-sim",
     label: "Digital Lab Sim",
     create(ctx) {
-      const shell = ctx.createToolWindowShell("digital-lab-sim", "Digital Lab Sim", 470, 290, `
+      const shell = ctx.createToolWindowShell("digital-lab-sim", "Digital Lab Sim", 470, 320, `
         <div class="mars-tool-shell dlab-tool">
           <h2 class="mars-tool-heading">Digital Lab Sim</h2>
           <div class="dlab-main">
@@ -227,9 +236,18 @@
         };
       }
 
+      let lastDisplay1 = -1;
+      let lastDisplay2 = -1;
+
       function readByteSafe(address) {
         try {
-          return ctx.engine.readByte(address >>> 0, false) & 0xff;
+          const addr = address >>> 0;
+          if (typeof ctx.engine.readRawWord === "function") {
+            const aligned = (addr & ~3) >>> 0;
+            const shift = (addr & 3) * 8;
+            return (ctx.engine.readRawWord(aligned) >>> shift) & 0xff;
+          }
+          return ctx.engine.readByte(addr, false) & 0xff;
         } catch {
           return 0;
         }
@@ -237,7 +255,19 @@
 
       function writeByteSafe(address, value) {
         try {
-          ctx.engine.writeByte(address >>> 0, value & 0xff);
+          const addr = address >>> 0;
+          const byte = value & 0xff;
+          if (typeof ctx.engine.readRawWord === "function" && typeof ctx.engine.writeDeviceWord === "function") {
+            const aligned = (addr & ~3) >>> 0;
+            const shift = (addr & 3) * 8;
+            const current = ctx.engine.readRawWord(aligned) >>> 0;
+            const currentByte = (current >>> shift) & 0xff;
+            if (currentByte === byte) return;
+            const next = ((current & ~(0xff << shift)) | (byte << shift)) >>> 0;
+            ctx.engine.writeDeviceWord(aligned, next);
+            return;
+          }
+          ctx.engine.writeByte(addr, byte);
         } catch {
           // ignore writes rejected by memory config
         }
@@ -253,14 +283,6 @@
           const isActive = Boolean(pressedKey && entry.row === pressedKey.row && entry.col === pressedKey.col);
           entry.button.classList.toggle("active", isActive);
           entry.button.setAttribute("aria-pressed", isActive ? "true" : "false");
-          entry.button.style.setProperty("background", isActive ? "#35b54a" : "var(--flat-hi)", "important");
-          entry.button.style.setProperty("background-color", isActive ? "#35b54a" : "var(--flat-hi)", "important");
-          entry.button.style.setProperty("background-image", "none", "important");
-          entry.button.style.setProperty("border-color", isActive ? "#2f9440" : "var(--flat-line-soft)", "important");
-          entry.button.style.setProperty("color", isActive ? "#ffffff" : "var(--flat-text)", "important");
-          entry.button.style.setProperty("box-shadow", "none", "important");
-          entry.button.style.setProperty("transform", "none", "important");
-          entry.button.style.setProperty("outline", "none", "important");
         });
       }
 
@@ -286,12 +308,22 @@
         ctx.engine.requestExternalInterrupt(cause);
       }
 
-      function updateFromMemory() {
+      function updateDisplaysFromMemory(force = false) {
         const a = addresses();
         const rightValue = readByteSafe(a.DISPLAY_1);
         const leftValue = readByteSafe(a.DISPLAY_2);
-        drawSevenSegment(rightDigit, rightValue);
-        drawSevenSegment(leftDigit, leftValue);
+        if (force || rightValue !== lastDisplay1) {
+          lastDisplay1 = rightValue;
+          drawSevenSegment(rightDigit, rightValue);
+        }
+        if (force || leftValue !== lastDisplay2) {
+          lastDisplay2 = leftValue;
+          drawSevenSegment(leftDigit, leftValue);
+        }
+      }
+
+      function updateFromMemory() {
+        updateDisplaysFromMemory(true);
         updateKeyboardOutput();
       }
 
@@ -340,7 +372,7 @@
             const sameKey = Boolean(pressedKey && pressedKey.row === rowIndex && pressedKey.col === colIndex);
             if (sameKey) {
               pressedKey = null;
-              writeByteSafe(addresses().KEYBOARD_OUT, 0);
+              if (connected) writeByteSafe(addresses().KEYBOARD_OUT, 0);
             } else {
               pressedKey = {
                 label,
@@ -348,12 +380,12 @@
                 col: colIndex,
                 code: ((COL_BITS[colIndex] << 4) | ROW_BITS[rowIndex]) >>> 0
               };
-              if ((readByteSafe(addresses().KEYBOARD_CTRL) & 0x80) !== 0) {
+              if (connected && (readByteSafe(addresses().KEYBOARD_CTRL) & 0x80) !== 0) {
                 requestInterrupt(HEXA_KEYBOARD_INTERRUPT_CAUSE);
               }
             }
             highlightKeypad();
-            updateKeyboardOutput();
+            if (connected) updateKeyboardOutput();
           });
           keyButtons.push({ row: rowIndex, col: colIndex, button });
           keypadRoot.appendChild(button);
@@ -377,10 +409,12 @@
       resetButton.addEventListener("click", () => {
         pressedKey = null;
         counterValue = counterValueMax;
+        lastDisplay1 = 0;
+        lastDisplay2 = 0;
         highlightKeypad();
         drawSevenSegment(leftDigit, 0);
         drawSevenSegment(rightDigit, 0);
-        writeByteSafe(addresses().KEYBOARD_OUT, 0);
+        if (connected) writeByteSafe(addresses().KEYBOARD_OUT, 0);
       });
 
       helpButton.addEventListener("click", () => {
@@ -393,11 +427,13 @@
       });
 
       subscribeLanguageChange(refreshUiText);
+      window.addEventListener("webmars:theme-changed", updateFromMemory);
       drawSevenSegment(leftDigit, 0);
       drawSevenSegment(rightDigit, 0);
       refreshUiText();
 
       return {
+        root: shell.root,
         isConnected: () => connected,
         open() {
           shell.open();
@@ -407,6 +443,11 @@
         close() {
           removeCounterObserver();
           shell.close();
+        },
+        onRuntimeEvent(event) {
+          if (!connected || !event || event.type !== "instruction") return;
+          updateDisplaysFromMemory(false);
+          updateKeyboardOutput();
         },
         onSnapshot(snapshot) {
           if (!connected || !snapshot) return;

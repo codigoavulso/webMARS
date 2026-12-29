@@ -1958,3 +1958,37 @@ test("TTY mouse motion coalesces to the latest report without delaying barriers"
     "a non-motion event must flush the latest position before appending its own bytes"
   );
 });
+
+test("TTY and Bitmap terminal tools raise external interrupts when control bit 0x02 is enabled", async () => {
+  const ttySource = await readFile(resolve(projectRoot, "tools/tty-ansi-terminal.js"), "utf8");
+  const bitmapSource = await readFile(resolve(projectRoot, "tools/bitmap-terminal-tool.js"), "utf8");
+  assert.match(ttySource, /readByteSafe\(RECEIVER_CONTROL\)\s*&\s*0x2[\s\S]{0,220}requestExternalInterrupt\(cause\)/);
+  assert.match(ttySource, /readByteSafe\(TRANSMITTER_CONTROL\)\s*&\s*0x2[\s\S]{0,220}requestExternalInterrupt\(cause\)/);
+  assert.match(bitmapSource, /readByteSafe\(RECEIVER_CONTROL\)\s*&\s*0x2[\s\S]{0,220}requestExternalInterrupt\(cause\)/);
+});
+
+test("analytical tools expose onSnapshot and reset when runtimeRevision changes", async () => {
+  const checks = [
+    ["tools/bht-simulator.js", /onSnapshot\(snapshot\)[\s\S]{0,260}lastRuntimeRevision !== revision[\s\S]{0,100}resetModel\(\)/],
+    ["tools/instruction-counter.js", /onSnapshot:\s*\(\(\) => \{[\s\S]{0,260}lastRevision !== revision\) resetCounters\(\)/],
+    ["tools/instruction-statistics.js", /onSnapshot:\s*\(\(\) => \{[\s\S]{0,260}lastRevision !== revision\) resetCounters\(\)/],
+    ["tools/memory-reference-visualization.js", /onSnapshot:\s*\(\(\) => \{[\s\S]{0,260}lastRevision !== revision\) resetCounts\(\)/]
+  ];
+  for (const [file, pattern] of checks) {
+    const source = await readFile(resolve(projectRoot, file), "utf8");
+    assert.match(source, pattern, `${file} must reset on runtimeRevision change`);
+  }
+});
+
+test("stack visualizer tracks $a0-$a3 call arguments through instruction deltas", async () => {
+  const source = await readFile(resolve(projectRoot, "tools/stack-visualizer.js"), "utf8");
+  assert.match(source, /let trackedArgs = null;/);
+  assert.match(source, /findRegisterChange\(event\.registerChanges,\s*4 \+ argIdx\)/);
+  assert.match(source, /const capturedArgs = \(typeof trackedArgs !== "undefined" && Array\.isArray\(trackedArgs\)\)\s*\?\s*trackedArgs\.slice\(\)/);
+  assert.match(source, /trackedArgs = Array\.isArray\(delta\.trackedArgs\) \? delta\.trackedArgs\.slice\(\) : null;/);
+});
+
+test("float representation hex input accepts 0x prefix without truncating 8 hex digits", async () => {
+  const source = await readFile(resolve(projectRoot, "tools/float-representation.js"), "utf8");
+  assert.match(source, /<input class="float-hex"[^>]*maxlength="10"[^>]*data-fr="hex"/);
+});

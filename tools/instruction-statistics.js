@@ -22,11 +22,15 @@
       .istats-fill[data-is-fill="branch"] { background:linear-gradient(90deg, #ffa726, #fb8c00); }
       .istats-fill[data-is-fill="memory"] { background:linear-gradient(90deg, #ef5350, #e53935); }
       .istats-fill[data-is-fill="other"] { background:linear-gradient(90deg, #78909c, #546e7a); }
-      .istats-bar span { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font:700 11px Consolas, monospace; color:var(--text); }
+      .istats-bar span { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font:700 11px Consolas, monospace; color:var(--text); text-shadow:0 0 3px var(--surface), 0 0 3px var(--surface); }
       .istats-footer { margin-top:auto; display:flex; gap:8px; align-items:center; justify-content:space-between; padding-top:4px; border-top:1px solid var(--line); }
       .istats-footer .ctrl { flex:1; text-align:center; font-size:11px; font-weight:600; color:var(--text-muted); }
       .istats-footer .tool-btn { min-width:96px; }
       .istats-footer .tool-btn[data-is="connect"] { background:var(--accent); border-color:var(--accent-strong); color:var(--text-on-accent,#fff); font-weight:700; }
+
+      .desktop-stacked .istats-grid { grid-template-columns:auto 1fr; gap:5px 8px; }
+      .desktop-stacked .istats-bar { grid-column:1 / -1; height:20px; }
+      .desktop-stacked .istats-footer .tool-btn { min-width:0; flex:1 1 auto; }
     `;
     document.head.appendChild(style);
   }
@@ -73,7 +77,7 @@
     id: "instruction-statistics",
     label: "Instruction Statistics",
     create(ctx) {
-      const shell = ctx.createToolWindowShell("instruction-statistics", "Instruction Statistics", 460, 260, `
+      const shell = ctx.createToolWindowShell("instruction-statistics", "Instruction Statistics", 460, 300, `
         <div class="istats-tool">
           <div class="istats-grid">
             <label for="is-total">Total:</label>
@@ -186,6 +190,15 @@
       return {
         open: shell.open,
         close: shell.close,
+        onSnapshot: (() => {
+          let lastRevision = null;
+          return (snapshot) => {
+            if (!snapshot) return;
+            const revision = snapshot.runtimeRevision >>> 0;
+            if (lastRevision !== null && lastRevision !== revision) resetCounters();
+            lastRevision = revision;
+          };
+        })(),
         ...ctx.createInstructionCounterEvents({ isConnected: () => connected, history, countInstruction, render })
       };
     }

@@ -234,6 +234,11 @@
     runtimeReady = true;
     void confirmArrival();
     void checkForUpdate();
+    if (arrival?.to === currentId && typeof window.WebMarsUsage?.trackBuildUpdate !== "function") {
+      window.setTimeout(() => {
+        if (pageActive) void confirmArrival();
+      }, 1500);
+    }
   }, { once: true });
   window.addEventListener("pageshow", () => {
     pageActive = true;

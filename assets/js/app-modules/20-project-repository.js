@@ -140,7 +140,15 @@
     if (!db) return false;
     const marker = await getMeta(db, "migration");
     if (marker?.value?.version >= 1) return true;
-    const projects = legacyProjects().map((project) => record(project));
+    const rawProjects = legacyProjects().map((project) => record(project));
+    const projectsByRoot = new Map();
+    rawProjects.forEach((project) => {
+      const existing = projectsByRoot.get(project.rootKey);
+      if (!existing || (Number(project.updatedAt) || 0) >= (Number(existing.updatedAt) || 0)) {
+        projectsByRoot.set(project.rootKey, project);
+      }
+    });
+    const projects = Array.from(projectsByRoot.values());
     const trash = legacyTrash().map((project, index) => record(project, {
       id: String(project.id || `trash-${index}-${createId(projectRoot(project))}`),
       deletedAt: Number(project.deletedAt) || Date.now(),

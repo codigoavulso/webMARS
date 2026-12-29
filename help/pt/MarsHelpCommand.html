@@ -14,7 +14,8 @@
   <table>
     <tr><th>Perfil</th><th>Objetivo</th></tr>
     <tr><td><code>C0-S0</code> a <code>C0-S4</code></td><td>Subconjuntos cumulativos que evoluem de expressões e controlo para funções, arrays, ponteiros, estruturas, typedefs, contratos e bibliotecas.</td></tr>
-    <tr><td><code>C1-NATIVE</code></td><td>Perfil predefinido e mais completo: <code>char</code>/<code>char *</code> por bytes, strings nativas, <code>argc/argv</code>, ponteiros para funções e <code>void *</code>.</td></tr>
+    <tr><td><code>C1-NATIVE</code></td><td>Perfil completo de extensões educativas: <code>char</code>/<code>char *</code> por bytes, strings nativas, <code>argc/argv</code>, ponteiros para funções e <code>void *</code>.</td></tr>
+    <tr><td><code>C99</code></td><td>Perfil predefinido: estende <code>C1-NATIVE</code> com recursos C99 adicionais (incluindo <code>&lt;stdarg.h&gt;</code>, funções variádicas e expressões/declarações alargadas).</td></tr>
   </table>
   <p>Se uma fonte exigir um perfil superior, é emitido um único diagnóstico <code>MC_SUBSET_MISMATCH</code>, evitando uma cascata de erros secundários.</p>
 
@@ -22,7 +23,7 @@
   <ol class="steps">
     <li>Selecione o perfil e a saída em <b>Definições → Preferências Mini-C</b>.</li>
     <li>Abra um ou mais ficheiros <code>.c</code> no mesmo projeto.</li>
-    <li>Selecione <b>Executar → Compilar C0</b> ou prima <kbd>F4</kbd>.</li>
+    <li>Selecione <b>Executar → Compilar</b> ou prima <kbd>F4</kbd>.</li>
     <li>Reveja os diagnósticos e o Assembly gerado; depois monte e execute normalmente.</li>
   </ol>
 
@@ -30,7 +31,7 @@
   <ul>
     <li>Os argumentos usam <code>$a0</code>–<code>$a3</code>, os adicionais usam a stack e os resultados usam <code>$v0</code> e, quando aplicável, <code>$v1</code>.</li>
     <li>Registos preservados e stack frames seguem MIPS o32.</li>
-    <li>São suportados <code>main(void)</code> e, em C1-NATIVE, <code>main(int argc, char **argv)</code>.</li>
+    <li>São suportados <code>main(void)</code> e, em <code>C1-NATIVE</code>/<code>C99</code>, <code>main(int argc, char **argv)</code>.</li>
     <li><code>argv[0]</code> é o primeiro token introduzido pelo utilizador; não é adicionado automaticamente um nome de executável.</li>
   </ul>
 

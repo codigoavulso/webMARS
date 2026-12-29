@@ -870,7 +870,7 @@ function getReferenceSyscallMatrix() {
 
 const MANUAL_PSEUDO_EXPANSION_OPS = new Set([
   "nop", "move", "not", "abs", "neg", "negu",
-  "li",
+  "li", "la",
   "add", "addu", "sub", "subu", "subi", "subiu",
   "addi", "addiu", "andi", "ori", "xori",
   "and", "or", "xor",
@@ -1095,11 +1095,24 @@ class CapturedMachineState {
     this.isSimple = true;
   }
 
-  resetSimple(pc, steps, prevLastMemWrite) {
+  resetSimple(pc, steps, prevLastMemWrite, engine = null) {
     this.pc = pc;
     this.steps = steps;
     this.p = pc;
     this.s = steps;
+    if (engine !== null) {
+      this.halted = engine.halted;
+      this.fpuControlStatus = engine.fpuControlStatus | 0;
+      this.heapPointer = engine.heapPointer >>> 0;
+      this.reservedHeapMappedBytes = engine.reservedHeapMappedBytes;
+      this.delayedBranchTarget = engine.delayedBranchTarget == null ? null : (engine.delayedBranchTarget >>> 0);
+      this.delayedBranchAddress = engine.delayedBranchAddress == null ? null : (engine.delayedBranchAddress >>> 0);
+      this.llReservationAddress = engine.llReservationAddress == null ? null : (engine.llReservationAddress >>> 0);
+      this.stdinClosed = engine.stdinClosed === true;
+      this.nextImageHandleId = engine.nextImageHandleId | 0;
+      this.bitmapMmioConfig = engine.bitmapMmioConfig;
+      this.pendingExternalInterrupt = engine.pendingExternalInterrupt | 0;
+    }
     this.lastMemoryWriteAddress = prevLastMemWrite;
     this.r0i = -1;
     this.r0v = 0;
@@ -1115,9 +1128,16 @@ class CapturedMachineState {
     this.m = null;
     this.memoryChanges = null;
     this.h = undefined;
+    this.fc = undefined;
+    this.hp = undefined;
     this.hm = undefined;
+    this.db = undefined;
+    this.da = undefined;
     this.ll = undefined;
     this.mw = undefined;
+    this.si = undefined;
+    this.xi = undefined;
+    this.ni = undefined;
     this.bc = undefined;
     this.estimatedBytes = 128;
   }
@@ -3258,7 +3278,7 @@ class MarsEngine {
       const raw = String(tokens[index] ?? "").trim();
       if (!raw) return reportType(index);
       const parsed = parseImmediate(raw);
-      const value = Number.isFinite(parsed) ? parsed : this.resolveValue(raw);
+      const value = Number.isFinite(parsed) ? parsed : this.resolveValueUnclamped(raw);
       if (!Number.isFinite(value)) {
         if (allowUnresolvedSymbols && isPotentialSymbolExpression(raw)) return true;
         return reportUndefined(index);
@@ -3269,7 +3289,12 @@ class MarsEngine {
     const expectMemory = (index) => {
       const raw = String(tokens[index] ?? "").trim();
       if (!raw) return reportFormat();
-      if (this.resolveExecutionMemoryOperand(raw)) return true;
+      const memOp = this.resolveExecutionMemoryOperand(raw, { preserveRange: true });
+      if (memOp) {
+        if (memOp.base < 0) return reportFormat();
+        if (memOp.offset < -32768 || memOp.offset > 32767) return reportRange(index);
+        return true;
+      }
 
       const compact = raw.replace(/\s+/g, "");
       const hasParenSyntax = compact.includes("(") || compact.includes(")");
@@ -3313,13 +3338,14 @@ class MarsEngine {
       const raw = String(tokens[index] ?? "").trim();
       const label = this.resolveLabelAddress(raw);
       const immediate = parseImmediate(raw);
-      const expression = this.resolveValue(raw);
+      const expression = this.resolveValueUnclamped(raw);
       const target = label !== null
         ? label
         : Number.isFinite(immediate)
           ? immediate
           : expression;
       if (Number.isFinite(target)) {
+        if (target < 0 || target > 0xffffffff) return reportRange(index);
         const absolute = target >>> 0;
         if ((absolute & 0x3) !== 0 || (absolute & 0xf0000000) !== (nextPc & 0xf0000000)) {
           return reportRange(index);
@@ -3395,42 +3421,50 @@ class MarsEngine {
     return true;
   }
 
-  resolveExecutionMemoryOperand(token) {
+  resolveExecutionMemoryOperand(token, options = null) {
+    const preserveRange = options?.preserveRange === true;
+    const normOffset = (value) => (preserveRange ? value : clamp32(value));
     const parsed = extractOffsetAndBase(String(token ?? ""));
     if (parsed) {
       const base = this.resolveRegister(parsed.base);
       if (base === null || !Number.isFinite(parsed.offset)) return null;
       return {
         base,
-        offset: clamp32(parsed.offset),
+        offset: normOffset(parsed.offset),
         absolute: null
       };
     }
 
-    const clean = stripToken(String(token ?? ""));
+    const clean = String(token ?? "").trim().replace(/\s+/g, "");
     if (!clean) return null;
 
-    const direct = this.resolveValue(clean);
+    const memMatch = /^(.*)\((\$?[\w\d]+)\)$/.exec(clean);
+    if (memMatch) {
+      const base = this.resolveRegister(memMatch[2]);
+      if (base === null) return null;
+      const offsetExpr = memMatch[1].trim();
+      const offset = offsetExpr ? (preserveRange ? this.resolveValueUnclamped(offsetExpr) : this.resolveValue(offsetExpr)) : 0;
+      if (!Number.isFinite(offset)) return null;
+      return {
+        base,
+        offset: normOffset(offset),
+        absolute: null
+      };
+    }
+
+    const stripped = stripToken(String(token ?? ""));
+    if (!stripped) return null;
+
+    const direct = preserveRange ? this.resolveValueUnclamped(stripped) : this.resolveValue(stripped);
     if (Number.isFinite(direct)) {
       return {
         base: -1,
-        offset: clamp32(direct),
+        offset: normOffset(direct),
         absolute: direct >>> 0
       };
     }
 
-    const memMatch = /^(.*)\((\$?[\w\d]+)\)$/.exec(clean);
-    if (!memMatch) return null;
-    const base = this.resolveRegister(memMatch[2]);
-    if (base === null) return null;
-    const offsetExpr = memMatch[1].trim();
-    const offset = offsetExpr ? this.resolveValue(offsetExpr) : 0;
-    if (!Number.isFinite(offset)) return null;
-    return {
-      base,
-      offset: clamp32(offset),
-      absolute: null
-    };
+    return null;
   }
 
   buildExecutionPlanRow(row) {
@@ -3626,8 +3660,13 @@ class MarsEngine {
         return entry;
       }
       const absolute = parseImmediate(tokens[1]);
-      if (!Number.isFinite(absolute)) return markDelegate();
-      entry.target = absolute >>> 0;
+      if (Number.isFinite(absolute)) {
+        entry.target = absolute >>> 0;
+        return entry;
+      }
+      const resolved = this.resolveValue(tokens[1]);
+      if (!Number.isFinite(resolved)) return markDelegate();
+      entry.target = resolved >>> 0;
       return entry;
     }
 
@@ -4986,6 +5025,18 @@ class MarsEngine {
     }
   }
 
+  // Updates device-owned MMIO words (e.g. System Clock counters) while preserving
+  // backstep history, without polluting program memoryAccesses or lastMemoryWriteAddress.
+  writeDeviceWord(address, value) {
+    const addr = address >>> 0;
+    const prevLastWrite = this.lastMemoryWriteAddress;
+    try {
+      return this.writeWordAtomic(addr, value);
+    } finally {
+      this.lastMemoryWriteAddress = prevLastWrite;
+    }
+  }
+
   readDoubleWords(address) {
     const addr = address >>> 0;
     this.assertAddressInStrictMemoryModel(addr, 8, "read");
@@ -5173,7 +5224,7 @@ class MarsEngine {
     this.pendingExternalInterrupt = 0;
     if (value <= 0) return null;
     this.llReservationAddress = null;
-    const preserved = this.cop0Registers[COP0_REGISTERS.cause] & 0x7ffffc83;
+    const preserved = this.cop0Registers[COP0_REGISTERS.cause] & 0x7fffff83;
     this.setCop0Value(COP0_REGISTERS.cause, preserved | ((value << 2) >>> 0));
     this.setCop0Value(COP0_REGISTERS.epc, this.pc);
     this.setCop0Value(
@@ -5196,7 +5247,7 @@ class MarsEngine {
     const faultDetail = detail ?? EXCEPTION_DETAILS[code] ?? "run_other";
     const exceptionLevelActive = (this.cop0Registers[COP0_REGISTERS.status] & (1 << 1)) !== 0;
     const preserved = this.cop0Registers[COP0_REGISTERS.cause]
-      & (exceptionLevelActive ? 0xfffffc83 : 0x7ffffc83);
+      & (exceptionLevelActive ? 0xffffff83 : 0x7fffff83);
     this.setCop0Value(COP0_REGISTERS.cause, preserved | ((code & 0x1f) << 2));
     if (Number.isFinite(badAddress)) {
       this.setCop0Value(COP0_REGISTERS.vaddr, badAddress);
@@ -5363,10 +5414,14 @@ class MarsEngine {
     const fitsUnsigned16 = (value) => value >= 0 && value <= 65535;
 
     const loadToAt = (token, preferUnsignedOri = true) => {
-      const value = asImmediate(token);
-      if (fitsSigned16(value)) return [`addiu $at, $zero, ${value}`];
-      if (preferUnsignedOri && fitsUnsigned16(value)) return [`ori $at, $zero, ${value}`];
-      const asUnsigned = value >>> 0;
+      const direct = parseImmediate(token);
+      if (!Number.isFinite(direct)) {
+        const asUnsigned = asImmediate(token) >>> 0;
+        return [`lui $at, ${high16Logical(asUnsigned)}`, `ori $at, $at, ${low16(asUnsigned)}`];
+      }
+      if (fitsSigned16(direct)) return [`addiu $at, $zero, ${direct}`];
+      if (preferUnsignedOri && fitsUnsigned16(direct)) return [`ori $at, $zero, ${direct}`];
+      const asUnsigned = direct >>> 0;
       return [`lui $at, ${high16Logical(asUnsigned)}`, `ori $at, $at, ${low16(asUnsigned)}`];
     };
     const delaySlotNop = this.settings.delayedBranching ? ["nop"] : [];
@@ -5374,8 +5429,14 @@ class MarsEngine {
 
     const nextIntegerRegister = (token) => {
       const index = this.resolveRegister(token);
+      if (index === null || index < 0 || index > 31) return token;
+      return `$${(index + 1) & 31}`;
+    };
+
+    const nextFloatRegister = (token) => {
+      const index = this.resolveFloatRegister(token);
       if (index === null || index < 0 || index >= 31) return token;
-      return `$${index + 1}`;
+      return `$f${index + 1}`;
     };
 
     const addToAddressToken = (token, delta) => {
@@ -5426,15 +5487,19 @@ class MarsEngine {
 
       case "li": {
         if (args.length < 2) return [statement];
-        const value = asImmediate(args[1]);
-        if (fitsSigned16(value)) return [`addiu ${args[0]}, $zero, ${value}`];
-        if (fitsUnsigned16(value)) return [`ori ${args[0]}, $zero, ${value}`];
-        const asUnsigned = value >>> 0;
+        const direct = parseImmediate(args[1]);
+        if (!Number.isFinite(direct)) {
+          const asUnsigned = asImmediate(args[1]) >>> 0;
+          return [`lui ${args[0]}, ${high16Logical(asUnsigned)}`, `ori ${args[0]}, ${args[0]}, ${low16(asUnsigned)}`];
+        }
+        if (fitsSigned16(direct)) return [`addiu ${args[0]}, $zero, ${direct}`];
+        if (fitsUnsigned16(direct)) return [`ori ${args[0]}, $zero, ${direct}`];
+        const asUnsigned = direct >>> 0;
         return [`lui ${args[0]}, ${high16Logical(asUnsigned)}`, `ori ${args[0]}, ${args[0]}, ${low16(asUnsigned)}`];
       }
 
       case "la": {
-        if (args.length < 2) return [statement];
+        if (args.length !== 2) return [statement];
         const destination = args[0];
         const addressToken = String(args[1]).trim();
         const memMatch = /^(.*)\((\$?[\w\d]+)\)$/.exec(addressToken.replace(/\s+/g, ""));
@@ -5442,12 +5507,20 @@ class MarsEngine {
         if (memMatch) {
           const offsetToken = (memMatch[1] && memMatch[1].length > 0) ? memMatch[1] : "0";
           const baseToken = memMatch[2];
-          const offsetValue = asImmediate(offsetToken);
-          if (fitsSigned16(offsetValue)) return [`addiu ${destination}, ${baseToken}, ${offsetValue}`];
-          if (fitsUnsigned16(offsetValue)) {
-            return [`ori $at, $zero, ${offsetValue >>> 0}`, `addu ${destination}, ${baseToken}, $at`];
+          const offsetImmediate = parseImmediate(offsetToken);
+          if (!Number.isFinite(offsetImmediate)) {
+            const offsetUnsigned = asImmediate(offsetToken) >>> 0;
+            return [
+              `lui $at, ${high16Logical(offsetUnsigned)}`,
+              `ori $at, $at, ${low16(offsetUnsigned)}`,
+              `addu ${destination}, ${baseToken}, $at`
+            ];
           }
-          const offsetUnsigned = offsetValue >>> 0;
+          if (fitsSigned16(offsetImmediate)) return [`addiu ${destination}, ${baseToken}, ${offsetImmediate}`];
+          if (fitsUnsigned16(offsetImmediate)) {
+            return [`ori $at, $zero, ${offsetImmediate >>> 0}`, `addu ${destination}, ${baseToken}, $at`];
+          }
+          const offsetUnsigned = offsetImmediate >>> 0;
           return [
             `lui $at, ${high16Logical(offsetUnsigned)}`,
             `ori $at, $at, ${low16(offsetUnsigned)}`,
@@ -5503,14 +5576,20 @@ class MarsEngine {
       case "andi":
       case "ori":
       case "xori": {
-        if (args.length >= 3 && isImmediateToken(args[2])) {
+        if (args.length >= 3) {
           const rt = args[0];
           const rs = args[1];
-          const immValue = asImmediate(args[2]);
-          if ((op === "addi" || op === "addiu") && fitsSigned16(immValue)) return [statement];
-          if ((op === "andi" || op === "ori" || op === "xori") && fitsUnsigned16(immValue)) return [statement];
-          const logicalOp = op === "andi" ? "and" : (op === "ori" ? "or" : (op === "xori" ? "xor" : (op === "addi" ? "add" : "addu")));
-          return [...loadToAt(args[2]), `${logicalOp} ${rt}, ${rs}, $at`];
+          const direct = parseImmediate(args[2]);
+          if (Number.isFinite(direct)) {
+            if ((op === "addi" || op === "addiu") && fitsSigned16(direct)) return [statement];
+            if ((op === "andi" || op === "ori" || op === "xori") && fitsUnsigned16(direct)) return [statement];
+            const logicalOp = op === "andi" ? "and" : (op === "ori" ? "or" : (op === "xori" ? "xor" : (op === "addi" ? "add" : "addu")));
+            return [...loadToAt(args[2]), `${logicalOp} ${rt}, ${rs}, $at`];
+          }
+          if (this.resolveRegister(args[2]) === null) {
+            const logicalOp = op === "andi" ? "and" : (op === "ori" ? "or" : (op === "xori" ? "xor" : (op === "addi" ? "add" : "addu")));
+            return [...loadToAt(args[2]), `${logicalOp} ${rt}, ${rs}, $at`];
+          }
         }
         return [statement];
       }
@@ -5677,31 +5756,17 @@ class MarsEngine {
 
       case "mfc1.d":
         return args.length >= 2
-          ? [`mfc1 ${args[0]}, ${args[1]}`, `mfc1 ${nextIntegerRegister(args[0])}, ${nextIntegerRegister(args[1])}`]
+          ? [`mfc1 ${args[0]}, ${args[1]}`, `mfc1 ${nextIntegerRegister(args[0])}, ${nextFloatRegister(args[1])}`]
           : [statement];
       case "mtc1.d":
         return args.length >= 2
-          ? [`mtc1 ${args[0]}, ${args[1]}`, `mtc1 ${nextIntegerRegister(args[0])}, ${nextIntegerRegister(args[1])}`]
+          ? [`mtc1 ${args[0]}, ${args[1]}`, `mtc1 ${nextIntegerRegister(args[0])}, ${nextFloatRegister(args[1])}`]
           : [statement];
 
       case "l.s":
-        return args.length >= 2 ? [`lwc1 ${args[0]}, ${args[1]}`] : [statement];
       case "s.s":
-        return args.length >= 2 ? [`swc1 ${args[0]}, ${args[1]}`] : [statement];
       case "l.d":
-        return args.length >= 2 ? [`ldc1 ${args[0]}, ${args[1]}`] : [statement];
       case "s.d":
-        return args.length >= 2 ? [`sdc1 ${args[0]}, ${args[1]}`] : [statement];
-
-      case "ld":
-        return args.length >= 2
-          ? [`lw ${args[0]}, ${args[1]}`, `lw ${nextIntegerRegister(args[0])}, ${addToAddressToken(args[1], 4)}`]
-          : [statement];
-      case "sd":
-        return args.length >= 2
-          ? [`sw ${args[0]}, ${args[1]}`, `sw ${nextIntegerRegister(args[0])}, ${addToAddressToken(args[1], 4)}`]
-          : [statement];
-
       case "lb":
       case "lbu":
       case "lh":
@@ -5720,7 +5785,11 @@ class MarsEngine {
       case "lwr":
       case "swl":
       case "swr": {
-        if (args.length < 2) return [statement];
+        if (args.length !== 2) return [statement];
+        const memOp = op === "l.s" ? "lwc1"
+          : (op === "s.s" ? "swc1"
+            : (op === "l.d" ? "ldc1"
+              : (op === "s.d" ? "sdc1" : op)));
         const target = args[0];
         const memoryToken = String(args[1]).trim();
         const compactMemoryToken = memoryToken.replace(/\s+/g, "");
@@ -5732,37 +5801,43 @@ class MarsEngine {
           const baseToken = memMatch[2];
           if (this.resolveRegister(baseToken) === null) return [statement];
           const offsetImmediate = parseImmediate(offsetToken);
-          if (Number.isFinite(offsetImmediate) && fitsSigned16(offsetImmediate)) return [statement];
+          if (Number.isFinite(offsetImmediate) && fitsSigned16(offsetImmediate)) {
+            return memOp === op ? [statement] : [`${memOp} ${target}, ${offsetImmediate}(${baseToken})`];
+          }
           return [
             ...loadToAt(offsetToken, false),
             `addu $at, $at, ${baseToken}`,
-            `${op} ${target}, 0($at)`
+            `${memOp} ${target}, 0($at)`
           ];
         }
 
         if (hasParenSyntax) return [statement];
 
         const absolute = parseImmediate(memoryToken);
-        if (Number.isFinite(absolute) && fitsSigned16(absolute)) {
-          return [`${op} ${target}, ${absolute}($zero)`];
-        }
-
-        let absoluteValue = Number.NaN;
         if (Number.isFinite(absolute)) {
-          absoluteValue = absolute;
-        } else if (!firstPass) {
-          absoluteValue = asImmediate(memoryToken);
-          if (!Number.isFinite(absoluteValue)) absoluteValue = Number.NaN;
+          if (fitsSigned16(absolute)) {
+            return [`${memOp} ${target}, ${absolute}($zero)`];
+          }
+          const absoluteUnsigned = absolute >>> 0;
+          const absoluteLow16Signed = signExtend16(absoluteUnsigned & 0xffff);
+          return [
+            `lui $at, ${high16Carry(absoluteUnsigned)}`,
+            `${memOp} ${target}, ${absoluteLow16Signed}($at)`
+          ];
         }
 
-        if (Number.isFinite(absoluteValue) && fitsSigned16(absoluteValue)) {
-          return [`${op} ${target}, ${absoluteValue}($zero)`];
+        if (firstPass) {
+          return [
+            "lui $at, 0",
+            `${memOp} ${target}, 0($at)`
+          ];
         }
 
+        const absoluteValue = this.resolveValue(memoryToken);
         if (!Number.isFinite(absoluteValue)) {
           return [
             "lui $at, 0",
-            `${op} ${target}, 0($at)`
+            `${memOp} ${target}, 0($at)`
           ];
         }
 
@@ -5770,29 +5845,123 @@ class MarsEngine {
         const absoluteLow16Signed = signExtend16(absoluteUnsigned & 0xffff);
         return [
           `lui $at, ${high16Carry(absoluteUnsigned)}`,
-          `${op} ${target}, ${absoluteLow16Signed}($at)`
+          `${memOp} ${target}, ${absoluteLow16Signed}($at)`
         ];
       }
+      case "ld":
+      case "sd":
       case "ulw":
-        return args.length >= 2
-          ? [`lwl ${args[0]}, ${addToAddressToken(args[1], 3)}`, `lwr ${args[0]}, ${args[1]}`]
-          : [statement];
       case "usw":
-        return args.length >= 2
-          ? [`swl ${args[0]}, ${addToAddressToken(args[1], 3)}`, `swr ${args[0]}, ${args[1]}`]
-          : [statement];
       case "ulh":
-        return args.length >= 2
-          ? [`lb $at, ${args[1]}`, `lbu ${args[0]}, ${addToAddressToken(args[1], 1)}`, `sll $at, $at, 8`, `or ${args[0]}, ${args[0]}, $at`]
-          : [statement];
       case "ulhu":
-        return args.length >= 2
-          ? [`lbu $at, ${args[1]}`, `lbu ${args[0]}, ${addToAddressToken(args[1], 1)}`, `sll $at, $at, 8`, `or ${args[0]}, ${args[0]}, $at`]
-          : [statement];
-      case "ush":
-        return args.length >= 2
-          ? [`srl $at, ${args[0]}, 8`, `sb $at, ${args[1]}`, `sb ${args[0]}, ${addToAddressToken(args[1], 1)}`]
-          : [statement];
+      case "ush": {
+        if (args.length !== 2) return [statement];
+        const target = args[0];
+        const span = (op === "ld" || op === "sd") ? 4 : ((op === "ulw" || op === "usw") ? 3 : 1);
+        const memoryToken = String(args[1]).trim();
+        const compactMemoryToken = memoryToken.replace(/\s+/g, "");
+        const memMatch = /^(.*)\((\$?[\w\d]+)\)$/.exec(compactMemoryToken);
+        const hasParenSyntax = compactMemoryToken.includes("(") || compactMemoryToken.includes(")");
+        let base = "$at";
+        let offset = 0;
+        let setup = null;
+
+        if (memMatch) {
+          const offsetToken = (memMatch[1] && memMatch[1].length > 0) ? memMatch[1] : "0";
+          const baseToken = memMatch[2];
+          if (this.resolveRegister(baseToken) === null) return [statement];
+          const offsetImmediate = parseImmediate(offsetToken);
+          if (Number.isFinite(offsetImmediate) && fitsSigned16(offsetImmediate) && fitsSigned16(offsetImmediate + span)) {
+            base = baseToken;
+            offset = offsetImmediate;
+          } else {
+            setup = [...loadToAt(offsetToken, false), `addu $at, $at, ${baseToken}`];
+          }
+        } else if (hasParenSyntax) {
+          return [statement];
+        } else {
+          const absolute = parseImmediate(memoryToken);
+          if (Number.isFinite(absolute) && fitsSigned16(absolute) && fitsSigned16(absolute + span)) {
+            base = "$zero";
+            offset = absolute;
+          } else {
+            const addrUnsigned = Number.isFinite(absolute)
+              ? (absolute >>> 0)
+              : (firstPass ? 0 : (asImmediate(memoryToken) >>> 0));
+            setup = [`lui $at, ${high16Logical(addrUnsigned)}`, `ori $at, $at, ${low16(addrUnsigned)}`];
+          }
+        }
+
+        if (op === "ld") {
+          const targetReg = this.resolveRegister(target);
+          const baseReg = !setup ? this.resolveRegister(base) : null;
+          if (!setup && targetReg !== null && targetReg !== 0 && targetReg === baseReg) {
+            const addrSetup = offset === 0
+              ? [`addu $at, $zero, ${base}`]
+              : [`addiu $at, $zero, ${offset}`, `addu $at, $at, ${base}`];
+            return [...addrSetup, `lw ${target}, 0($at)`, `lw ${nextIntegerRegister(target)}, 4($at)`];
+          }
+          return [...(setup || []), `lw ${target}, ${offset}(${base})`, `lw ${nextIntegerRegister(target)}, ${offset + 4}(${base})`];
+        }
+        if (op === "sd") {
+          return [...(setup || []), `sw ${target}, ${offset}(${base})`, `sw ${nextIntegerRegister(target)}, ${offset + 4}(${base})`];
+        }
+        if (op === "ulw") {
+          const targetReg = this.resolveRegister(target);
+          const baseReg = !setup ? this.resolveRegister(base) : null;
+          if (!setup && targetReg !== null && targetReg !== 0 && targetReg === baseReg) {
+            const addrSetup = offset === 0
+              ? [`addu $at, $zero, ${base}`]
+              : [`addiu $at, $zero, ${offset}`, `addu $at, $at, ${base}`];
+            return [...addrSetup, `lwl ${target}, 3($at)`, `lwr ${target}, 0($at)`];
+          }
+          return [...(setup || []), `lwl ${target}, ${offset + 3}(${base})`, `lwr ${target}, ${offset}(${base})`];
+        }
+        if (op === "usw") {
+          return [...(setup || []), `swl ${target}, ${offset + 3}(${base})`, `swr ${target}, ${offset}(${base})`];
+        }
+        if (op === "ulh" || op === "ulhu") {
+          const hiLoad = op === "ulh" ? "lb" : "lbu";
+          if (!setup) {
+            return [`${hiLoad} $at, ${offset + 1}(${base})`, `lbu ${target}, ${offset}(${base})`, "sll $at, $at, 8", `or ${target}, ${target}, $at`];
+          }
+          return [...setup, `lbu ${target}, 0($at)`, `${hiLoad} $at, 1($at)`, "sll $at, $at, 8", `or ${target}, ${target}, $at`];
+        }
+        if (!setup) {
+          return [`sb ${target}, ${offset}(${base})`, `srl $at, ${target}, 8`, `sb $at, ${offset + 1}(${base})`];
+        }
+        if (this.resolveRegister(target) === 0) {
+          return [...setup, "sb $zero, 0($at)", "sb $zero, 1($at)"];
+        }
+        if (memMatch) {
+          const offsetToken = (memMatch[1] && memMatch[1].length > 0) ? memMatch[1] : "0";
+          const baseToken = memMatch[2];
+          const offsetImmediate = parseImmediate(offsetToken);
+          const targetReg = this.resolveRegister(target);
+          const baseReg = this.resolveRegister(baseToken);
+          if (targetReg !== null && targetReg === baseReg && Number.isFinite(offsetImmediate) && offsetImmediate === 32767) {
+            return [
+              `sb ${target}, 32767(${baseToken})`,
+              `srl $at, ${target}, 8`,
+              `addiu ${baseToken}, ${baseToken}, 1`,
+              `sb $at, 32767(${baseToken})`,
+              `addiu ${baseToken}, ${baseToken}, -1`
+            ];
+          }
+        }
+        return [
+          ...setup,
+          `sb ${target}, 0($at)`,
+          `sll $at, ${target}, 24`,
+          `srl ${target}, ${target}, 8`,
+          `or ${target}, ${target}, $at`,
+          ...setup,
+          `sb ${target}, 1($at)`,
+          `srl $at, ${target}, 24`,
+          `sll ${target}, ${target}, 8`,
+          `or ${target}, ${target}, $at`
+        ];
+      }
 
       default:
         return [statement];
@@ -6588,11 +6757,28 @@ class MarsEngine {
       return false;
     };
     const updateSegmentAddress = (state, directive, argToken, lineNumber = 0) => {
-      const parsed = argToken != null && argToken !== "" ? this.resolveValue(argToken) : Number.NaN;
+      const hasArg = argToken != null && String(argToken).trim() !== "";
+      const parsed = hasArg ? this.resolveValue(argToken) : Number.NaN;
       const explicit = Number.isFinite(parsed) ? (parsed >>> 0) : null;
+      if (hasArg && explicit === null) {
+        errors.push({
+          line: lineNumber,
+          code: "assemble_directive",
+          message: translateText('"{directive}" directive is invalid or not implemented in MARS', { directive })
+        });
+        return false;
+      }
       if (directive === ".text") {
         state.segment = "text";
         if (explicit !== null) {
+          if ((explicit & 0x3) !== 0) {
+            errors.push({
+              line: lineNumber,
+              code: "assemble_directive",
+              message: translateText('"{directive}" directive is invalid or not implemented in MARS', { directive })
+            });
+            return false;
+          }
           if (!validateStrictSegmentRange("text", explicit, 1, lineNumber, ".text directive")) return false;
           state.textAddress = explicit;
         }
@@ -6607,6 +6793,14 @@ class MarsEngine {
       } else if (directive === ".ktext") {
         state.segment = "ktext";
         if (explicit !== null) {
+          if ((explicit & 0x3) !== 0) {
+            errors.push({
+              line: lineNumber,
+              code: "assemble_directive",
+              message: translateText('"{directive}" directive is invalid or not implemented in MARS', { directive })
+            });
+            return false;
+          }
           if (!validateStrictSegmentRange("ktext", explicit, 1, lineNumber, ".ktext directive")) return false;
           state.kernelTextAddress = explicit;
         }
@@ -6618,6 +6812,13 @@ class MarsEngine {
         }
         state.autoAlignKernelData = true;
         state.currentDataDirective = ".word";
+      } else {
+        errors.push({
+          line: lineNumber,
+          code: "assemble_directive",
+          message: translateText('"{directive}" directive is invalid or not implemented in MARS', { directive })
+        });
+        return false;
       }
       return true;
     };
@@ -6803,6 +7004,73 @@ class MarsEngine {
           return;
         }
       }
+      const origTokens = tokenizeStatement(statement);
+      const origOp = String(origTokens[0] ?? "").toLowerCase();
+      const singleMemOps = ["lw", "sw", "lb", "lbu", "lh", "lhu", "ll", "sb", "sh", "sc", "lwl", "lwr", "swl", "swr", "lwc1", "swc1", "ldc1", "sdc1", "l.s", "s.s", "l.d", "s.d"];
+      const multiMemOps = ["ush", "ulh", "ulhu", "ulw", "usw", "ld", "sd"];
+      if (this.settings.extendedAssembler && origTokens.length === 3 && (multiMemOps.includes(origOp) || singleMemOps.includes(origOp) || origOp === "la")) {
+        const memCompactCheck = String(origTokens[2] ?? "").trim().replace(/\s+/g, "");
+        const memMatchCheck = /^(.*)\((\$?[\w\d]+)\)$/.exec(memCompactCheck);
+        const rawOffTok = memMatchCheck ? (memMatchCheck[1] || "0") : (!memCompactCheck.includes("(") ? memCompactCheck : null);
+        const rawOffImm = rawOffTok !== null ? parseImmediate(rawOffTok) : Number.NaN;
+        if (Number.isFinite(rawOffImm) && (rawOffImm < -2147483648 || rawOffImm > 4294967295)) {
+          this.pushInstructionOperandError(entry.lineNumber, origTokens[2], "operand is out of range", errors);
+          return;
+        }
+      }
+      if (this.settings.extendedAssembler && origTokens.length === 3 && (multiMemOps.includes(origOp) || singleMemOps.includes(origOp) || origOp === "la")) {
+        const targetReg = this.resolveRegister(origTokens[1]);
+        const memCompact = String(origTokens[2] ?? "").trim().replace(/\s+/g, "");
+        const memMatch = /^(.*)\((\$?[\w\d]+)\)$/.exec(memCompact);
+        const baseReg = memMatch ? this.resolveRegister(memMatch[2]) : null;
+        const offsetToken = memMatch ? (memMatch[1] || "0") : null;
+        const offsetImm = offsetToken !== null ? parseImmediate(offsetToken) : Number.NaN;
+        const span = (origOp === "ld" || origOp === "sd") ? 4 : ((origOp === "ulw" || origOp === "usw") ? 3 : ((origOp === "ulh" || origOp === "ulhu" || origOp === "ush") ? 1 : 0));
+        const needsSetup = memMatch
+          ? !(Number.isFinite(offsetImm) && offsetImm >= -32768 && offsetImm <= 32767 && offsetImm + span >= -32768 && offsetImm + span <= 32767)
+          : !(Number.isFinite(parseImmediate(memCompact)) && parseImmediate(memCompact) >= -32768 && parseImmediate(memCompact) <= 32767 && parseImmediate(memCompact) + span >= -32768 && parseImmediate(memCompact) + span <= 32767);
+        if (origOp === "la") {
+          if (needsSetup && baseReg === 1) {
+            errors.push({
+              line: entry.lineNumber,
+              code: "assemble_encoding",
+              message: `Cannot expand '${origOp}' using reserved register '$at'.`
+            });
+            return;
+          }
+        } else if (singleMemOps.includes(origOp)) {
+          const isFloatMem = ["lwc1", "swc1", "ldc1", "sdc1", "l.s", "s.s", "l.d", "s.d"].includes(origOp);
+          if (needsSetup && ((!isFloatMem && targetReg === 1) || baseReg === 1)) {
+            errors.push({
+              line: entry.lineNumber,
+              code: "assemble_encoding",
+              message: `Cannot expand '${origOp}' using reserved register '$at'.`
+            });
+            return;
+          }
+        } else if (origOp === "ush" && (baseReg === 1 || (needsSetup && (targetReg === 1 || (targetReg !== null && targetReg === baseReg && !(Number.isFinite(offsetImm) && offsetImm === 32767)))))) {
+          errors.push({
+            line: entry.lineNumber,
+            code: "assemble_encoding",
+            message: `Cannot expand '${origOp}' with conflicting register operand '${origTokens[1]}'.`
+          });
+          return;
+        } else if ((origOp === "ulh" || origOp === "ulhu") && (targetReg === 1 || baseReg === 1)) {
+          errors.push({
+            line: entry.lineNumber,
+            code: "assemble_encoding",
+            message: `Cannot expand '${origOp}' using reserved register '$at'.`
+          });
+          return;
+        } else if (origOp !== "ush" && ((needsSetup && (targetReg === 1 || baseReg === 1)) || ((origOp === "ld" || origOp === "ulw") && targetReg === 1 && baseReg === 1))) {
+          errors.push({
+            line: entry.lineNumber,
+            code: "assemble_encoding",
+            message: `Cannot expand '${origOp}' using reserved register '$at'.`
+          });
+          return;
+        }
+      }
       for (let index = 0; index < expanded.length; index += 1) {
         const basic = expanded[index];
         const address = pass2State.segment === "text" ? pass2State.textAddress : pass2State.kernelTextAddress;
@@ -6811,7 +7079,9 @@ class MarsEngine {
           line: entry.lineNumber,
           basic
         });
-        const machineCodeWord = encodeInstructionWordFromPlanRow(planRow);
+        const machineCodeWord = (planRow && ((planRow.valid !== false && planRow.delegate !== true) || planRow.delegateReason === "syscall"))
+          ? encodeInstructionWordFromPlanRow(planRow)
+          : null;
         if (machineCodeWord == null) {
           errors.push({
             line: entry.lineNumber,
@@ -7187,6 +7457,17 @@ class MarsEngine {
             candidate.steps = steps;
             candidate.p = pc;
             candidate.s = steps;
+            candidate.halted = this.halted;
+            candidate.fpuControlStatus = this.fpuControlStatus | 0;
+            candidate.heapPointer = this.heapPointer >>> 0;
+            candidate.reservedHeapMappedBytes = this.reservedHeapMappedBytes;
+            candidate.delayedBranchTarget = this.delayedBranchTarget == null ? null : (this.delayedBranchTarget >>> 0);
+            candidate.delayedBranchAddress = this.delayedBranchAddress == null ? null : (this.delayedBranchAddress >>> 0);
+            candidate.llReservationAddress = this.llReservationAddress == null ? null : (this.llReservationAddress >>> 0);
+            candidate.stdinClosed = this.stdinClosed === true;
+            candidate.nextImageHandleId = this.nextImageHandleId | 0;
+            candidate.bitmapMmioConfig = this.bitmapMmioConfig;
+            candidate.pendingExternalInterrupt = this.pendingExternalInterrupt | 0;
             candidate.lastMemoryWriteAddress = lastMemWrite;
             candidate.r0i = -1;
             candidate.r0v = 0;
@@ -7202,12 +7483,18 @@ class MarsEngine {
             candidate.m = null;
             candidate.memoryChanges = null;
             candidate.h = undefined;
+            candidate.fc = undefined;
+            candidate.hp = undefined;
             candidate.hm = undefined;
+            candidate.db = undefined;
+            candidate.da = undefined;
             candidate.ll = undefined;
             candidate.mw = undefined;
+            candidate.si = undefined;
+            candidate.xi = undefined;
+            candidate.ni = undefined;
             candidate.bc = undefined;
             candidate.estimatedBytes = 128;
-            if (hasObservers) candidate.bitmapMmioConfig = this.bitmapMmioConfig;
             prevState = candidate;
           }
         }
@@ -7955,9 +8242,8 @@ class MarsEngine {
       }
 
       const inBounds = nextPc >= base && nextPc < end;
-      const hasNext = inBounds
-        ? ((flagsArr[(nextPc - base) >>> 2] & COMPILED_FLAG_VALID) !== 0)
-        : this.hasInstructionAt(nextPc);
+      const hasNext = (inBounds && ((flagsArr[(nextPc - base) >>> 2] & COMPILED_FLAG_VALID) !== 0))
+        || this.hasInstructionAt(nextPc);
       if (!hasNext) {
         if (dirtyPages.length > 0) this._flushDirtyMemPages();
         history.head = histHead;
@@ -7987,6 +8273,10 @@ class MarsEngine {
           }, true);
         }
         if (prevState !== null) {
+          if (prevState.memoryChanges !== null) {
+            mipsHistory.finishMemoryJournal(prevState);
+            prevState.isSimple = false;
+          }
           if (recycled !== null) {
             history.commitRecycledSlot(prevState, maxBacksteps);
           } else {
@@ -8117,6 +8407,14 @@ class MarsEngine {
         }
       } else {
         if (prevState !== null) {
+          if (prevState.memoryChanges !== null) {
+            mipsHistory.finishMemoryJournal(prevState);
+            prevState.isSimple = false;
+          }
+          if ((prevState.pendingExternalInterrupt | 0) !== (this.pendingExternalInterrupt | 0)) {
+            prevState.xi = prevState.pendingExternalInterrupt | 0;
+            prevState.isSimple = false;
+          }
           if (recycled !== null && histCount === maxBacksteps && histCap === maxBacksteps && histEntries[histHead] === recycled) {
             const size = recycled.estimatedBytes;
             const evictedSize = histSizes[histHead] || 0;
@@ -8146,6 +8444,7 @@ class MarsEngine {
         }
         pc = nextPc;
         batchExecuted += 1;
+        if (this.pendingExternalInterrupt !== 0) break;
       }
     }
 
@@ -8241,13 +8540,13 @@ class MarsEngine {
     const maxBacksteps = policy.maxBacksteps;
     const stepBefore = this.steps;
     const hasObservers = this.instructionObservers.size > 0;
-    const canRecycle = maxBacksteps > 0 && !hasObservers && this.settings.selfModifyingCode !== true;
+    const canRecycle = maxBacksteps > 0 && !hasObservers && this.memoryAccessObservers.size === 0 && this.settings.selfModifyingCode !== true;
     let prevState = null;
     let recycled = null;
     if (maxBacksteps > 0) {
       recycled = canRecycle ? history.acquireRecycledSlot(maxBacksteps) : null;
       if (recycled !== null) {
-        recycled.resetSimple(currentPc, stepBefore, this.lastMemoryWriteAddress);
+        recycled.resetSimple(currentPc, stepBefore, this.lastMemoryWriteAddress, this);
         prevState = recycled;
       } else {
         prevState = new CapturedMachineState(this, true);
@@ -8260,7 +8559,7 @@ class MarsEngine {
           scratch = new CapturedMachineState(this, false);
           this._tracedScratchState = scratch;
         }
-        scratch.resetSimple(currentPc, stepBefore, this.lastMemoryWriteAddress);
+        scratch.resetSimple(currentPc, stepBefore, this.lastMemoryWriteAddress, this);
         scratch.captureResources = false;
         prevState = scratch;
       }
@@ -8614,7 +8913,7 @@ class MarsEngine {
     let fellOffBottom = false;
     if (!this.halted) {
       const hasNext = landedPc >= ct.base && landedPc < ct.end && (landedPc & 3) === 0
-        ? (ct.flags[(landedPc - ct.base) >>> 2] & COMPILED_FLAG_VALID) !== 0
+        ? ((ct.flags[(landedPc - ct.base) >>> 2] & COMPILED_FLAG_VALID) !== 0 || this.hasInstructionAt(landedPc))
         : this.hasInstructionAt(landedPc);
       if (!hasNext) {
         this.halted = true;
@@ -8657,7 +8956,15 @@ class MarsEngine {
 
     if (maxBacksteps > 0 && prevState !== null) {
       if (recycled !== null && !isException && exceptionResult === null) {
+        if (prevState.memoryChanges !== null) {
+          mipsHistory.finishMemoryJournal(prevState);
+          prevState.isSimple = false;
+        }
         if (this.halted) prevState.h = false;
+        if ((prevState.pendingExternalInterrupt | 0) !== (this.pendingExternalInterrupt | 0)) {
+          prevState.xi = prevState.pendingExternalInterrupt | 0;
+          prevState.isSimple = false;
+        }
         if (prevLastMemWrite !== this.lastMemoryWriteAddress) prevState.mw = prevLastMemWrite;
         if (prevHeapMapped !== this.reservedHeapMappedBytes) prevState.hm = prevHeapMapped;
         if (prevLl !== this.llReservationAddress) prevState.ll = prevLl;
@@ -8746,6 +9053,7 @@ class MarsEngine {
       && this.pendingExternalInterrupt === 0
       && (this.breakpointsEnabled === false || this.breakpoints.size === 0)
       && this.settings.delayedBranching !== true
+      && this.settings.selfModifyingCode !== true
       && this.canUseCompiledExecution()
     ) {
       const fastPc = this.pc >>> 0;
@@ -8964,12 +9272,21 @@ class MarsEngine {
     this.pc = resolvedNextPc >>> 0;
     if (!result.exception && !result.halt && (this.pc & 0x3) !== 0) {
       const invalidPc = this.pc >>> 0;
+      const hasDelayedBd = pendingBranchAddress !== null;
+      const exlWasActive = (this.cop0Registers[COP0_REGISTERS.status] & COP0_STATUS_EXCEPTION_LEVEL) !== 0;
+      if (hasDelayedBd && !exlWasActive) {
+        this.pc = pendingBranchAddress >>> 0;
+      }
       const fetchException = this.raiseException(
         EXCEPTION_CODES.ADDRESS_LOAD,
         translateText("Address not aligned on word boundary: {address}", { address: toHex(invalidPc) }),
         invalidPc,
         "run_instruction_fetch"
       );
+      if (hasDelayedBd && !exlWasActive) {
+        this.setCop0Value(COP0_REGISTERS.cause, (this.cop0Registers[COP0_REGISTERS.cause] | 0x80000000) >>> 0);
+        if (typeof fetchException.nextPc !== "number") this.pc = invalidPc;
+      }
       this.delayedBranchTarget = null;
       this.delayedBranchAddress = null;
       result = { ...result, ...fetchException };
@@ -9388,7 +9705,9 @@ class MarsEngine {
       const label = this.resolveLabelAddress(token);
       if (label !== null) return label;
       const absolute = parseImmediate(token);
-      return Number.isFinite(absolute) ? (absolute >>> 0) : null;
+      if (Number.isFinite(absolute)) return absolute >>> 0;
+      const resolved = this.resolveValue(token);
+      return Number.isFinite(resolved) ? (resolved >>> 0) : null;
     }
     if (
       preparedInstruction.jumpTargetResolved !== true
@@ -9398,6 +9717,10 @@ class MarsEngine {
       if (target === null) {
         const absolute = parseImmediate(token);
         target = Number.isFinite(absolute) ? (absolute >>> 0) : null;
+      }
+      if (target === null) {
+        const resolved = this.resolveValue(token);
+        target = Number.isFinite(resolved) ? (resolved >>> 0) : null;
       }
       preparedInstruction.jumpTargetToken = token;
       preparedInstruction.jumpTargetValue = target;
@@ -10103,19 +10426,25 @@ class MarsEngine {
     return this.raiseException(EXCEPTION_CODES.RESERVED, translateText("Unsupported instruction '{opcode}'", { opcode }));
   }
   resolveValue(token) {
+    return this.resolveValueWithMode(token, false);
+  }
+  resolveValueUnclamped(token) {
+    return this.resolveValueWithMode(token, true);
+  }
+  resolveValueWithMode(token, preserveRange = false) {
     const immediate = parseImmediate(token);
     if (Number.isFinite(immediate)) {
       return immediate;
     }
 
-    const expression = stripToken(token);
+    const expression = String(token ?? "").replace(/,/g, "").trim();
     if (!expression) return Number.NaN;
 
     const simpleMatch = /^([A-Za-z_.$][\w.$]*)([-+]\d+)?$/.exec(expression);
     if (simpleMatch && this.program.labels.has(simpleMatch[1])) {
       const base = this.program.labels.get(simpleMatch[1]) >>> 0;
       const delta = simpleMatch[2] ? Number.parseInt(simpleMatch[2], 10) : 0;
-      return clamp32(base + delta);
+      return preserveRange ? (base + delta) : clamp32(base + delta);
     }
 
     const label = this.resolveLabelAddress(token);
@@ -10124,7 +10453,16 @@ class MarsEngine {
     }
 
     let unresolved = false;
-    const substituted = expression.replace(/[A-Za-z_.$][\w.$]*/g, (symbol) => {
+    const substituted = expression.replace(/0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|\b0[0-9]+\b|[A-Za-z_.$][\w.$]*/g, (symbol) => {
+      if (/^0[xXbBoO]/.test(symbol)) {
+        const numericLiteral = Number(symbol);
+        if (Number.isFinite(numericLiteral)) return `${numericLiteral}`;
+        unresolved = true;
+        return symbol;
+      }
+      if (/^0[0-9]+$/.test(symbol)) {
+        return `${Number.parseInt(symbol, 10)}`;
+      }
       if (this.program.labels.has(symbol)) {
         return `${this.program.labels.get(symbol) >>> 0}`;
       }
@@ -10138,7 +10476,7 @@ class MarsEngine {
     try {
       const evaluated = Function(`"use strict"; return (${substituted});`)();
       if (!Number.isFinite(evaluated)) return Number.NaN;
-      return clamp32(evaluated);
+      return preserveRange ? Math.trunc(evaluated) : clamp32(evaluated);
     } catch {
       return Number.NaN;
     }

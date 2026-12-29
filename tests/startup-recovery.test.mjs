@@ -777,3 +777,11 @@ test("an automatic reload requires an idle workspace and a confirmed recovery sn
   assert.equal(navigationStarted, true);
   assert.equal(reload(unexpected), false);
 });
+
+test("first-visit project recovery timeout stays bounded below one second", async () => {
+  const startupSource = await readFile(new URL("../assets/js/startup.mjs", import.meta.url), "utf8");
+  const match = startupSource.match(/const PROJECT_RECOVERY_TIMEOUT_MS = ([\d_]+);/);
+  assert.ok(match, "PROJECT_RECOVERY_TIMEOUT_MS must be defined in startup.mjs");
+  const timeoutMs = Number(match[1].replaceAll("_", ""));
+  assert.ok(Number.isFinite(timeoutMs) && timeoutMs > 0 && timeoutMs <= 1000, `Expected <= 1000ms, got ${timeoutMs}ms`);
+});

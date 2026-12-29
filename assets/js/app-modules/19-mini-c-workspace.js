@@ -757,7 +757,7 @@
 
       if (warnings.length) {
         if (logLines.length) logLines.push("");
-        logLines.push(`Warnings (${warnings.length}):`);
+        logLines.push(translateText("Warnings ({count}):", { count: warnings.length }));
         warnings.forEach((warning, index) => {
           logLines.push(formatMiniCDiagnosticEntry(warning, index));
         });
@@ -765,14 +765,14 @@
 
       if (errors.length) {
         if (logLines.length) logLines.push("");
-        logLines.push(`Errors (${errors.length}):`);
+        logLines.push(translateText("Errors ({count}):", { count: errors.length }));
         errors.forEach((error, index) => {
           logLines.push(formatMiniCDiagnosticEntry(error, index));
         });
       }
 
       if (!logLines.length) {
-        logLines.push(ok ? "Mini-C compile succeeded." : "Mini-C compile failed.");
+        logLines.push(translateText(ok ? "Mini-C compile succeeded." : "Mini-C compile failed."));
       }
 
       return {

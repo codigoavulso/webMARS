@@ -12,8 +12,8 @@
     style.id = STYLE_ID;
     style.textContent = `
       .mbot-tool { display:flex; flex-direction:column; gap:7px; height:100%; box-sizing:border-box; padding:8px; font:12px "Segoe UI", Tahoma, sans-serif; }
-      .mbot-canvas-wrap { border:1px solid var(--line); border-radius:4px; background:var(--surface-muted,#dcdcdc); padding:0; overflow:hidden; flex:1; min-height:0; }
-      .mbot-canvas { display:block; width:100%; height:100%; background:#f0f2f5; }
+      .mbot-canvas-wrap { border:1px solid var(--line); border-radius:4px; background:var(--surface); padding:0; overflow:hidden; flex:1; min-height:0; }
+      .mbot-canvas { display:block; width:100%; height:100%; background:var(--surface); }
       .mbot-footer { display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:4px; border-top:1px solid var(--line); }
       .mbot-footer .ctrl { flex:1; text-align:center; font-size:11px; font-weight:600; color:var(--text-muted); }
       .mbot-footer .tool-btn { min-width:96px; }
@@ -56,6 +56,7 @@
 
       let connected = false;
       let lastSnapshot = null;
+      let lastRuntimeRevision = null;
       let heading = 0;
       let leaveTrack = false;
       let moving = false;
@@ -72,10 +73,14 @@
           moving = delta.moving === true;
           x = Number(delta.x) || 0;
           y = Number(delta.y) || 0;
-          if (Array.isArray(delta.removedTracks) && delta.removedTracks.length) {
-            tracks = [...delta.removedTracks.map((segment) => ({ ...segment })), ...tracks];
+          if (Array.isArray(delta.originalTracks)) {
+            tracks = delta.originalTracks.map((segment) => ({ ...segment }));
+          } else {
+            if (Array.isArray(delta.removedTracks) && delta.removedTracks.length) {
+              tracks = [...delta.removedTracks.map((segment) => ({ ...segment })), ...tracks];
+            }
+            tracks.length = Math.min(tracks.length, Math.max(0, delta.trackLength | 0));
           }
-          tracks.length = Math.min(tracks.length, Math.max(0, delta.trackLength | 0));
           writeWordSafe(ADDR_WHERE_X, Math.round(x));
           writeWordSafe(ADDR_WHERE_Y, Math.round(y));
           syncMovementTimer();
@@ -86,7 +91,12 @@
 
       function writeWordSafe(address, value) {
         try {
-          ctx.engine.writeWord(address >>> 0, value | 0);
+          const addr = (address >>> 0) & ~3;
+          if (typeof ctx.engine.writeDeviceWord === "function") {
+            ctx.engine.writeDeviceWord(addr >>> 0, value | 0);
+            return;
+          }
+          ctx.engine.writeWord(addr >>> 0, value | 0);
         } catch {
           // ignore
         }
@@ -128,20 +138,21 @@
         x = 0;
         y = 0;
         tracks = [];
-        writeWordSafe(ADDR_WHERE_X, 0);
-        writeWordSafe(ADDR_WHERE_Y, 0);
+        if (connected) {
+          writeWordSafe(ADDR_WHERE_X, 0);
+          writeWordSafe(ADDR_WHERE_Y, 0);
+        }
         syncMovementTimer();
         render();
         updateInfo();
       }
 
       function render() {
-        g.fillStyle = "#dcdcdc";
+        const isDark = document.documentElement.getAttribute("data-theme-tone") === "dark";
+        const rootStyles = getComputedStyle(document.documentElement);
+        g.fillStyle = rootStyles.getPropertyValue("--surface").trim() || "#f0f2f5";
         g.fillRect(0, 0, canvas.width, canvas.height);
-
-        g.fillStyle = "#f0f2f5";
-        g.fillRect(0, 0, canvas.width, canvas.height);
-        g.strokeStyle = "rgba(0,0,0,0.06)";
+        g.strokeStyle = isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)";
         g.lineWidth = 1;
         g.beginPath();
         for (let gx = 0; gx <= canvas.width; gx += 40) {
@@ -197,8 +208,18 @@
           tracks.push({ x1: oldX + 10, y1: oldY + 10, x2: x + 10, y2: y + 10 });
           if (tracks.length > 6000) {
             const removed = tracks.splice(0, tracks.length - 6000);
-            if (historyDelta && Array.isArray(historyDelta.removedTracks)) {
-              historyDelta.removedTracks.push(...removed.map((segment) => ({ ...segment })));
+            if (historyDelta && !historyDelta.originalTracks && Array.isArray(historyDelta.removedTracks)) {
+              if (historyDelta.removedTracks.length + removed.length > 6000) {
+                // Keep a single bounded pre-step snapshot so backstep never drops oldest segments.
+                historyDelta.originalTracks = [
+                  ...historyDelta.removedTracks,
+                  ...removed,
+                  ...tracks
+                ].slice(0, Math.max(0, historyDelta.trackLength | 0));
+                historyDelta.removedTracks = [];
+              } else {
+                historyDelta.removedTracks.push(...removed.map((segment) => ({ ...segment })));
+              }
             }
           }
         }
@@ -259,27 +280,43 @@
       });
 
       clearButton.addEventListener("click", clearState);
-      closeButton.addEventListener("click", shell.close);
+      closeButton.addEventListener("click", () => {
+        stopTimer();
+        shell.close();
+      });
 
       clearState();
+      window.addEventListener("webmars:theme-changed", render);
 
       subscribeLanguageChange(refreshToolText);
       refreshToolText();
 
       return {
+        root: shell.root,
         isConnected: () => connected,
-        open: shell.open,
+        open() {
+          shell.open();
+          syncMovementTimer();
+        },
         close() {
           stopTimer();
           shell.close();
         },
         onSnapshot(snapshot) {
           const previous = lastSnapshot;
+          const previousRevision = lastRuntimeRevision;
           lastSnapshot = snapshot;
           if (!connected || !snapshot) return;
+          const nextRevision = Number.isFinite(snapshot.runtimeRevision) ? (snapshot.runtimeRevision >>> 0) : null;
+          if (nextRevision !== null) lastRuntimeRevision = nextRevision;
 
           const nextStep = getSnapshotStep(snapshot);
           const previousStep = getSnapshotStep(previous);
+          if (previous && previousRevision !== null && nextRevision !== null && nextRevision !== previousRevision) {
+            clearState();
+            history.sync(snapshot);
+            return;
+          }
           if (!previous) {
             history.sync(snapshot);
             return;

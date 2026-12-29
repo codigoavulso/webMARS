@@ -345,14 +345,14 @@
       };
     }
 
-    function normalizeProjectFiles(files) {
+    function normalizeProjectFilesWithOrigins(files) {
       const sourceFiles = Array.isArray(files) ? files.slice(0, MAX_PROJECT_FILE_COUNT) : [];
       const reservedIds = new Set(sourceFiles
         .filter(file => file && typeof file === "object" && file.id)
         .map(file => String(file.id)));
       const usedIds = new Set();
       const usedPaths = new Set();
-      const normalized = [];
+      const entries = [];
       let totalPathSegments = 0;
       sourceFiles.forEach((source, index) => {
         let fallbackId = `project-file-${index + 1}`;
@@ -382,13 +382,20 @@
           suffix += 1;
         }
         usedPaths.add(candidate);
-        normalized.push({
-          ...next,
-          id,
-          path: candidate
+        entries.push({
+          file: {
+            ...next,
+            id,
+            path: candidate
+          },
+          rawEntry: source
         });
       });
-      return normalized;
+      return entries;
+    }
+
+    function normalizeProjectFiles(files) {
+      return normalizeProjectFilesWithOrigins(files).map((entry) => entry.file);
     }
 
     function selectActiveFileId(files, requested) {
@@ -547,18 +554,9 @@
           .filter((entry) => entry && typeof entry === "object")
           .map((entry) => [String(entry.name || ""), entry])
       );
-      const rawEntriesByPath = new Map(
-        (Array.isArray(projectFiles) ? projectFiles : [])
-          .filter((entry) => entry && typeof entry === "object")
-          .map((entry, index) => [
-            normalizeProjectPath(entry.path || entry.name, `src/file_${index + 1}.s`),
-            entry
-          ])
-      );
-      const normalized = normalizeProjectFiles(projectFiles);
-      return normalized.map((file, index) => {
+      const paired = normalizeProjectFilesWithOrigins(projectFiles);
+      return paired.map(({ file, rawEntry }, index) => {
         const fallback = fallbackByName.get(file.path);
-        const rawEntry = rawEntriesByPath.get(file.path);
         const hasRawSource = Boolean(rawEntry && Object.prototype.hasOwnProperty.call(rawEntry, "source"));
         const hasRawSavedSource = Boolean(rawEntry && Object.prototype.hasOwnProperty.call(rawEntry, "savedSource"));
         const useFallbackSource = options.preferFallbackSource === true && Boolean(fallback);

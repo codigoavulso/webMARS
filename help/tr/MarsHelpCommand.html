@@ -14,7 +14,8 @@
   <table>
     <tr><th>Profil</th><th>Amaç</th></tr>
     <tr><td><code>C0-S0</code> için <code>C0-S4</code></td><td>İfadelerden ve kontrol akışından işlevlere, dizilere, işaretçilere, yapılara, yazı tanımlarına, sözleşmelere ve kitaplıklara ilerleyen kümülatif öğretim alt kümeleri.</td></tr>
-    <tr><td><code>C1-NATIVE</code></td><td>Varsayılan, en yetenekli profil: bayt adresli <code>char</code>/<code>char *</code>, yerel dizeler, <code>argc/argv</code>, işlev işaretçileri ve <code>void *</code>.</td></tr>
+    <tr><td><code>C1-NATIVE</code></td><td>Tam eğitim uzantı profili: bayt adresli <code>char</code>/<code>char *</code>, yerel dizeler, <code>argc/argv</code>, işlev işaretçileri ve <code>void *</code>.</td></tr>
+    <tr><td><code>C99</code></td><td>Varsayılan profil: <code>C1-NATIVE</code> profilini ek C99 özellikleriyle (<code>&lt;stdarg.h&gt;</code>, değişken argümanlı işlevler ve genişletilmiş bildirimler/ifadeler) genişletir.</td></tr>
   </table>
   <p>Bir kaynak daha yüksek bir profil gerektiriyorsa derleme odaklanmış bir profil yayınlar <code>MC_SUBSET_MISMATCH</code> bir dizi ikincil hatadan ziyade tanısaldır.</p>
 
@@ -22,7 +23,7 @@
   <ol class="steps">
     <li>İstediğiniz profili ve çıktı seçeneklerini seçin. <b>Ayarlar → Mini-C tercihleri</b>.</li>
     <li>Bir veya daha fazlasını açın <code>.c</code> Aynı projedeki dosyalar.</li>
-    <li>Seç <b>Çalıştır → C0'ı Derle</b> veya tuşuna basın <kbd>F4</kbd>.</li>
+    <li>Seç <b>Çalıştır →'ı Derle</b> veya tuşuna basın <kbd>F4</kbd>.</li>
     <li>Tanılamayı gözden geçirin ve oluşturulan MIPS düzeneğini inceleyin. Oluşturulan programı normal şekilde birleştirin ve çalıştırın.</li>
   </ol>
 
@@ -30,7 +31,7 @@
   <ul>
     <li>Argümanların kullanımı <code>$a0</code>–<code>$a3</code>, ek argümanlar yığını kullanır ve dönüş değerleri kullanılır <code>$v0</code> (ve <code>$v1</code> uygun olduğunda).</li>
     <li>Callee tarafından kaydedilen kayıtlar ve yığın çerçeveleri MIPS o32 beklentilerini karşılar.</li>
-    <li><code>main(void)</code> ve, C1-NATIVE içinde, <code>main(int argc, char **argv)</code> desteklenmektedir.</li>
+    <li><code>main(void)</code> ve, C1-NATIVE/C99 içinde, <code>main(int argc, char **argv)</code> desteklenmektedir.</li>
     <li>webMARS program argümanları için, <code>argv[0]</code> kullanıcı tarafından sağlanan ilk jetondur; otomatik yürütülebilir dosya adı girişi yoktur.</li>
   </ul>
 

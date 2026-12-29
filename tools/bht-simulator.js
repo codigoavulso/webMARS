@@ -78,7 +78,8 @@
 
   const BRANCH_OPS = new Set([
     "beq", "bne", "bgtz", "blez", "bltz", "bgez", "bgezal", "bltzal",
-    "beql", "bnel", "bgtzl", "blezl", "bltzl", "bgezl", "bltzall", "bgezall"
+    "beql", "bnel", "bgtzl", "blezl", "bltzl", "bgezl", "bltzall", "bgezall",
+    "bc1t", "bc1f"
   ]);
 
   function toHex32(value) {
@@ -218,6 +219,7 @@
       let activeClass = "";
       let logLines = [];
       let logHead = 0;
+      let lastRuntimeRevision = null;
       let activeHistoryDelta = null;
       let currentInstruction = "";
       let currentAddress = "";
@@ -290,7 +292,7 @@
             <td>${escapeHtml(entry.predictionText())}</td>
             <td>${entry.correct}</td>
             <td>${entry.incorrect}</td>
-            <td>${entry.precision().toFixed(2).replace(".", ",")}</td>
+            <td>${entry.precision().toLocaleString((typeof i18n !== "undefined" && i18n?.getLanguage?.()) || undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
           </tr>`;
         }).join("");
       }
@@ -388,14 +390,21 @@
         activeIndex = idx;
         activeClass = "";
         if (captureLog) {
-          appendLog(`instruction ${statement || opcode} at address ${toHex32(address)}, maps to index ${idx}`);
-          if (targetAddress != null) appendLog(`branches to address ${toHex32(targetAddress)}`);
-          appendLog(`prediction is: ${prediction ? "take" : "do not take"}...`);
+          appendLog(t("instruction {statement} at address {address}, maps to index {index}", {
+            statement: statement || opcode,
+            address: toHex32(address),
+            index: idx
+          }));
+          if (targetAddress != null) appendLog(t("branches to address {address}", { address: toHex32(targetAddress) }));
+          appendLog(t("prediction is: {prediction}...", { prediction: t(prediction ? "take" : "do not take") }));
         }
         entry.update(branchTaken);
         activeClass = correct ? "ok" : "bad";
         if (captureLog) {
-          appendLog(`branch ${branchTaken ? "taken" : "not taken"}, prediction was ${correct ? "correct" : "incorrect"}`);
+          appendLog(t("branch {outcome}, prediction was {result}", {
+            outcome: t(branchTaken ? "taken" : "not taken"),
+            result: t(correct ? "correct" : "incorrect")
+          }));
           appendLog("");
         }
         activeHistoryDelta = null;
@@ -499,6 +508,14 @@
           });
           if (historyStart != null) history.pruneBefore(historyStart);
           scheduleRuntimeRender();
+        },
+        onSnapshot(snapshot) {
+          if (!snapshot) return;
+          const revision = snapshot.runtimeRevision >>> 0;
+          if (lastRuntimeRevision !== null && lastRuntimeRevision !== revision) {
+            resetModel();
+          }
+          lastRuntimeRevision = revision;
         },
         onBackstep(event) {
           if (!connected || !event) return;

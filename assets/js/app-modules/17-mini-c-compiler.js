@@ -1084,7 +1084,7 @@
 
     function systemHeader(name) {
       if (!native && (name === "stdarg.h" || name === "stdarg")) {
-        return { error: "<stdarg.h> requires the C1-NATIVE profile." };
+        return { error: "<stdarg.h> requires the C1-NATIVE profile (or C99)." };
       }
       return useLibrarySources.get(name) ?? useLibrarySources.get(stripUseLibrarySuffix(name));
     }
@@ -1110,14 +1110,84 @@
     };
 
     const TRIGRAPH_MAP = { "=": "#", "/": "\\", "'": "^", "(": "[", ")": "]", "!": "|", "<": "{", ">": "}", "-": "~" };
+    const replaceC99DigraphsOutsideLiterals = (source) => {
+      const text = String(source ?? "");
+      let out = "";
+      let i = 0;
+      let pendingNewlines = 0;
+      let inLineComment = false;
+      let inBlockComment = false;
+      let quote = "";
+      const readNextCodeChar = (pos) => {
+        let p = pos;
+        let newlines = 0;
+        while (text[p] === "\\" && text[p + 1] === "\n") {
+          p += 2;
+          newlines += 1;
+        }
+        return { ch: text[p], nextPos: p + 1, newlines };
+      };
+      const DIGRAPHS = { "<:": "[", ":>": "]", "<%": "{", "%>": "}" };
+      while (i < text.length) {
+        const ch = text[i];
+        const next = text[i + 1];
+        if (ch === "\n") {
+          out += "\n".repeat(1 + pendingNewlines);
+          pendingNewlines = 0;
+          if (inLineComment) inLineComment = false;
+          i += 1;
+          continue;
+        }
+        if (inLineComment) { out += ch; i += 1; continue; }
+        if (inBlockComment) {
+          if (ch === "*" && next === "/") { out += "*/"; inBlockComment = false; i += 2; continue; }
+          out += ch;
+          i += 1;
+          continue;
+        }
+        if (quote) {
+          if (ch === "\\" && i + 1 < text.length) { out += ch + next; i += 2; continue; }
+          if (ch === quote) quote = "";
+          out += ch;
+          i += 1;
+          continue;
+        }
+        if (ch === "/" && next === "/") { out += "//"; inLineComment = true; i += 2; continue; }
+        if (ch === "/" && next === "*") { out += "/*"; inBlockComment = true; i += 2; continue; }
+        if (ch === "\"" || ch === "'") { quote = ch; out += ch; i += 1; continue; }
+        const step1 = readNextCodeChar(i + 1);
+        const pair = ch + (step1.ch || "");
+        if (pair === "<:") {
+          // C99 §6.4.6p3: <:: is treated as < followed by :: when not <::: or <::>.
+          const step2 = readNextCodeChar(step1.nextPos);
+          if (step2.ch === ":") {
+            const step3 = readNextCodeChar(step2.nextPos);
+            if (step3.ch !== ":" && step3.ch !== ">") {
+              out += "<";
+              pendingNewlines += step1.newlines;
+              i = step1.nextPos - 1;
+              continue;
+            }
+          }
+        }
+        if (Object.prototype.hasOwnProperty.call(DIGRAPHS, pair)) {
+          out += DIGRAPHS[pair];
+          pendingNewlines += step1.newlines;
+          i = step1.nextPos;
+          continue;
+        }
+        out += ch;
+        i += 1;
+      }
+      if (pendingNewlines > 0) out += "\n".repeat(pendingNewlines);
+      return out;
+    };
     const processUnit = (unitSource, unitName) => {
+      const eolNormalized = String(unitSource ?? "").replace(/\r\n/g, "\n");
       const normalizedSource = c99
-        ? String(unitSource ?? "")
-          .replace(/\?\?([=\/'()!<>-])/g, (_, ch) => TRIGRAPH_MAP[ch])
-          .replace(/(^|\n)([ \t]*)%:/g, "$1$2#")
-          .replace(/%:%:/g, "##")
-        : String(unitSource ?? "");
-      const lines = normalizedSource.replace(/\r\n/g, "\n").split("\n");
+        ? eolNormalized.replace(/\?\?([=\/'()!<>-])/g, (_, ch) => TRIGRAPH_MAP[ch])
+        : eolNormalized;
+      const lines = normalizedSource.split("\n");
       const unit = { sourceName: unitName, lines };
       const appendLine = (text, line) => {
         outputLines.push(text);
@@ -1188,7 +1258,7 @@
           return;
         }
         if (!preprocessor && resolved.sourceName === "<libs/stdarg.h>") {
-          diagnostics.push(diagnostic("<stdarg.h> requires the C1-NATIVE profile."));
+          diagnostics.push(diagnostic("<stdarg.h> requires the C1-NATIVE profile (or C99)."));
           return;
         }
 
@@ -1227,7 +1297,7 @@
         const scanned = scanMiniCIncludeLine(lineText, commentDepth);
         commentDepth = scanned.commentDepth;
         const trimmed = scanned.code.trim();
-        if (!trimmed.startsWith("#")) {
+        if (!trimmed.startsWith("#") && !(c99 && trimmed.startsWith("%:"))) {
           if (!active()) continue;
           if (trimmed) seenNonUseContent = true;
           if (preprocessor && (pendingLines.length || preprocessor.hasMacros()
@@ -1244,7 +1314,7 @@
         const prefix = lineText.slice(0, start);
         if (active() && prefix.trim()) appendLine(prefix, line);
         if (preprocessor) {
-          const directive = /^#\s*(\w+)([\s\S]*)$/.exec(trimmed);
+          const directive = (c99 ? /^(?:#|%:)\s*(\w+)([\s\S]*)$/ : /^#\s*(\w+)([\s\S]*)$/).exec(trimmed);
           if (directive) {
             const [, name, rest] = directive;
             const operandOffset = start + trimmed.length - rest.trimStart().length;
@@ -1278,7 +1348,7 @@
             } catch (error) {
               diagnostics.push(directiveDiagnostic(error.message, line, start + 1));
             }
-          } else if (active() && trimmed !== "#") processDirective(trimmed, line, start + 1);
+          } else if (active() && trimmed !== "#" && !(c99 && trimmed === "%:")) processDirective(trimmed, line, start + 1);
         } else processDirective(trimmed, line, start + 1);
         if (active() && commentDepth) {
           const end = scanned.code.trimEnd().length;
@@ -1290,7 +1360,13 @@
     };
 
     processUnit(sourceText, sourceName);
-    return { source: outputLines.join("\n"), origins, diagnostics, warnings };
+    const joinedOutput = outputLines.join("\n");
+    return {
+      source: c99 ? replaceC99DigraphsOutsideLiterals(joinedOutput) : joinedOutput,
+      origins,
+      diagnostics,
+      warnings
+    };
   }
 
   function inferDiagnosticSuggestion(message, phase) {
@@ -1556,7 +1632,7 @@
         if (node.structCopyBytes) {
           return Math.max(estimateExprTemps(node.target), 1 + estimateExprTemps(node.value));
         }
-        if (COMPOUND_ASSIGN_TO_BINARY[node.operator] && containsRoutineCall(node.value)) {
+        if (COMPOUND_ASSIGN_TO_BINARY[node.operator]) {
           return Math.max(estimateExprTemps(node.target), 2 + estimateExprTemps(node.value));
         }
         return node.target?.type === "identifier"
@@ -1880,6 +1956,31 @@
     const globalTable = new Map();
     const structTable = new Map();
     const typedefTable = new Map();
+    const typedefPointeeConst = new Set();
+    const typedefConstMask = new Map();
+    const lookupTypedefConstMask = (rawType, depth = 0) => {
+      if (depth > 16) return 0;
+      const norm = normalizeTypeName(rawType || "");
+      const ptrMatch = norm.match(/^(.*?)(\*+)$/);
+      if (ptrMatch) {
+        return lookupTypedefConstMask(ptrMatch[1], depth + 1) << ptrMatch[2].length;
+      }
+      if (typedefConstMask.has(norm)) return typedefConstMask.get(norm) | 0;
+      return typedefPointeeConst.has(norm) ? 2 : 0;
+    };
+    const combineTypeConstMask = (rawType, nodeMask = 0, nodePointeeConst = false, nodeIsConst = false) => {
+      const inherited = lookupTypedefConstMask(rawType);
+      const explicit = (nodeMask | 0) | (nodePointeeConst ? 2 : 0) | (nodeIsConst ? 1 : 0);
+      return explicit | inherited;
+    };
+    const discardsPointeeConst = (targetMask, sourceMask) => (
+      c99SubsetEnabled && (((sourceMask & ~1) & ~(targetMask & ~1)) !== 0)
+    );
+    const exprConstMask = (node) => {
+      if (!node || typeof node !== "object") return 0;
+      if (Number.isFinite(node.constMask) && node.constMask !== 0) return node.constMask | 0;
+      return (node.pointeeConst ? 2 : 0) | ((node.isConst || node.baseIsConst) ? 1 : 0);
+    };
 
     const resolveAliasType = (typeName, depth = 0) => {
       const normalized = normalizeTypeName(typeName);
@@ -1995,6 +2096,20 @@
         && (isComplexTypeName(source) || isFloatType(source) || isNumericType(source) || source === "bool")) {
         return true;
       }
+      if (c99SubsetEnabled && isComplexTypeName(source)
+        && (isFloatType(target) || isNumericType(target) || target === "bool")) {
+        return true;
+      }
+      if (c99SubsetEnabled && isPointerTypeName(target) && isPointerTypeName(source)) {
+        const targetArr = fixedArrayType(dereferenceTypeName(target));
+        const sourceArr = fixedArrayType(dereferenceTypeName(source));
+        if (targetArr && sourceArr
+          && targetArr.elementType === sourceArr.elementType
+          && targetArr.shape.length === sourceArr.shape.length
+          && targetArr.shape.every((dim, idx) => dim === sourceArr.shape[idx] || dim === 0 || sourceArr.shape[idx] === 0)) {
+          return true;
+        }
+      }
       if (acceptsNullPointer(target, source, sourceExpr)) return true;
       if (isFunctionPointerTypeName(target) && isFunctionPointerTypeName(source)) return sameDeclaredType(target, source);
       if ((target === "string" && source === "char*") || (target === "char*" && source === "string")) {
@@ -2019,11 +2134,11 @@
       return isNumericType(type) || (nativeSubsetEnabled && isBooleanType(type)) || (c99SubsetEnabled && isFloatType(type));
     };
 
-    // C accepts scalar conditions, including pointers to functions.
+    // C accepts scalar conditions, including pointers to functions (and _Complex in C99).
     const isConditionType = (typeName) => {
       if (!nativeSubsetEnabled) return isBooleanType(typeName);
       const type = resolveAliasType(typeName);
-      return isBooleanType(type) || isNumericType(type) || (c99SubsetEnabled && isFloatType(type)) || isPointerTypeName(type)
+      return isBooleanType(type) || isNumericType(type) || (c99SubsetEnabled && (isFloatType(type) || isComplexTypeName(type))) || isPointerTypeName(type)
         || isFunctionPointerTypeName(type) || isNullTypeName(type);
     };
 
@@ -2057,6 +2172,8 @@
       paramTypes: Array.isArray(node?.params) ? node.params.map((param) => resolveAliasType(param?.valueType || "int")) : [],
       constPointerParams: Array.isArray(node?.params)
         ? node.params.map(param => param.isConst && isPointerTypeName(resolveAliasType(param.valueType))) : [],
+      paramConstMasks: Array.isArray(node?.params)
+        ? node.params.map(param => combineTypeConstMask(param?.valueType || "", param?.constMask || 0, param?.pointeeConst === true, param?.isConst === true)) : [],
       paramKinds: Array.isArray(node?.params)
         ? node.params.map((param) => normalizeParamKind(param?.declarationKind === "array" ? "array" : "scalar"))
         : [],
@@ -2124,6 +2241,9 @@
         return;
       }
       typedefTable.set(alias, valueType);
+      const tdMask = combineTypeConstMask(valueType, entry?.constMask || 0, entry?.pointeeConst === true, false);
+      if (tdMask) typedefConstMask.set(alias, tdMask);
+      if ((tdMask & 2) !== 0 || entry?.pointeeConst === true) typedefPointeeConst.add(alias);
     });
 
     structDecls.forEach((entry) => {
@@ -2171,10 +2291,13 @@
         const isConstMember = field.isConst === true && !isPointerTypeName(fieldType);
         containsConstMember ||= isConstMember || (isLargeStructTypeName(fieldType)
           && structTable.get(aggregateTagName(fieldType))?.containsConstMember === true);
+        const fieldConstMask = combineTypeConstMask(field.valueType || "", field.constMask || 0, field.pointeeConst === true, isConstMember);
         fields.set(fieldName, {
           name: fieldName,
           ...member,
           isConst: isConstMember,
+          pointeeConst: (fieldConstMask & 2) !== 0,
+          constMask: fieldConstMask,
           wordSize: Math.ceil(member.sizeBytes / 4)
         });
       });
@@ -2334,19 +2457,6 @@
         if (bytes) return { ok: true, kind: "int", typeName: "unsigned int", value: bytes };
       }
 
-      if (nativeSubsetEnabled && expr.type === "ternary") {
-        const condition = evaluateStaticExpression(expr.condition, ownerNode, evaluated, lookupObject);
-        const takeTrue = condition.value !== 0;
-        const yes = evaluateStaticExpression(expr.whenTrue, ownerNode, evaluated && takeTrue, lookupObject);
-        const no = evaluateStaticExpression(expr.whenFalse, ownerNode, evaluated && !takeTrue, lookupObject);
-        if (condition.ok && yes.ok && no.ok && condition.kind === "int" && yes.kind === "int" && no.kind === "int"
-          && isArithmeticOperand(yes.typeName) && isArithmeticOperand(no.typeName)) {
-          return { ok: true, kind: "int", typeName: usualIntegerType(yes.typeName, no.typeName), value: takeTrue ? yes.value : no.value };
-        }
-        diagnostics.push(createDiagnostic("Global conditional initializer requires integer constant operands.", expr, "semantic"));
-        return { ok: false, kind: "int", typeName: "int", value: 0 };
-      }
-
       if (expr.type === "null_literal") {
         return { ok: true, kind: "int", typeName: "null", value: 0 };
       }
@@ -2368,6 +2478,94 @@
         return { ...constantInfo, ok: true };
       }
 
+      const convertStaticScalar = (result, targetTypeRaw) => {
+        if (!result || !result.ok) return result;
+        const targetType = resolveAliasType(targetTypeRaw);
+        const sourceType = resolveAliasType(result.typeName || "int");
+        const isFloatSrc = result.kind === "float";
+        const isWideSrc = result.kind === "wide" || nativeIntegerBytes(sourceType) === 8;
+        const isIntSrc = result.kind === "int" && !isWideSrc;
+        if (!isFloatSrc && !isWideSrc && !isIntSrc) return result;
+        const targetIsFloat = isFloatType(targetType);
+        const targetIsWide = nativeIntegerBytes(targetType) === 8;
+        const targetIsBool = targetType === "bool";
+        const targetIsInt = isNumericType(targetType) && !targetIsWide;
+        if (!targetIsFloat && !targetIsWide && !targetIsBool && !targetIsInt) return result;
+
+        const readWideBigInt = (entry, signed) => {
+          const u = (BigInt.asUintN(32, BigInt(entry.highWord | 0)) << 32n)
+            | BigInt.asUintN(32, BigInt(entry.lowWord | 0));
+          return signed ? BigInt.asIntN(64, u) : u;
+        };
+        const sourceUnsigned = sourceType.startsWith("unsigned");
+        const numericValue = isFloatSrc
+          ? Number(result.value)
+          : (isWideSrc
+            ? Number(readWideBigInt(result, !sourceUnsigned))
+            : (sourceUnsigned ? (Number(result.value) >>> 0) : (Number(result.value) | 0)));
+
+        if (targetIsBool) {
+          const truthy = isFloatSrc
+            ? numericValue !== 0
+            : (isWideSrc ? readWideBigInt(result, false) !== 0n : (Number(result.value) | 0) !== 0);
+          return { ok: true, kind: "int", typeName: "bool", value: truthy ? 1 : 0 };
+        }
+        if (targetIsFloat && (c99SubsetEnabled || isFloatSrc)) {
+          const buf = new ArrayBuffer(8);
+          const view = new DataView(buf);
+          if (targetType === "float") {
+            view.setFloat32(0, numericValue, true);
+            return { ok: true, kind: "float", typeName: "float", value: view.getFloat32(0, true), lowWord: view.getInt32(0, true), highWord: 0 };
+          }
+          view.setFloat64(0, numericValue, true);
+          return { ok: true, kind: "float", typeName: "double", value: numericValue, lowWord: view.getInt32(0, true), highWord: view.getInt32(4, true) };
+        }
+        if (targetIsWide) {
+          let big = 0n;
+          if (isFloatSrc) {
+            const truncated = Math.trunc(numericValue);
+            if (Number.isFinite(truncated)) big = BigInt.asUintN(64, BigInt(truncated));
+          } else if (isWideSrc) {
+            big = BigInt.asUintN(64, readWideBigInt(result, !sourceUnsigned));
+          } else if (sourceUnsigned) {
+            big = BigInt(Number(result.value) >>> 0);
+          } else {
+            big = BigInt.asUintN(64, BigInt(Number(result.value) | 0));
+          }
+          const lo = Number(BigInt.asIntN(32, big));
+          const hi = Number(BigInt.asIntN(32, big >> 32n));
+          return { ok: true, kind: "wide", typeName: targetType, value: lo, lowWord: lo, highWord: hi };
+        }
+        if (targetIsInt) {
+          const raw = isFloatSrc
+            ? Math.trunc(numericValue)
+            : (isWideSrc ? Number(BigInt.asIntN(32, readWideBigInt(result, false))) : (Number(result.value) | 0));
+          return { ok: true, kind: "int", typeName: targetType, value: normalizeNativeInteger(raw, targetType) };
+        }
+        return result;
+      };
+
+      if (nativeSubsetEnabled && expr.type === "ternary") {
+        const condition = evaluateStaticExpression(expr.condition, ownerNode, evaluated, lookupObject);
+        const condTruthy = condition.kind === "float"
+          ? Number(condition.value) !== 0
+          : (condition.kind === "wide"
+            ? (((BigInt.asUintN(32, BigInt(condition.highWord | 0)) << 32n) | BigInt.asUintN(32, BigInt(condition.lowWord | 0))) !== 0n)
+            : (condition.value | 0) !== 0);
+        const yes = evaluateStaticExpression(expr.whenTrue, ownerNode, evaluated && condTruthy, lookupObject);
+        const no = evaluateStaticExpression(expr.whenFalse, ownerNode, evaluated && !condTruthy, lookupObject);
+        if (condition.ok && yes.ok && no.ok
+          && (condition.kind === "int" || condition.kind === "wide" || (c99SubsetEnabled && condition.kind === "float"))
+          && (yes.kind === "int" || yes.kind === "wide" || (c99SubsetEnabled && yes.kind === "float"))
+          && (no.kind === "int" || no.kind === "wide" || (c99SubsetEnabled && no.kind === "float"))) {
+          const chosen = condTruthy ? yes : no;
+          const commonType = usualArithmeticType(resolveAliasType(yes.typeName), resolveAliasType(no.typeName), c99SubsetEnabled);
+          return { ...convertStaticScalar(chosen, commonType), ok: true };
+        }
+        diagnostics.push(createDiagnostic("Global conditional initializer requires integer constant operands.", expr, "semantic"));
+        return { ok: false, kind: "int", typeName: "int", value: 0 };
+      }
+
       if (expr.type === "cast") {
         const inner = evaluateStaticExpression(expr.expression, ownerNode, evaluated, lookupObject);
         if (!inner.ok) return inner;
@@ -2379,32 +2577,12 @@
           }
           return { ok: true, kind: "string", typeName: "string", value: String(inner.value || "") };
         }
-        if (inner.kind === "float") {
-          if (isFloatType(targetType)) {
-            const buf = new ArrayBuffer(8);
-            const view = new DataView(buf);
-            if (targetType === "float") {
-              view.setFloat32(0, inner.value, true);
-              return { ok: true, kind: "float", typeName: "float", value: inner.value, lowWord: view.getInt32(0, true), highWord: 0 };
-            }
-            view.setFloat64(0, inner.value, true);
-            return { ok: true, kind: "float", typeName: "double", value: inner.value, lowWord: view.getInt32(0, true), highWord: view.getInt32(4, true) };
-          }
-          return { ok: true, kind: "int", typeName: targetType, value: normalizeNativeInteger(Math.trunc(inner.value), targetType) };
-        }
-        if (inner.kind !== "int") {
+        if (inner.kind === "string") {
           diagnostics.push(createDiagnostic(translateText("Cannot cast string expression to '{targetType}'.", { targetType }), expr, "semantic"));
           return { ok: false, kind: "int", typeName: "int", value: 0 };
         }
-        if (c99SubsetEnabled && isFloatType(targetType)) {
-          const buf = new ArrayBuffer(8);
-          const view = new DataView(buf);
-          if (targetType === "float") {
-            view.setFloat32(0, inner.value, true);
-            return { ok: true, kind: "float", typeName: "float", value: inner.value, lowWord: view.getInt32(0, true), highWord: 0 };
-          }
-          view.setFloat64(0, inner.value, true);
-          return { ok: true, kind: "float", typeName: "double", value: inner.value, lowWord: view.getInt32(0, true), highWord: view.getInt32(4, true) };
+        if (c99SubsetEnabled || isNumericType(targetType) || targetType === "bool") {
+          return convertStaticScalar(inner, targetType);
         }
         return { ok: true, kind: "int", typeName: targetType, value: normalizeNativeInteger(inner.value, targetType) };
       }
@@ -2414,6 +2592,9 @@
         if (!inner.ok) return inner;
         if (inner.kind === "wide") {
           const val = (BigInt.asUintN(32, BigInt(inner.highWord)) << 32n) | BigInt.asUintN(32, BigInt(inner.lowWord));
+          if (expr.operator === "!") {
+            return { ok: true, kind: "int", typeName: "bool", value: val === 0n ? 1 : 0 };
+          }
           let nextVal = val;
           if (expr.operator === "-") nextVal = BigInt.asUintN(64, -val);
           else if (expr.operator === "~") nextVal = BigInt.asUintN(64, ~val);
@@ -2425,16 +2606,23 @@
           const hi = Number(BigInt.asIntN(32, nextVal >> 32n));
           return { ok: true, kind: "wide", typeName: inner.typeName, value: lo, lowWord: lo, highWord: hi };
         }
-        if (inner.kind === "float" && (expr.operator === "-" || expr.operator === "+")) {
-          const value = expr.operator === "-" ? -inner.value : inner.value;
-          const buf = new ArrayBuffer(8);
-          const view = new DataView(buf);
-          if (inner.typeName === "float") {
-            view.setFloat32(0, value, true);
-            return { ok: true, kind: "float", typeName: "float", value, lowWord: view.getInt32(0, true), highWord: 0 };
+        if (inner.kind === "float") {
+          if (expr.operator === "!") {
+            return { ok: true, kind: "int", typeName: "bool", value: Number(inner.value) === 0 ? 1 : 0 };
           }
-          view.setFloat64(0, value, true);
-          return { ok: true, kind: "float", typeName: "double", value, lowWord: view.getInt32(0, true), highWord: view.getInt32(4, true) };
+          if (expr.operator === "-" || expr.operator === "+") {
+            const value = expr.operator === "-" ? -inner.value : inner.value;
+            const buf = new ArrayBuffer(8);
+            const view = new DataView(buf);
+            if (inner.typeName === "float") {
+              view.setFloat32(0, value, true);
+              return { ok: true, kind: "float", typeName: "float", value, lowWord: view.getInt32(0, true), highWord: 0 };
+            }
+            view.setFloat64(0, value, true);
+            return { ok: true, kind: "float", typeName: "double", value, lowWord: view.getInt32(0, true), highWord: view.getInt32(4, true) };
+          }
+          diagnostics.push(createDiagnostic(translateText("Unsupported unary operator '{operator}' in global initializer.", { operator: expr.operator }), expr, "semantic"));
+          return { ok: false, kind: "int", typeName: "int", value: 0 };
         }
         if (inner.kind !== "int") {
           diagnostics.push(createDiagnostic(translateText("Unary '{operator}' is not valid for string constant expression.", { operator: expr.operator }), expr, "semantic"));
@@ -2463,12 +2651,109 @@
 
       if (expr.type === "binary") {
         const left = evaluateStaticExpression(expr.left, ownerNode, evaluated, lookupObject);
-        let lv = left.value | 0;
-        const skipsRight = left.ok && left.kind === "int"
-          && ((expr.operator === "&&" && lv === 0) || (expr.operator === "||" && lv !== 0));
+        const leftIsTruthy = (r) => r.kind === "float"
+          ? Number(r.value) !== 0
+          : (r.kind === "wide"
+            ? (((BigInt.asUintN(32, BigInt(r.highWord | 0)) << 32n) | BigInt.asUintN(32, BigInt(r.lowWord | 0))) !== 0n)
+            : (r.value | 0) !== 0);
+        const skipsRight = left.ok && (left.kind === "int" || left.kind === "wide" || (c99SubsetEnabled && left.kind === "float"))
+          && ((expr.operator === "&&" && !leftIsTruthy(left)) || (expr.operator === "||" && leftIsTruthy(left)));
         // A short-circuited operand still has to be a valid constant expression.
         const right = evaluateStaticExpression(expr.right, ownerNode, evaluated && !skipsRight, lookupObject);
         if (!left.ok || !right.ok) return { ok: false, kind: "int", typeName: "int", value: 0 };
+        if (c99SubsetEnabled && (left.kind === "float" || right.kind === "float")
+          && left.kind !== "string" && right.kind !== "string") {
+          const toNum = (r) => {
+            if (r.kind === "float") return Number(r.value);
+            if (r.kind === "wide") {
+              const u = (BigInt.asUintN(32, BigInt(r.highWord | 0)) << 32n) | BigInt.asUintN(32, BigInt(r.lowWord | 0));
+              return Number(String(r.typeName || "").startsWith("unsigned") ? u : BigInt.asIntN(64, u));
+            }
+            return String(r.typeName || "").startsWith("unsigned") ? (r.value >>> 0) : (r.value | 0);
+          };
+          const a = toNum(left), b = toNum(right);
+          const typeName = (left.typeName === "double" || right.typeName === "double") ? "double" : "float";
+          const wrapFloat = (v) => {
+            const buf = new ArrayBuffer(8);
+            const view = new DataView(buf);
+            if (typeName === "float") {
+              view.setFloat32(0, v, true);
+              return { ok: true, kind: "float", typeName: "float", value: view.getFloat32(0, true), lowWord: view.getInt32(0, true), highWord: 0 };
+            }
+            view.setFloat64(0, v, true);
+            return { ok: true, kind: "float", typeName: "double", value: v, lowWord: view.getInt32(0, true), highWord: view.getInt32(4, true) };
+          };
+          switch (expr.operator) {
+            case "+": return wrapFloat(a + b);
+            case "-": return wrapFloat(a - b);
+            case "*": return wrapFloat(a * b);
+            case "/": return wrapFloat(a / b);
+            case "<": return { ok: true, kind: "int", typeName: "bool", value: a < b ? 1 : 0 };
+            case "<=": return { ok: true, kind: "int", typeName: "bool", value: a <= b ? 1 : 0 };
+            case ">": return { ok: true, kind: "int", typeName: "bool", value: a > b ? 1 : 0 };
+            case ">=": return { ok: true, kind: "int", typeName: "bool", value: a >= b ? 1 : 0 };
+            case "==": return { ok: true, kind: "int", typeName: "bool", value: a === b ? 1 : 0 };
+            case "!=": return { ok: true, kind: "int", typeName: "bool", value: a !== b ? 1 : 0 };
+            case "&&": return { ok: true, kind: "int", typeName: "bool", value: (a !== 0 && b !== 0) ? 1 : 0 };
+            case "||": return { ok: true, kind: "int", typeName: "bool", value: (a !== 0 || b !== 0) ? 1 : 0 };
+            default:
+              diagnostics.push(createDiagnostic(translateText("Unsupported binary operator '{operator}' in global initializer.", { operator: expr.operator }), expr, "semantic"));
+              return { ok: false, kind: "int", typeName: "int", value: 0 };
+          }
+        }
+        if ((left.kind === "wide" || right.kind === "wide") && left.kind !== "string" && right.kind !== "string") {
+          const toBig = (r) => {
+            if (r.kind === "wide") {
+              const u = (BigInt.asUintN(32, BigInt(r.highWord | 0)) << 32n) | BigInt.asUintN(32, BigInt(r.lowWord | 0));
+              return String(r.typeName || "").startsWith("unsigned") ? u : BigInt.asIntN(64, u);
+            }
+            return String(r.typeName || "").startsWith("unsigned") ? BigInt(r.value >>> 0) : BigInt(r.value | 0);
+          };
+          const typeName = integerOperationType(expr.operator, left.typeName, right.typeName);
+          const unsigned = typeName.startsWith("unsigned");
+          const a = unsigned ? BigInt.asUintN(64, toBig(left)) : BigInt.asIntN(64, toBig(left));
+          const b = unsigned ? BigInt.asUintN(64, toBig(right)) : BigInt.asIntN(64, toBig(right));
+          const wrapWide = (v) => {
+            const u = BigInt.asUintN(64, v);
+            const lo = Number(BigInt.asIntN(32, u));
+            const hi = Number(BigInt.asIntN(32, u >> 32n));
+            return { ok: true, kind: "wide", typeName, value: lo, lowWord: lo, highWord: hi };
+          };
+          if ((expr.operator === "<<" || expr.operator === ">>") && evaluated && (b < 0n || b >= 64n)) {
+            diagnostics.push(createDiagnostic("Invalid shift count in global initializer.", expr, "semantic"));
+            return { ok: false, kind: "int", typeName: "int", value: 0 };
+          }
+          switch (expr.operator) {
+            case "+": return wrapWide(a + b);
+            case "-": return wrapWide(a - b);
+            case "*": return wrapWide(a * b);
+            case "/":
+            case "%": {
+              if (evaluated && b === 0n) {
+                diagnostics.push(createDiagnostic(expr.operator === "/" ? "Division by zero in global initializer." : "Modulo by zero in global initializer.", expr, "semantic"));
+                return { ok: false, kind: "int", typeName: "int", value: 0 };
+              }
+              return wrapWide(expr.operator === "/" ? a / b : a % b);
+            }
+            case "&": return wrapWide(a & b);
+            case "|": return wrapWide(a | b);
+            case "^": return wrapWide(a ^ b);
+            case "<<": return wrapWide(BigInt.asUintN(64, a) << BigInt.asUintN(64, b));
+            case ">>": return wrapWide(unsigned ? (BigInt.asUintN(64, a) >> BigInt.asUintN(64, b)) : (a >> b));
+            case "<": return { ok: true, kind: "int", typeName: "bool", value: a < b ? 1 : 0 };
+            case "<=": return { ok: true, kind: "int", typeName: "bool", value: a <= b ? 1 : 0 };
+            case ">": return { ok: true, kind: "int", typeName: "bool", value: a > b ? 1 : 0 };
+            case ">=": return { ok: true, kind: "int", typeName: "bool", value: a >= b ? 1 : 0 };
+            case "==": return { ok: true, kind: "int", typeName: "bool", value: a === b ? 1 : 0 };
+            case "!=": return { ok: true, kind: "int", typeName: "bool", value: a !== b ? 1 : 0 };
+            case "&&": return { ok: true, kind: "int", typeName: "bool", value: (a !== 0n && b !== 0n) ? 1 : 0 };
+            case "||": return { ok: true, kind: "int", typeName: "bool", value: (a !== 0n || b !== 0n) ? 1 : 0 };
+            default:
+              diagnostics.push(createDiagnostic(translateText("Unsupported binary operator '{operator}' in global initializer.", { operator: expr.operator }), expr, "semantic"));
+              return { ok: false, kind: "int", typeName: "int", value: 0 };
+          }
+        }
+        let lv = left.value | 0;
         if (left.kind !== "int" || right.kind !== "int") {
           diagnostics.push(createDiagnostic("Global initializer binary expression requires integer operands.", expr, "semantic"));
           return { ok: false, kind: "int", typeName: "int", value: 0 };
@@ -2585,19 +2870,86 @@
         }
       }
       const result = evaluateStaticExpression(expr, owner, true, lookupObject);
-      if (nativeSubsetEnabled && result.ok && (isNumericType(targetType) || targetType === "bool")
-        && (isNumericType(result.typeName) || result.typeName === "bool")) {
-        return { ...result, typeName: targetType, value: normalizeNativeInteger(result.value, targetType) };
+      if (nativeSubsetEnabled && result.ok && (result.kind === "int" || result.kind === "wide" || result.kind === "float")) {
+        const resolvedTarget = resolveAliasType(targetType);
+        const resolvedSource = resolveAliasType(result.typeName || "int");
+        const targetScalar = isNumericType(resolvedTarget) || resolvedTarget === "bool" || isFloatType(resolvedTarget);
+        const sourceScalar = isNumericType(resolvedSource) || resolvedSource === "bool" || isFloatType(resolvedSource);
+        if (targetScalar && sourceScalar) {
+          const readWideBigInt = (entry, signed) => {
+            const u = (BigInt.asUintN(32, BigInt(entry.highWord | 0)) << 32n)
+              | BigInt.asUintN(32, BigInt(entry.lowWord | 0));
+            return signed ? BigInt.asIntN(64, u) : u;
+          };
+          const isFloatSrc = result.kind === "float";
+          const isWideSrc = result.kind === "wide" || nativeIntegerBytes(resolvedSource) === 8;
+          const sourceUnsigned = resolvedSource.startsWith("unsigned");
+          const numericValue = isFloatSrc
+            ? Number(result.value)
+            : (isWideSrc
+              ? Number(readWideBigInt(result, !sourceUnsigned))
+              : (sourceUnsigned ? (Number(result.value) >>> 0) : (Number(result.value) | 0)));
+          if (resolvedTarget === "bool") {
+            const truthy = isFloatSrc
+              ? numericValue !== 0
+              : (isWideSrc ? readWideBigInt(result, false) !== 0n : (Number(result.value) | 0) !== 0);
+            return { ok: true, kind: "int", typeName: "bool", value: truthy ? 1 : 0 };
+          }
+          if (isFloatType(resolvedTarget) && (c99SubsetEnabled || isFloatSrc)) {
+            const buf = new ArrayBuffer(8);
+            const view = new DataView(buf);
+            if (resolvedTarget === "float") {
+              view.setFloat32(0, numericValue, true);
+              return { ok: true, kind: "float", typeName: "float", value: view.getFloat32(0, true), lowWord: view.getInt32(0, true), highWord: 0 };
+            }
+            view.setFloat64(0, numericValue, true);
+            return { ok: true, kind: "float", typeName: "double", value: numericValue, lowWord: view.getInt32(0, true), highWord: view.getInt32(4, true) };
+          }
+          if (nativeIntegerBytes(resolvedTarget) === 8) {
+            let big = 0n;
+            if (isFloatSrc) {
+              const truncated = Math.trunc(numericValue);
+              if (Number.isFinite(truncated)) big = BigInt.asUintN(64, BigInt(truncated));
+            } else if (isWideSrc) {
+              big = BigInt.asUintN(64, readWideBigInt(result, !sourceUnsigned));
+            } else if (sourceUnsigned) {
+              big = BigInt(Number(result.value) >>> 0);
+            } else {
+              big = BigInt.asUintN(64, BigInt(Number(result.value) | 0));
+            }
+            const lo = Number(BigInt.asIntN(32, big));
+            const hi = Number(BigInt.asIntN(32, big >> 32n));
+            return { ok: true, kind: "wide", typeName: resolvedTarget, value: lo, lowWord: lo, highWord: hi };
+          }
+          if (isNumericType(resolvedTarget)) {
+            const raw = isFloatSrc
+              ? Math.trunc(numericValue)
+              : (isWideSrc ? Number(BigInt.asIntN(32, readWideBigInt(result, false))) : (Number(result.value) | 0));
+            return { ok: true, kind: "int", typeName: resolvedTarget, value: normalizeNativeInteger(raw, resolvedTarget) };
+          }
+        }
       }
       return result;
     }
 
-    function convertNativeScalar(expr, targetType, sourceType) {
+    function convertNativeScalar(expr, targetType, sourceType, bindFn = null, diags = null) {
       const target = resolveAliasType(targetType), source = resolveAliasType(sourceType);
+      if (c99SubsetEnabled && isComplexTypeName(source)
+        && (target === "bool" || isNumericType(target) || isFloatType(target) || isDoubleType(target))) {
+        const castNode = { type: "cast", targetType: target, inferredType: target, expression: expr, line: expr.line, column: expr.column };
+        if (typeof bindFn === "function") {
+          const prevCount = Array.isArray(diags) ? diags.length : -1;
+          bindFn(castNode);
+          if (prevCount >= 0 && diags.length > prevCount) diags.length = prevCount;
+        }
+        return castNode;
+      }
       const bytes = nativeIntegerBytes(target);
-      if (!nativeSubsetEnabled || source === target || (target !== "bool" && bytes !== 1 && bytes !== 2
+      const involvesFloat = isFloatType(target) || isDoubleType(target) || isFloatType(source) || isDoubleType(source);
+      if (!nativeSubsetEnabled || source === target || (!involvesFloat && target !== "bool" && bytes !== 1 && bytes !== 2
         && bytes !== 8 && nativeIntegerBytes(source) !== 8)
-        || (!isNumericType(source) && source !== "bool")) return expr;
+        || (!isNumericType(source) && source !== "bool" && !isFloatType(source) && !isDoubleType(source))
+        || (involvesFloat && !isNumericType(target) && target !== "bool" && !isFloatType(target) && !isDoubleType(target))) return expr;
       return { type: "cast", targetType: target, inferredType: target, expression: expr, line: expr.line, column: expr.column };
     }
 
@@ -2693,6 +3045,7 @@
         const message = scope === globalTable ? "Duplicate global symbol '{name}'." : "Duplicate local symbol '{name}' in an overlapping scope.";
         diagnostics.push(createDiagnostic(translateText(message, { name: globalDecl.name }), globalDecl, "semantic"));
       }
+      const globalConstMask = combineTypeConstMask(globalDecl.valueType || "", globalDecl?.constMask || 0, globalDecl?.pointeeConst === true, globalDecl.isConst === true);
       const info = {
         name: globalDecl.name,
         kind: isArray
@@ -2706,6 +3059,8 @@
         globalLabel: globalDecl.globalLabel || globalDecl.name,
         externalOnly: globalDecl.externalOnly === true,
         isConst: globalDecl.isConst === true,
+        pointeeConst: (globalConstMask & 2) !== 0,
+        constMask: globalConstMask,
         boundLength: byteArrayStorage ? (normalizedShape[0] | 0) : 0,
         byteArrayStorage
       };
@@ -2723,12 +3078,126 @@
           }
           return [{ offsetBytes, sizeBytes: storageBytes(type), value }];
         };
-        if (init && init.type !== "array_initializer") {
-          diagnostics.push(createDiagnostic("Aggregate declarations require brace-based initializer lists.", init, "semantic"));
-        } else if (init) {
+        const evalStaticComplexPair = (expr) => {
+          if (!expr) return null;
+          if (expr.type === "struct_literal" && isComplexTypeName(expr.valueType) && Array.isArray(expr.initializer?.elements)) {
+            const reE = evaluateStaticExpression(expr.initializer.elements[0] || { type: "float_literal", value: 0, floatType: "double", lowWord: 0, highWord: 0 }, globalDecl, true, lookupObject);
+            const imE = evaluateStaticExpression(expr.initializer.elements[1] || { type: "float_literal", value: 0, floatType: "double", lowWord: 0, highWord: 0 }, globalDecl, true, lookupObject);
+            if (!reE.ok || !imE.ok) return null;
+            return { re: Number(reE.value), im: Number(imE.value) };
+          }
+          if (expr.type === "unary") {
+            const inner = evalStaticComplexPair(expr.argument);
+            if (!inner) return null;
+            if (expr.operator === "+") return inner;
+            if (expr.operator === "-") return { re: -inner.re, im: -inner.im };
+            return null;
+          }
+          if (expr.type === "binary" && ["+", "-", "*", "/"].includes(expr.operator)) {
+            const l = evalStaticComplexPair(expr.left);
+            const r = evalStaticComplexPair(expr.right);
+            if (!l || !r) return null;
+            if (expr.operator === "+") return { re: l.re + r.re, im: l.im + r.im };
+            if (expr.operator === "-") return { re: l.re - r.re, im: l.im - r.im };
+            if (expr.operator === "*") return { re: l.re * r.re - l.im * r.im, im: l.re * r.im + l.im * r.re };
+            const denom = r.re * r.re + r.im * r.im;
+            if (denom === 0) {
+              if (l.im === 0 && r.im === 0) return { re: l.re / r.re, im: 0 };
+              return null;
+            }
+            return { re: (l.re * r.re + l.im * r.im) / denom, im: (l.im * r.re - l.re * r.im) / denom };
+          }
+          const scalar = evaluateStaticExpression(expr, globalDecl, true, lookupObject);
+          if (scalar.ok && scalar.kind !== "string") {
+            return { re: Number(scalar.value), im: 0 };
+          }
+          return null;
+        };
+        const makeComplexInitList = (pair, targetType, node) => {
+          const isSingle = targetType === "struct __wm_cfloat";
+          const floatType = isSingle ? "float" : "double";
+          const makeLeaf = (num) => {
+            const buf = new ArrayBuffer(8);
+            const view = new DataView(buf);
+            if (isSingle) {
+              view.setFloat32(0, num, true);
+              return { type: "float_literal", value: view.getFloat32(0, true), floatType, lowWord: view.getInt32(0, true), highWord: 0, line: node.line, column: node.column };
+            }
+            view.setFloat64(0, num, true);
+            return { type: "float_literal", value: num, floatType, lowWord: view.getInt32(0, true), highWord: view.getInt32(4, true), line: node.line, column: node.column };
+          };
+          return {
+            type: "array_initializer",
+            elements: [makeLeaf(pair.re), makeLeaf(pair.im)],
+            line: node.line,
+            column: node.column
+          };
+        };
+        const normalizeComplexRecordInit = (node, targetType, arrayElemType = null) => {
+          if (!c99SubsetEnabled || !node) return node;
+          const elemType = arrayElemType || targetType;
+          if (isComplexTypeName(elemType) && node.type !== "array_initializer") {
+            const diagBefore = diagnostics.length;
+            const pair = evalStaticComplexPair(node);
+            if (pair) {
+              diagnostics.length = diagBefore;
+              return makeComplexInitList(pair, elemType, node);
+            }
+            return node;
+          }
+          if (node.type === "array_initializer" && Array.isArray(node.elements)) {
+            if (isComplexTypeName(targetType) && !arrayElemType) {
+              if (node.elements.length === 1 && node.elements[0]?.type !== "designated_initializer"
+                && node.elements[0]?.type !== "array_initializer") {
+                const diagBefore = diagnostics.length;
+                const pair = evalStaticComplexPair(node.elements[0]);
+                if (pair) {
+                  diagnostics.length = diagBefore;
+                  return makeComplexInitList(pair, targetType, node.elements[0]);
+                }
+              }
+              return node;
+            }
+            const structInfo = (!arrayElemType && isStructTypeName(targetType)) ? structTable.get(aggregateTagName(targetType)) : null;
+            const fieldList = structInfo?.fields instanceof Map ? [...structInfo.fields.values()] : [];
+            return {
+              ...node,
+              elements: node.elements.map((el, idx) => {
+                if (!el) return el;
+                if (el.type === "designated_initializer") {
+                  if (arrayElemType) {
+                    return { ...el, expression: normalizeComplexRecordInit(el.expression, arrayElemType, null) };
+                  }
+                  const field = structInfo?.fields instanceof Map ? structInfo.fields.get(el.field) : null;
+                  const fType = field ? resolveAliasType(field.typeName) : targetType;
+                  const fElem = field?.arrayShape?.length ? fType : null;
+                  return { ...el, expression: normalizeComplexRecordInit(el.expression, fType, fElem) };
+                }
+                if (arrayElemType) {
+                  return normalizeComplexRecordInit(el, arrayElemType, null);
+                }
+                if (structInfo && fieldList[idx]) {
+                  const field = fieldList[idx];
+                  const fType = resolveAliasType(field.typeName);
+                  const fElem = field.arrayShape?.length ? fType : null;
+                  return normalizeComplexRecordInit(el, fType, fElem);
+                }
+                if (isComplexTypeName(el.valueType || "") && el.type === "struct_literal") {
+                  return normalizeComplexRecordInit(el, resolveAliasType(el.valueType), null);
+                }
+                return el;
+              })
+            };
+          }
+          return node;
+        };
+        const effectiveInit = init ? normalizeComplexRecordInit(init, resolvedDeclType, isArray ? resolvedDeclType : null) : init;
+        if (effectiveInit && effectiveInit.type !== "array_initializer") {
+          diagnostics.push(createDiagnostic("Aggregate declarations require brace-based initializer lists.", effectiveInit, "semantic"));
+        } else if (effectiveInit) {
           globalDecl._staticRecordEntries = isArray
-            ? bindRecordArray(resolvedDeclType, init, 0, bindLeaf, normalizedShape, globalDecl.name)
-            : bindRecordInitializer(resolvedDeclType, init, 0, bindLeaf);
+            ? bindRecordArray(resolvedDeclType, effectiveInit, 0, bindLeaf, normalizedShape, globalDecl.name)
+            : bindRecordInitializer(resolvedDeclType, effectiveInit, 0, bindLeaf);
         }
       } else if (isAggregate && globalDecl.initializer) {
         if (byteArrayStorage && globalDecl.initializer.type === "string_literal") {
@@ -2863,7 +3332,10 @@
       if (overflow || used > capacity) {
         diagnostics.push(createDiagnostic(translateText("Initializer has more elements than array '{name}' capacity.", { name: fieldName }), value, "semantic"));
       }
-      overridden.forEach(element => bindRecordInitializer(type, element, offset, bindLeaf, budget));
+      overridden.forEach(element => {
+        const dropped = bindRecordInitializer(type, element, offset, bindLeaf, budget);
+        if (Array.isArray(budget?.discarded)) budget.discarded.push(...dropped);
+      });
       return elements.flatMap((element, i) => bindRecordInitializer(type,
         nestedInitializer(value, element, isDefinedStructType(type)), offset + i * stride, bindLeaf, budget))
         .concat(bindDefaultStrings(type, capacity, offset, bindLeaf, budget, elements));
@@ -2898,9 +3370,17 @@
           continue;
         }
         if (aggregate.isUnion) {
+          if (Array.isArray(budget?.discarded)) {
+            for (const oldEntries of entries.values()) budget.discarded.push(...oldEntries);
+          }
           entries.clear();
           cursor = fields.length;
-        } else entries.delete(field.name);
+        } else {
+          if (Array.isArray(budget?.discarded) && entries.has(field.name)) {
+            budget.discarded.push(...entries.get(field.name));
+          }
+          entries.delete(field.name);
+        }
         const offset = offsetBytes + field.offsetBytes;
         value = nestedInitializer(initializer, value, field.arrayShape?.length || isDefinedStructType(field.typeName));
         const initialized = field.arrayShape?.length
@@ -2920,12 +3400,32 @@
 
     function bindFunction(fn) {
       const scopeStack = [];
+      const typedefScopeStack = [];
       let nextSlot = 0;
       let unevaluatedOperandDepth = 0;
       const contractOldCaptures = [];
+      const activeVlaIds = [];
+      let nextVlaId = 0;
+      const labelVlaIds = new Map();
+      const vlaPreSaveSlots = new Map();
 
-      const pushScope = () => scopeStack.push(new Map());
-      const popScope = () => scopeStack.pop();
+      const pushScope = () => {
+        scopeStack.push(new Map());
+        typedefScopeStack.push([]);
+      };
+      const popScope = () => {
+        scopeStack.pop();
+        const saved = typedefScopeStack.pop() || [];
+        for (let i = saved.length - 1; i >= 0; i -= 1) {
+          const prev = saved[i];
+          if (prev.hadType) typedefTable.set(prev.alias, prev.typeValue);
+          else typedefTable.delete(prev.alias);
+          if (prev.hadMask) typedefConstMask.set(prev.alias, prev.maskValue);
+          else typedefConstMask.delete(prev.alias);
+          if (prev.hadPointeeConst) typedefPointeeConst.add(prev.alias);
+          else typedefPointeeConst.delete(prev.alias);
+        }
+      };
       const currentScope = () => scopeStack[scopeStack.length - 1];
 
       const declare = (name, node, slotCount = 1, kind = "scalar", typeName = "int", isConst = false, arrayShape = null) => {
@@ -2942,30 +3442,33 @@
         }
         const scope = currentScope();
         const normalizedSlotCount = Number.isFinite(slotCount) && slotCount > 0 ? (slotCount | 0) : 1;
-        const isArrayLikeKind = kind === "array" || kind === "array_ref";
-        const normalizedShape = normalizeArrayShape(arrayShape, isArrayLikeKind ? [normalizedSlotCount] : []);
-        const resolvedType = resolveAliasType(typeName || "int");
-        if (nativeIntegerBytes(resolvedType) === 8 && kind !== "array_ref") {
-          fn.hasWideObjects = true;
-          if (nextSlot % 2) nextSlot += 1;
-        }
-        if (isDoubleType(resolvedType) && kind !== "array_ref") {
-          fn.hasWideObjects = true;
-          if (nextSlot % 2) nextSlot += 1;
-        }
-        const info = {
-          name,
-          slot: nextSlot,
-          slotCount: normalizedSlotCount,
-          kind: String(kind || "scalar"),
-          arrayShape: normalizedShape,
-          elementWordSize: Math.max(1, typeWordSize(resolvedType)),
-          typeName: resolvedType,
-          isConst: isConst === true,
-          boundLength: 0,
-          boundSlot: null,
-          byteArrayStorage: false
-        };
+          const isArrayLikeKind = kind === "array" || kind === "array_ref";
+          const normalizedShape = normalizeArrayShape(arrayShape, isArrayLikeKind ? [normalizedSlotCount] : []);
+          const resolvedType = resolveAliasType(typeName || "int");
+          if (nativeIntegerBytes(resolvedType) === 8 && kind !== "array_ref") {
+            fn.hasWideObjects = true;
+            if (nextSlot % 2) nextSlot += 1;
+          }
+          if (isDoubleType(resolvedType) && kind !== "array_ref") {
+            fn.hasWideObjects = true;
+            if (nextSlot % 2) nextSlot += 1;
+          }
+          const declConstMask = combineTypeConstMask(node?.valueType || "", node?.constMask || 0, node?.pointeeConst === true, isConst === true);
+          const info = {
+            name,
+            slot: nextSlot,
+            slotCount: normalizedSlotCount,
+            kind: String(kind || "scalar"),
+            arrayShape: normalizedShape,
+            elementWordSize: Math.max(1, typeWordSize(resolvedType)),
+            typeName: resolvedType,
+            isConst: isConst === true,
+            pointeeConst: (declConstMask & 2) !== 0,
+            constMask: declConstMask,
+            boundLength: 0,
+            boundSlot: null,
+            byteArrayStorage: false
+          };
         if (!unevaluatedOperandDepth) nextSlot += normalizedSlotCount;
         if (node.type !== "array_literal") scope.set(name, info);
         return info;
@@ -3009,7 +3512,7 @@
           diagnostics.push(createDiagnostic(`Cannot initialize '${typeName}' with '${actual}'.`, initializer, "semantic"));
           return [];
         }
-        return [{ offsetBytes, sizeBytes: storageBytes(typeName), expression: convertNativeScalar(initializer, typeName, actual),
+        return [{ offsetBytes, sizeBytes: storageBytes(typeName), targetType: resolveAliasType(typeName), expression: convertNativeScalar(initializer, typeName, actual, bindExpr, diagnostics),
           copyAlignment: isLargeStructTypeName(typeName) ? structTable.get(aggregateTagName(typeName))?.alignBytes : 0 }];
       }
 
@@ -3031,7 +3534,9 @@
             bindExpr(expr.last, { allowArrayReference: true });
             if (!fn.isVariadic || !last || expr.last.type !== "identifier" || expr.last.slot !== last.slot) {
               diagnostics.push(createDiagnostic("va_start requires the final named parameter of the enclosing variadic function.", expr, "semantic"));
-            } else if (last.wasArrayParameter || (isArithmeticOperand(last.valueType) && promotedIntegerType(last.valueType) !== last.valueType)) {
+            } else if (last.wasArrayParameter
+              || (isArithmeticOperand(last.valueType) && !isDoubleType(last.valueType) && nativeIntegerBytes(last.valueType) !== 8
+                && (isFloatType(last.valueType) || promotedIntegerType(last.valueType) !== last.valueType))) {
               diagnostics.push(createDiagnostic("The final parameter used by va_start must be compatible with its default argument promotion.", expr.last, "semantic"));
             }
           } else if (expr.type === "va_copy") {
@@ -3073,7 +3578,7 @@
         }
         if (expr.type === "scalar_literal") {
           const type = resolveAliasType(expr.valueType);
-          const words = nativeIntegerBytes(type) === 8 ? 2 : 1;
+          const words = nativeIntegerBytes(type) === 8 || isDoubleType(type) ? 2 : 1;
           if (words === 2) fn.hasWideObjects = true;
           if (!unevaluatedOperandDepth && !Number.isFinite(expr.slot)) {
             if (words === 2 && nextSlot % 2) nextSlot += 1;
@@ -3081,7 +3586,8 @@
             expr.slotCount = words;
             nextSlot += words;
           }
-          bindExpr(expr.initializer);
+          const initType = bindExpr(expr.initializer);
+          expr.initializer = convertNativeScalar(expr.initializer, type, initType, bindExpr, diagnostics);
           expr.memoryAccessBytes = storageBytes(type);
           expr.inferredType = type;
           return type;
@@ -3119,6 +3625,8 @@
             );
             expr.elementWordSize = Number.isFinite(symbol.elementWordSize) ? (symbol.elementWordSize | 0) : 1;
             expr.isConst = symbol.isConst === true;
+            expr.constMask = Number.isFinite(symbol.constMask) ? (symbol.constMask | 0) : ((symbol.pointeeConst ? 2 : 0) | (symbol.isConst ? 1 : 0));
+            expr.pointeeConst = (expr.constMask & 2) !== 0 || symbol.pointeeConst === true;
             expr.byteArrayStorage = symbol.byteArrayStorage === true;
             expr.memoryAccessBytes = storageBytes(symbol.typeName);
             expr.inferredType = symbol.typeName;
@@ -3189,7 +3697,14 @@
             ? pointerElementAccessBytes(targetResolvedType)
             : (arrayShapeProduct(targetShape, 1) || 1) * storageBytes(targetResolvedType);
           if (expr.target?.type === "identifier") {
-            expr.baseIsConst = expr.target.isConst === true;
+            if (pointerTarget) {
+              const targetMask = exprConstMask(expr.target);
+              expr.constMask = targetMask >>> 1;
+              expr.pointeeConst = (expr.constMask & 2) !== 0;
+              expr.baseIsConst = ((expr.constMask & 1) !== 0) || expr.target.pointeeConst === true;
+            } else {
+              expr.baseIsConst = expr.target.isConst === true;
+            }
             if (targetKind === "array_ref" || targetKind === "pointer") {
               if (expr.target.storage === "global") {
                 expr.baseStorage = "global_pointer";
@@ -3206,6 +3721,8 @@
                 expr.vlaElementType = vlaSym.vlaElementType;
                 expr.asArrayReference = true;
                 expr.symbolKind = "pointer";
+                expr.isVlaRowSlice = true;
+                expr.arrayShape = [0];
                 expr.inferredType = pointerTypeName(vlaSym.vlaElementType, 1);
                 return expr.inferredType;
               }
@@ -3224,10 +3741,15 @@
             expr.vlaElementType = expr.target.vlaElementType;
             expr.asArrayReference = true;
             expr.symbolKind = "pointer";
+            expr.isVlaRowSlice = true;
+            expr.arrayShape = [0];
             expr.inferredType = pointerTypeName(expr.target.vlaElementType, 1);
             return expr.inferredType;
           } else if (pointerTarget) {
-            expr.baseIsConst = expr.target?.baseIsConst === true;
+            const targetMask = exprConstMask(expr.target);
+            expr.constMask = targetMask >>> 1;
+            expr.pointeeConst = (expr.constMask & 2) !== 0;
+            expr.baseIsConst = ((expr.constMask & 1) !== 0) || expr.target?.pointeeConst === true;
             expr.baseStorage = "computed_pointer";
           } else {
             expr.baseIsConst = expr.target.baseIsConst === true;
@@ -3310,6 +3832,23 @@
               const vlaSymbol = lookup(expr.operand.name, null);
               if (vlaSymbol?.isVla) {
                 expr.vlaLengthSlot = vlaSymbol.vlaLengthSlot;
+                if (Array.isArray(vlaSymbol.vlaDimSlots) && vlaSymbol.vlaDimSlots.length) {
+                  expr.vlaDimSlots = vlaSymbol.vlaDimSlots.slice();
+                }
+                expr.vlaElementBytes = vlaSymbol.vlaElementBytes;
+                expr.sizeofBytes = vlaSymbol.vlaElementBytes;
+                expr.inferredType = "unsigned int";
+                return expr.inferredType;
+              }
+            } else if (expr.operand.type === "index") {
+              let depth = 0;
+              let cursor = expr.operand;
+              while (cursor?.type === "index") { depth += 1; cursor = cursor.target; }
+              const vlaSymbol = cursor?.type === "identifier" ? lookup(cursor.name, null) : null;
+              if (vlaSymbol?.isVla && Array.isArray(vlaSymbol.vlaDimSlots) && depth < vlaSymbol.vlaDimSlots.length) {
+                const remSlots = vlaSymbol.vlaDimSlots.slice(depth);
+                expr.vlaLengthSlot = remSlots[0];
+                expr.vlaDimSlots = remSlots;
                 expr.vlaElementBytes = vlaSymbol.vlaElementBytes;
                 expr.sizeofBytes = vlaSymbol.vlaElementBytes;
                 expr.inferredType = "unsigned int";
@@ -3424,7 +3963,9 @@
           expr.fieldOffsetBytes = fieldInfo.offsetBytes;
           expr.fieldWordSize = fieldInfo.wordSize | 0;
           if (nativeSubsetEnabled) {
-            expr.isConst = fieldInfo.isConst || (!expr.viaPointer && expr.target.isConst === true);
+            expr.isConst = fieldInfo.isConst === true
+              || (!expr.viaPointer && (expr.target.isConst === true || expr.target.baseIsConst === true))
+              || (expr.viaPointer && expr.target.pointeeConst === true);
             expr.nonLvalue = !expr.viaPointer && (expr.target.nonLvalue === true
               || ["assign", "comma", "ternary"].includes(expr.target.type));
           }
@@ -3448,6 +3989,11 @@
             }
             return expr.inferredType;
           }
+          if (!nativeSubsetEnabled) expr.isConst = fieldInfo.isConst === true;
+          expr.constMask = Number.isFinite(fieldInfo.constMask) && fieldInfo.constMask !== 0
+            ? (fieldInfo.constMask | 0)
+            : ((fieldInfo.pointeeConst ? 2 : 0) | (expr.isConst ? 1 : 0));
+          expr.pointeeConst = (expr.constMask & 2) !== 0 || fieldInfo.pointeeConst === true;
           expr.structAddress = nativeSubsetEnabled && isLargeStructTypeName(fieldInfo.typeName);
           expr.symbolKind = isPointerTypeName(fieldInfo.typeName)
             ? "pointer"
@@ -3462,7 +4008,9 @@
               if (expr.argument.isConst || expr.argument.baseIsConst) diagnostics.push(createDiagnostic("Cannot convert a const array to an unqualified pointer.", expr, "semantic"));
               const shape = expr.argument.arrayShape;
               const adjustedParameter = expr.argument.type === "identifier" && expr.argument.symbolKind === "array_ref";
-              expr.inferredType = adjustedParameter ? pointerTypeName(arrayPointerTypeName(argType, shape.slice(1))) : arrayPointerTypeName(argType, shape);
+              expr.inferredType = expr.argument.isVlaRowSlice
+                ? arrayPointerTypeName(expr.argument.vlaElementType || dereferenceTypeName(argType), [0])
+                : (adjustedParameter ? pointerTypeName(arrayPointerTypeName(argType, shape.slice(1))) : arrayPointerTypeName(argType, shape));
               expr.symbolKind = "pointer";
               return expr.inferredType;
             }
@@ -3488,6 +4036,8 @@
                 }
                 expr.inferredType = pointerTypeName(symbol.typeName, 1);
                 expr.symbolKind = "pointer";
+                expr.constMask = (Number.isFinite(symbol.constMask) ? symbol.constMask : (symbol.pointeeConst ? 2 : (symbol.isConst ? 1 : 0))) << 1;
+                expr.pointeeConst = ((expr.constMask & 2) !== 0) || symbol.isConst === true;
                 return expr.inferredType;
               }
             } else if (expr.argument?.type === "index") {
@@ -3497,6 +4047,8 @@
               }
               expr.inferredType = pointerTypeName(elementType, 1);
               expr.symbolKind = "pointer";
+              expr.constMask = exprConstMask(expr.argument) << 1;
+              expr.pointeeConst = ((expr.constMask & 2) !== 0) || expr.argument.isConst === true || expr.argument.baseIsConst === true;
               return expr.inferredType;
             } else if (expr.argument?.type === "member" || expr.argument?.type === "struct_literal" || expr.argument?.type === "scalar_literal") {
               const fieldType = argType;
@@ -3504,6 +4056,8 @@
               if (expr.argument.nonLvalue) diagnostics.push(createDiagnostic("Unary '&' requires an lvalue expression.", expr, "semantic"));
               expr.inferredType = pointerTypeName(fieldType, 1);
               expr.symbolKind = "pointer";
+              expr.constMask = exprConstMask(expr.argument) << 1;
+              expr.pointeeConst = ((expr.constMask & 2) !== 0) || expr.argument.isConst === true || expr.argument.baseIsConst === true;
               return expr.inferredType;
             } else if (expr.argument?.type === "unary" && expr.argument.operator === "*") {
               const pointerType = nativeSubsetEnabled ? expr.argument.argument.inferredType : argType;
@@ -3557,6 +4111,9 @@
           if (expr.operator === "!") {
             if (!isConditionType(argType) && !isNumericType(argType)) {
               diagnostics.push(createDiagnostic("Invalid operand type for logical negation.", expr, "semantic"));
+            } else if (c99SubsetEnabled && isComplexTypeName(resolveAliasType(argType))) {
+              expr.argument = { type: "cast", targetType: "bool", inferredType: "bool", expression: expr.argument, line: expr.argument.line, column: expr.argument.column };
+              bindExpr(expr.argument);
             }
             expr.inferredType = "bool";
             return "bool";
@@ -3587,6 +4144,9 @@
             expr.memoryAccessBytes = pointerElementAccessBytes(argType);
             expr.symbolKind = isLargeStructTypeName(expr.inferredType) ? "struct" : "scalar";
             expr.structAddress = nativeSubsetEnabled && expr.symbolKind === "struct";
+            expr.constMask = exprConstMask(expr.argument) >>> 1;
+            expr.isConst = (expr.constMask & 1) !== 0;
+            expr.pointeeConst = (expr.constMask & 2) !== 0;
             return expr.inferredType;
           }
           expr.inferredType = argType;
@@ -3615,6 +4175,47 @@
             return bindExpr(expr);
           }
           if (c99SubsetEnabled && isComplexTypeName(sourceType) && (isFloatType(targetType) || isNumericType(targetType) || targetType === "bool")) {
+            if (targetType === "bool") {
+              const line = expr.line, column = expr.column;
+              const floatType = sourceType === "struct __wm_cdouble" ? "double" : "float";
+              const zero = () => ({ type: "float_literal", value: 0, floatType, lowWord: 0, highWord: 0, line, column });
+              if (expr.expression?.type === "identifier") {
+                const name = expr.expression.name;
+                const reNode = { type: "member", target: { type: "identifier", name, line, column }, field: "re", viaPointer: false, line, column };
+                const imNode = { type: "member", target: { type: "identifier", name, line, column }, field: "im", viaPointer: false, line, column };
+                Object.keys(expr).forEach((k) => { delete expr[k]; });
+                Object.assign(expr, {
+                  type: "binary",
+                  operator: "||",
+                  left: { type: "binary", operator: "!=", left: reNode, right: zero(), line, column },
+                  right: { type: "binary", operator: "!=", left: imNode, right: zero(), line, column },
+                  line,
+                  column
+                });
+                return bindExpr(expr);
+              }
+              const tmpName = `__wm_cbool_${nextSlot}`;
+              declare(tmpName, expr, typeWordSize(sourceType), "struct", sourceType, false, [1]);
+              const origExpr = expr.expression;
+              const reNode = { type: "member", target: { type: "identifier", name: tmpName, line, column }, field: "re", viaPointer: false, line, column };
+              const imNode = { type: "member", target: { type: "identifier", name: tmpName, line, column }, field: "im", viaPointer: false, line, column };
+              Object.keys(expr).forEach((k) => { delete expr[k]; });
+              Object.assign(expr, {
+                type: "comma",
+                left: { type: "assign", operator: "=", target: { type: "identifier", name: tmpName, line, column }, value: origExpr, line, column },
+                right: {
+                  type: "binary",
+                  operator: "||",
+                  left: { type: "binary", operator: "!=", left: reNode, right: zero(), line, column },
+                  right: { type: "binary", operator: "!=", left: imNode, right: zero(), line, column },
+                  line,
+                  column
+                },
+                line,
+                column
+              });
+              return bindExpr(expr);
+            }
             const reMember = {
               type: "member",
               target: expr.expression,
@@ -3665,6 +4266,7 @@
           return targetType;
         }
         if (expr.type === "assign") {
+          const assignDiagStart = diagnostics.length;
           const assignmentOperator = String(expr.operator || "=");
           let targetType = "int";
           let targetSymbol = null;
@@ -3694,15 +4296,18 @@
             }
           } else if (expr.target?.type === "index") {
             targetType = bindExpr(expr.target, { allowArrayReference: true });
-            if (expr.target.baseIsConst === true) {
+            if (expr.target.baseIsConst === true || expr.target.target?.pointeeConst === true) {
               diagnostics.push(createDiagnostic("Cannot assign through index to const array.", expr.target, "semantic"));
             }
-            if (expr.target.symbolKind === "array_ref") {
+            if (expr.target.symbolKind === "array_ref" || expr.target.isVlaRowSlice === true) {
               diagnostics.push(createDiagnostic("Assignment target needs additional index dimensions.", expr.target, "semantic"));
             }
           } else if (expr.target?.type === "member") {
             targetType = bindExpr(expr.target, { allowArrayReference: true });
-            if (expr.target?.target?.isConst === true || expr.target.isConst) {
+            const targetIsConstObj = expr.target.viaPointer
+              ? (expr.target.target?.pointeeConst === true || expr.target.target?.baseIsConst === true)
+              : (expr.target?.target?.isConst === true || expr.target?.target?.baseIsConst === true);
+            if (targetIsConstObj || expr.target.isConst) {
               diagnostics.push(createDiagnostic("Cannot assign through const struct target.", expr.target, "semantic"));
             } else if (expr.target.nonLvalue || expr.target.symbolKind === "array") {
               diagnostics.push(createDiagnostic("Assignment requires a modifiable struct member.", expr.target, "semantic"));
@@ -3713,6 +4318,9 @@
           } else if (expr.target?.type === "unary" && expr.target.operator === "*") {
             targetType = bindExpr(expr.target, { allowArrayReference: true });
             if (expr.target.asArrayReference) diagnostics.push(createDiagnostic("Assignment requires a modifiable object.", expr.target, "semantic"));
+            if (expr.target.argument?.pointeeConst === true || expr.target.isConst === true) {
+              diagnostics.push(createDiagnostic("Cannot assign through const struct target.", expr.target, "semantic"));
+            }
           } else {
             diagnostics.push(createDiagnostic("Assignment target must be an lvalue (identifier/index/member/*ptr).", expr.target || expr, "semantic"));
           }
@@ -3745,13 +4353,17 @@
                 bindExpr(expr.value);
               }
             }
-            expr.value = convertNativeScalar(expr.value, targetType, valueType);
+            expr.value = convertNativeScalar(expr.value, targetType, valueType, bindExpr, diagnostics);
             if (!typeCompatibleProfile(targetType, valueType, expr.value)) {
               diagnostics.push(createDiagnostic(
                 translateText("Cannot assign expression of type '{valueType}' to target of type '{targetType}'.", { valueType, targetType }),
                 expr,
                 "semantic"
               ));
+            } else if (isPointerTypeName(resolveAliasType(targetType)) && isPointerTypeName(resolveAliasType(valueType))
+              && !isNullTypeName(resolveAliasType(valueType))
+              && discardsPointeeConst(exprConstMask(expr.target), exprConstMask(expr.value))) {
+              diagnostics.push(createDiagnostic("Cannot discard 'const' qualifier from pointer target type.", expr, "semantic"));
             }
           } else {
             const reducedOperator = COMPOUND_ASSIGN_TO_BINARY[assignmentOperator];
@@ -3759,22 +4371,97 @@
               diagnostics.push(createDiagnostic(translateText("Unsupported assignment operator '{assignmentOperator}'.", { assignmentOperator }), expr, "semantic"));
             }
             if (["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"].includes(reducedOperator)) {
+              const resolvedTargetC = resolveAliasType(targetType);
+              const resolvedValueC = resolveAliasType(valueType);
+              if (c99SubsetEnabled && ["+", "-", "*", "/"].includes(reducedOperator)
+                && (isComplexTypeName(resolvedTargetC) || isComplexTypeName(resolvedValueC))) {
+                const line = expr.line, column = expr.column;
+                if (expr.target?.type === "identifier") {
+                  const lowered = {
+                    type: "assign",
+                    operator: "=",
+                    target: expr.target,
+                    value: {
+                      type: "binary",
+                      operator: reducedOperator,
+                      left: { type: "identifier", name: expr.target.name, line, column },
+                      right: expr.value,
+                      line,
+                      column
+                    },
+                    line,
+                    column
+                  };
+                  Object.keys(expr).forEach((k) => { delete expr[k]; });
+                  Object.assign(expr, lowered);
+                  diagnostics.length = assignDiagStart;
+                  return bindExpr(expr);
+                }
+                // Evaluate side-effecting lvalue address exactly once via a hidden pointer temp.
+                const tmpName = `__wm_clhs_${nextSlot}`;
+                declare(tmpName, expr, 1, "pointer", pointerTypeName(resolvedTargetC, 1), false, [1]);
+                const origTarget = expr.target;
+                const origValue = expr.value;
+                const derefTmp = () => ({
+                  type: "unary",
+                  operator: "*",
+                  argument: { type: "identifier", name: tmpName, line, column },
+                  line,
+                  column
+                });
+                const lowered = {
+                  type: "comma",
+                  left: {
+                    type: "assign",
+                    operator: "=",
+                    target: { type: "identifier", name: tmpName, line, column },
+                    value: { type: "unary", operator: "&", argument: origTarget, line, column },
+                    line,
+                    column
+                  },
+                  right: {
+                    type: "assign",
+                    operator: "=",
+                    target: derefTmp(),
+                    value: { type: "binary", operator: reducedOperator, left: derefTmp(), right: origValue, line, column },
+                    line,
+                    column
+                  },
+                  line,
+                  column
+                };
+                Object.keys(expr).forEach((k) => { delete expr[k]; });
+                Object.assign(expr, lowered);
+                diagnostics.length = assignDiagStart;
+                return bindExpr(expr);
+              }
               const isPtrAddSub = c99SubsetEnabled && (reducedOperator === "+" || reducedOperator === "-")
-                && isPointerTypeName(resolveAliasType(targetType)) && isNumericType(resolveAliasType(valueType));
+                && isPointerTypeName(resolvedTargetC) && isNumericType(resolvedValueC);
               if (isPtrAddSub) {
-                expr.pointerArithmeticBytes = pointerElementAccessBytes(resolveAliasType(targetType));
+                expr.pointerArithmeticBytes = pointerElementAccessBytes(resolvedTargetC);
                 expr.unsignedOperation = false;
+                if (nativeIntegerBytes(resolvedValueC) === 8) {
+                  expr.value = { type: "cast", targetType: "int", inferredType: "int", expression: expr.value, line: expr.value.line, column: expr.value.column };
+                }
               } else {
                 const compoundTargetOk = isArithmeticOperand(targetType);
                 const compoundValueOk = isArithmeticOperand(valueType);
-                const arithmeticType = integerOperationType(reducedOperator, resolveAliasType(targetType), resolveAliasType(valueType));
+                const resolvedTarget = resolveAliasType(targetType);
+                const resolvedValue = resolveAliasType(valueType);
+                const floatOp = c99SubsetEnabled && (isFloatType(resolvedTarget) || isFloatType(resolvedValue));
+                const intOnlyOp = ["%", "&", "|", "^", "<<", ">>"].includes(reducedOperator);
+                const arithmeticType = integerOperationType(reducedOperator, resolvedTarget, resolvedValue);
                 expr.unsignedOperation = nativeSubsetEnabled && arithmeticType.startsWith("unsigned");
-                if (!compoundTargetOk || !compoundValueOk) {
+                if (!compoundTargetOk || !compoundValueOk || (floatOp && intOnlyOp)) {
                   diagnostics.push(createDiagnostic(
                     translateText("Operator '{assignmentOperator}' requires int/char operands.", { assignmentOperator }),
                     expr,
                     "semantic"
                   ));
+                } else if ((reducedOperator === "<<" || reducedOperator === ">>")
+                  && !isFloatType(resolvedTarget) && nativeIntegerBytes(resolvedTarget) !== 8
+                  && nativeIntegerBytes(resolvedValue) === 8) {
+                  expr.value = { type: "cast", targetType: "int", inferredType: "int", expression: expr.value, line: expr.value.line, column: expr.value.column };
                 }
               }
             }
@@ -3820,20 +4507,24 @@
             }
           } else if (expr.target?.type === "index") {
             targetType = bindExpr(expr.target, { allowArrayReference: true });
-            if (expr.target.baseIsConst === true) {
+            if (expr.target.baseIsConst === true || expr.target.target?.pointeeConst === true) {
               diagnostics.push(createDiagnostic("Cannot modify through index of const array.", expr.target, "semantic"));
             }
-            if (expr.target.symbolKind === "array_ref") {
+            if (expr.target.symbolKind === "array_ref" || expr.target.isVlaRowSlice === true) {
               diagnostics.push(createDiagnostic("Update target needs additional index dimensions.", expr.target, "semantic"));
             }
           } else if (expr.target?.type === "member") {
             targetType = bindExpr(expr.target, { allowArrayReference: true });
-            if (expr.target.isConst || expr.target.nonLvalue || expr.target.symbolKind === "array") {
+            if (expr.target.isConst || expr.target.nonLvalue || expr.target.symbolKind === "array"
+              || (expr.target.viaPointer && expr.target.target?.pointeeConst === true)) {
               diagnostics.push(createDiagnostic("Update requires a modifiable struct member.", expr.target, "semantic"));
             }
           } else if (expr.target?.type === "unary" && expr.target.operator === "*") {
             targetType = bindExpr(expr.target, { allowArrayReference: true });
             if (expr.target.asArrayReference) diagnostics.push(createDiagnostic("Update requires a modifiable object.", expr.target, "semantic"));
+            if (expr.target.argument?.pointeeConst === true || expr.target.isConst === true) {
+              diagnostics.push(createDiagnostic("Update requires a modifiable object.", expr.target, "semantic"));
+            }
           } else {
             diagnostics.push(createDiagnostic("Update target must be an lvalue (identifier/index/member/*ptr).", expr.target || expr, "semantic"));
           }
@@ -3899,6 +4590,15 @@
           if (expr.operator === "&&" || expr.operator === "||") {
             if (!isConditionType(leftType) || !isConditionType(rightType)) {
               diagnostics.push(createDiagnostic(translateText("Operator '{operator}' requires bool operands.", { operator: expr.operator }), expr, "semantic"));
+            } else if (c99SubsetEnabled) {
+              if (isComplexTypeName(resolveAliasType(leftType))) {
+                expr.left = { type: "cast", targetType: "bool", inferredType: "bool", expression: expr.left, line: expr.left.line, column: expr.left.column };
+                bindExpr(expr.left);
+              }
+              if (isComplexTypeName(resolveAliasType(rightType))) {
+                expr.right = { type: "cast", targetType: "bool", inferredType: "bool", expression: expr.right, line: expr.right.line, column: expr.right.column };
+                bindExpr(expr.right);
+              }
             }
             expr.inferredType = "bool";
             return "bool";
@@ -3916,12 +4616,18 @@
                 return expr.inferredType;
               }
               if (leftPointer && rightNumeric) {
+                if (nativeIntegerBytes(resolvedRightType) === 8) {
+                  expr.right = { type: "cast", targetType: "int", inferredType: "int", expression: expr.right, line: expr.right.line, column: expr.right.column };
+                }
                 expr.inferredType = leftType;
                 expr.pointerArithmeticBytes = pointerElementAccessBytes(resolvedLeftType);
                 expr.pointerArithmeticBase = "left";
                 return expr.inferredType;
               }
               if (expr.operator === "+" && leftNumeric && rightPointer) {
+                if (nativeIntegerBytes(resolvedLeftType) === 8) {
+                  expr.left = { type: "cast", targetType: "int", inferredType: "int", expression: expr.left, line: expr.left.line, column: expr.left.column };
+                }
                 expr.inferredType = rightType;
                 expr.pointerArithmeticBytes = pointerElementAccessBytes(resolvedRightType);
                 expr.pointerArithmeticBase = "right";
@@ -3937,6 +4643,9 @@
           if (["&", "|", "^", "<<", ">>"].includes(expr.operator)) {
             if (floatOp || !isArithmeticOperand(leftType) || !isArithmeticOperand(rightType)) {
               diagnostics.push(createDiagnostic(translateText("Operator '{operator}' requires int/char operands.", { operator: expr.operator }), expr, "semantic"));
+            } else if ((expr.operator === "<<" || expr.operator === ">>")
+              && nativeIntegerBytes(resolvedLeftType) !== 8 && nativeIntegerBytes(resolvedRightType) === 8) {
+              expr.right = { type: "cast", targetType: "int", inferredType: "int", expression: expr.right, line: expr.right.line, column: expr.right.column };
             }
             expr.inferredType = arithmeticType;
             return arithmeticType;
@@ -3982,6 +4691,9 @@
           const condType = bindExpr(expr.condition);
           if (!isConditionType(condType) && !isNumericType(condType)) {
             diagnostics.push(createDiagnostic("Invalid condition type for the conditional operator.", expr.condition || expr, "semantic"));
+          } else if (c99SubsetEnabled && isComplexTypeName(resolveAliasType(condType))) {
+            expr.condition = { type: "cast", targetType: "bool", inferredType: "bool", expression: expr.condition, line: expr.condition.line, column: expr.condition.column };
+            bindExpr(expr.condition);
           }
           const trueType = bindExpr(expr.whenTrue, exprOptions);
           const falseType = bindExpr(expr.whenFalse, exprOptions);
@@ -3990,6 +4702,21 @@
           if (nativeSubsetEnabled && isArithmeticOperand(trueType) && isArithmeticOperand(falseType)) {
             expr.inferredType = usualArithmeticType(resolveAliasType(trueType), resolveAliasType(falseType), c99SubsetEnabled);
             return expr.inferredType;
+          }
+          if (c99SubsetEnabled) {
+            const rt = resolveAliasType(trueType);
+            const rf = resolveAliasType(falseType);
+            if ((isComplexTypeName(rt) || isComplexTypeName(rf))
+              && (isComplexTypeName(rt) || isArithmeticOperand(rt))
+              && (isComplexTypeName(rf) || isArithmeticOperand(rf))) {
+              const common = promoteComplexPairType(rt, rf);
+              const nextTrue = makeComplexCoerceNode(expr.whenTrue, common, rt);
+              const nextFalse = makeComplexCoerceNode(expr.whenFalse, common, rf);
+              if (nextTrue !== expr.whenTrue) { expr.whenTrue = nextTrue; bindExpr(expr.whenTrue, exprOptions); }
+              if (nextFalse !== expr.whenFalse) { expr.whenFalse = nextFalse; bindExpr(expr.whenFalse, exprOptions); }
+              expr.inferredType = common;
+              return common;
+            }
           }
           const falseConvertsToTrue = typeCompatibleProfile(trueType, falseType, expr.whenFalse);
           if (!falseConvertsToTrue && !typeCompatibleProfile(falseType, trueType, expr.whenTrue)) {
@@ -4208,6 +4935,7 @@
             }
             if (result || records.some(Boolean)) {
               expr.recordArguments = records;
+              expr.wideParamTypes = wideParamTypes;
               if (result) {
                 expr.nonLvalue = true;
                 if (!unevaluatedOperandDepth && !Number.isFinite(expr.recordResultSlot)) {
@@ -4227,6 +4955,7 @@
             }
           }
           if (signature.variadic && !signature.intrinsic) {
+            let recomputeArgumentWords = false;
             for (let i = signature.params; i < args.length; i++) {
               const type = resolveAliasType(argTypes[i]);
               if (nativeIntegerBytes(type) === 8 && !c99SubsetEnabled) {
@@ -4238,6 +4967,7 @@
                   expression: argument, line: argument.line, column: argument.column };
                 argTypes[i] = "double";
                 expr.hasWideArgs = true;
+                recomputeArgumentWords = true;
                 if (Array.isArray(expr.wideParamTypes)) expr.wideParamTypes[i] = "double";
                 else {
                   expr.wideParamTypes = args.map((a, idx) => expectedParamKinds[idx] === "array"
@@ -4246,6 +4976,7 @@
                 }
               } else if (c99SubsetEnabled && (nativeIntegerBytes(type) === 8 || isDoubleType(type))) {
                 expr.hasWideArgs = true;
+                recomputeArgumentWords = true;
                 if (!Array.isArray(expr.wideParamTypes)) {
                   expr.wideParamTypes = args.map((a, idx) => expectedParamKinds[idx] === "array"
                     ? null : resolveAliasType(expectedParamTypes[idx] || argTypes[idx]));
@@ -4260,6 +4991,20 @@
                 }
               } else if (!(abiRecord(type) || isPointerTypeName(type) || isFunctionPointerTypeName(type) || type === "string" || isNullTypeName(type))) {
                 diagnostics.push(createDiagnostic(`Unsupported variadic argument of type '${type}'.`, args[i], "semantic"));
+              }
+            }
+            if (recomputeArgumentWords && (Array.isArray(expr.recordArguments) || expr.hasWideArgs)) {
+              const isWideType = t => nativeIntegerBytes(t) === 8 || isDoubleType(t);
+              const records = Array.isArray(expr.recordArguments) ? expr.recordArguments : null;
+              const words = args.reduce((count, arg, idx) => {
+                const record = records ? records[idx] : null;
+                if (record) return count + Math.ceil(record.sizeBytes / 4);
+                const t = expr.wideParamTypes?.[idx] || resolveAliasType(argTypes[idx]);
+                return count + (t && isWideType(t) ? 2 : 1);
+              }, Number.isFinite(expr.recordResultSlot) ? 1 : 0);
+              expr.argumentWords = words;
+              if (Math.ceil(words / 2) * 8 > MAX_O32_BYTES) {
+                diagnostics.push(createDiagnostic("Argument area exceeds the supported o32 size.", expr, "semantic"));
               }
             }
           }
@@ -4346,15 +5091,22 @@
                 argNode,
                 "semantic"
               ));
-            } else if (expectedKind === "scalar") {
-              if (c99SubsetEnabled && isComplexTypeName(expected) && resolveAliasType(expected) !== resolveAliasType(actual)) {
-                const wrapped = makeComplexCoerceNode(argNode, expected, actual);
-                if (wrapped !== argNode) {
-                  args[i] = wrapped;
-                  bindExpr(args[i]);
-                }
+            } else {
+              if (!Array.isArray(expected) && isPointerTypeName(expected) && isPointerTypeName(actual) && !isNullTypeName(actual)
+                && Array.isArray(signature.paramConstMasks)
+                && discardsPointeeConst(signature.paramConstMasks[i] | 0, exprConstMask(argNode))) {
+                diagnostics.push(createDiagnostic("Cannot discard 'const' qualifier from pointer target type.", argNode, "semantic"));
               }
-              args[i] = convertNativeScalar(args[i], expected, actual);
+              if (expectedKind === "scalar") {
+                if (c99SubsetEnabled && isComplexTypeName(expected) && resolveAliasType(expected) !== resolveAliasType(actual)) {
+                  const wrapped = makeComplexCoerceNode(argNode, expected, actual);
+                  if (wrapped !== argNode) {
+                    args[i] = wrapped;
+                    bindExpr(args[i]);
+                  }
+                }
+                args[i] = convertNativeScalar(args[i], expected, actual, bindExpr, diagnostics);
+              }
             }
           }
           if (signature.variadic === true && signature.intrinsic === true
@@ -4394,7 +5146,15 @@
                       || resolvedActual === "string"
                       || (acceptsNullPointer("void*", resolvedActual, args[i + 1]))
                     );
-                    if (!pointerOk && !typeCompatibleProfile(expectedType, actualType, args[i + 1])) {
+                    const resolvedExpected = resolveAliasType(expectedType);
+                    const widthMismatch = c99SubsetEnabled && (
+                      (isNumericType(resolvedExpected) && nativeIntegerBytes(resolvedExpected) <= 4
+                        && (isFloatType(resolvedActual) || nativeIntegerBytes(resolvedActual) === 8))
+                      || (isNumericType(resolvedExpected) && nativeIntegerBytes(resolvedExpected) === 8
+                        && isFloatType(resolvedActual))
+                      || (isDoubleType(resolvedExpected) && !isFloatType(resolvedActual))
+                    );
+                    if (!pointerOk && (widthMismatch || !typeCompatibleProfile(expectedType, actualType, args[i + 1]))) {
                       diagnostics.push(createDiagnostic(
                         translateText("Format argument {index} of '{callee}' expects '{expectedType}', got '{actualType}'.", { index: i + 1, callee: expr.callee, expectedType, actualType }),
                         args[i + 1] || expr,
@@ -4424,9 +5184,39 @@
 
       function bindStmt(stmt, loopDepth = 0) {
         if (!stmt || typeof stmt !== "object") return;
+        if (stmt.type === "typedef_decl") {
+          const alias = normalizeTypeName(stmt.alias || "");
+          const valueType = normalizeTypeName(stmt.valueType || "int");
+          if (alias && alias !== "__error_typedef" && !FUNCTION_RETURN_TYPES.has(alias) && alias !== "struct") {
+            const frame = typedefScopeStack[typedefScopeStack.length - 1];
+            if (frame) {
+              frame.push({
+                alias,
+                hadType: typedefTable.has(alias),
+                typeValue: typedefTable.get(alias),
+                hadMask: typedefConstMask.has(alias),
+                maskValue: typedefConstMask.get(alias),
+                hadPointeeConst: typedefPointeeConst.has(alias)
+              });
+            }
+            typedefTable.set(alias, valueType);
+            const tdMask = combineTypeConstMask(valueType, stmt?.constMask || 0, stmt?.pointeeConst === true, false);
+            if (tdMask) typedefConstMask.set(alias, tdMask);
+            else typedefConstMask.delete(alias);
+            if ((tdMask & 2) !== 0 || stmt?.pointeeConst === true) typedefPointeeConst.add(alias);
+            else typedefPointeeConst.delete(alias);
+          }
+          return;
+        }
         if (stmt.type === "block") {
           pushScope();
-          (stmt.statements || []).forEach((inner) => bindStmt(inner, loopDepth));
+          const savedVlaLen = activeVlaIds.length;
+          const stmts = stmt.statements || [];
+          stmts.forEach((inner) => bindStmt(inner, loopDepth));
+          if (stmts.some((inner) => inner && inner.isVla)) {
+            stmt._vlaSaveSlot = nextSlot++;
+          }
+          activeVlaIds.length = savedVlaLen;
           popScope();
           return;
         }
@@ -4460,7 +5250,7 @@
             for (const dimExpr of dimExprs) {
               if (!dimExpr) continue;
               const dimType = bindExpr(dimExpr);
-              if (!isArithmeticOperand(dimType)) {
+              if (!isNumericType(resolveAliasType(dimType)) && !isBooleanType(resolveAliasType(dimType))) {
                 diagnostics.push(createDiagnostic("Variable-length array size must have an integer type.", dimExpr, "semantic"));
               }
             }
@@ -4492,6 +5282,12 @@
               stmt.vlaElementBytes = symbol.vlaElementBytes;
               stmt.symbolKind = "pointer";
               stmt.valueType = ptrType;
+              if (!unevaluatedOperandDepth) {
+                stmt._vlaId = nextVlaId++;
+                stmt._vlaPreSaveSlot = nextSlot++;
+                activeVlaIds.push(stmt._vlaId);
+                vlaPreSaveSlots.set(stmt._vlaId, stmt._vlaPreSaveSlot);
+              }
             }
             return;
           }
@@ -4565,9 +5361,13 @@
                 const wrapped = makeComplexCoerceNode(stmt.initializer, resolvedDeclType, initType);
                 if (wrapped !== stmt.initializer) stmt.initializer = wrapped;
               }
-              stmt._structInit = bindRecordInitializer(resolvedDeclType, stmt.initializer, 0, bindLocalRecordLeaf);
+              const budget = { owner: stmt.initializer, remaining: MAX_MATERIALIZED_STRING_DEFAULTS, discarded: [] };
+              stmt._structInit = bindRecordInitializer(resolvedDeclType, stmt.initializer, 0, bindLocalRecordLeaf, budget);
+              if (budget.discarded.length) stmt._overriddenStructInit = budget.discarded;
             } else if (isArray && nativeSubsetEnabled && isDefinedStructType(resolvedDeclType)) {
-              stmt._structInit = bindRecordArray(resolvedDeclType, stmt.initializer, 0, bindLocalRecordLeaf, normalizedShape, stmt.name);
+              const budget = { owner: stmt.initializer, remaining: MAX_MATERIALIZED_STRING_DEFAULTS, discarded: [] };
+              stmt._structInit = bindRecordArray(resolvedDeclType, stmt.initializer, 0, bindLocalRecordLeaf, normalizedShape, stmt.name, budget);
+              if (budget.discarded.length) stmt._overriddenStructInit = budget.discarded;
             } else if (isAggregate) {
               if (byteArrayStorage && stmt.initializer.type === "string_literal") {
                 const byteLength = stringToByteList(stmt.initializer.value || "").length - 1;
@@ -4596,9 +5396,9 @@
                       "semantic"
                     ));
                   }
-                  return convertNativeScalar(element, resolvedDeclType, elementType);
+                  return convertNativeScalar(element, resolvedDeclType, elementType, bindExpr, diagnostics);
                 };
-                overridden.forEach(bindElement);
+                stmt._overriddenInitElements = overridden.map(bindElement);
                 stmt._arrayInitElements = elements.map(bindElement);
               }
             } else {
@@ -4606,13 +5406,17 @@
                 diagnostics.push(createDiagnostic("Scalar declarations cannot use brace initializer lists.", stmt.initializer, "semantic"));
               } else {
                 const initType = bindExpr(stmt.initializer, { constPointerTarget: stmt.isConst && isPointerTypeName(resolvedDeclType) });
-                stmt.initializer = convertNativeScalar(stmt.initializer, resolvedDeclType, initType);
+                stmt.initializer = convertNativeScalar(stmt.initializer, resolvedDeclType, initType, bindExpr, diagnostics);
                 if (!typeCompatibleProfile(stmt.valueType || declarationType, initType, stmt.initializer)) {
                   diagnostics.push(createDiagnostic(
                     translateText("Cannot initialize '{name}' of type '{value}' with '{initType}'.", { name: stmt.name, value: stmt.valueType || declarationType, initType }),
                     stmt,
                     "semantic"
                   ));
+                } else if (symbol && isPointerTypeName(resolvedDeclType) && isPointerTypeName(resolveAliasType(initType))
+                  && !isNullTypeName(resolveAliasType(initType))
+                  && discardsPointeeConst(symbol.constMask | 0, exprConstMask(stmt.initializer))) {
+                  diagnostics.push(createDiagnostic("Cannot discard 'const' qualifier from pointer target type.", stmt, "semantic"));
                 }
               }
             }
@@ -4647,7 +5451,7 @@
                 bindExpr(stmt.expression);
               }
             }
-            stmt.expression = convertNativeScalar(stmt.expression, fnReturnType, returnedType);
+            stmt.expression = convertNativeScalar(stmt.expression, fnReturnType, returnedType, bindExpr, diagnostics);
             if (fnReturnType !== "void" && !typeCompatibleProfile(fnReturnType, returnedType, stmt.expression)) {
               diagnostics.push(createDiagnostic(
                 translateText("Return type mismatch: expected '{fnReturnType}', got '{returnedType}'.", { fnReturnType, returnedType }),
@@ -4662,6 +5466,9 @@
           const condType = bindExpr(stmt.condition);
           if (!isConditionType(condType)) {
             diagnostics.push(createDiagnostic("If condition must be bool expression.", stmt.condition || stmt, "semantic"));
+          } else if (c99SubsetEnabled && isComplexTypeName(resolveAliasType(condType))) {
+            stmt.condition = { type: "cast", targetType: "bool", inferredType: "bool", expression: stmt.condition, line: stmt.condition.line, column: stmt.condition.column };
+            bindExpr(stmt.condition);
           }
           bindStmt(stmt.thenBranch, loopDepth);
           bindStmt(stmt.elseBranch, loopDepth);
@@ -4675,12 +5482,14 @@
             diagnostics.push(createDiagnostic(translateText("Duplicate label '{name}' in this function.", { name: stmt.name }), stmt, "semantic"));
           }
           declaredLabels.add(stmt.name);
+          labelVlaIds.set(stmt.name, [...activeVlaIds]);
           return;
         }
         if (stmt.type === "goto") {
           if (!nativeSubsetEnabled) {
             diagnostics.push(createDiagnostic("'goto' is a C extension over C0 and needs the native profile.", stmt, "semantic"));
           }
+          stmt._vlaIds = [...activeVlaIds];
           pendingGotos.push(stmt);
           return;
         }
@@ -4706,23 +5515,77 @@
                 diagnostics.push(createDiagnostic("A switch can only have one 'default' label.", section, "semantic"));
               }
             } else {
-              bindExpr(section.test);
-              const constantValue = section.constantValue;
-              if (!Number.isFinite(constantValue)) {
+              const switchType = resolveAliasType(discriminantType);
+              const isWideSwitch = nativeIntegerBytes(switchType) === 8;
+              const switchUnsigned = switchType.startsWith("unsigned");
+              const caseType = resolveAliasType(bindExpr(section.test));
+              const diagCountBefore = diagnostics.length;
+              const staticEval = c99SubsetEnabled
+                ? evaluateStaticExpression(section.test, stmt, true, (name) => globalTable.get(name) || null)
+                : null;
+              let caseKey = null;
+              let lo = 0;
+              let hi = 0;
+              let caseUnsigned = caseType.startsWith("unsigned");
+              if (staticEval?.ok && (staticEval.kind === "wide" || staticEval.kind === "int")) {
+                if (staticEval.kind === "wide") {
+                  lo = staticEval.lowWord | 0;
+                  hi = staticEval.highWord | 0;
+                  caseUnsigned = String(staticEval.typeName || "").startsWith("unsigned");
+                } else {
+                  lo = staticEval.value | 0;
+                  caseUnsigned = String(staticEval.typeName || "").startsWith("unsigned");
+                  hi = caseUnsigned ? 0 : (lo < 0 ? -1 : 0);
+                }
+                if (isWideSwitch) {
+                  const big = (BigInt.asUintN(32, BigInt(hi)) << 32n) | BigInt.asUintN(32, BigInt(lo));
+                  caseKey = switchUnsigned ? big.toString() : BigInt.asIntN(64, big).toString();
+                  caseUnsigned = switchUnsigned;
+                } else {
+                  lo = lo | 0;
+                  hi = switchUnsigned ? 0 : (lo < 0 ? -1 : 0);
+                  caseUnsigned = switchUnsigned;
+                  caseKey = switchUnsigned ? String(lo >>> 0) : String(lo);
+                }
+              } else {
+                diagnostics.length = diagCountBefore;
+                const constantValue = section.constantValue;
+                if (Number.isFinite(constantValue)) {
+                  lo = constantValue | 0;
+                  if (isWideSwitch) {
+                    hi = caseUnsigned ? 0 : (lo < 0 ? -1 : 0);
+                    const big = (BigInt.asUintN(32, BigInt(hi)) << 32n) | BigInt.asUintN(32, BigInt(lo));
+                    caseKey = switchUnsigned ? big.toString() : BigInt.asIntN(64, big).toString();
+                  } else {
+                    hi = switchUnsigned ? 0 : (lo < 0 ? -1 : 0);
+                    caseKey = switchUnsigned ? String(lo >>> 0) : String(lo);
+                  }
+                  caseUnsigned = switchUnsigned;
+                }
+              }
+              if (caseKey === null) {
                 diagnostics.push(createDiagnostic("A case label must be a constant integer expression.", section.test || stmt, "semantic"));
               } else {
-                if (seenValues.has(constantValue)) {
-                  diagnostics.push(createDiagnostic(translateText("Duplicate case label '{value}' in switch.", { value: constantValue }), section.test || stmt, "semantic"));
+                if (seenValues.has(caseKey)) {
+                  diagnostics.push(createDiagnostic(translateText("Duplicate case label '{value}' in switch.", { value: caseKey }), section.test || stmt, "semantic"));
                 }
-                seenValues.add(constantValue);
-                section.caseValue = constantValue | 0;
+                seenValues.add(caseKey);
+                section.caseValue = lo;
+                section.caseHighWord = hi;
+                section.caseUnsigned = caseUnsigned;
               }
             }
           });
           pushScope();
-          (stmt.sections || []).forEach((section) => {
+          const savedSwitchVlaLen = activeVlaIds.length;
+          const switchSections = stmt.sections || [];
+          switchSections.forEach((section) => {
             (section.statements || []).forEach((inner) => bindStmt(inner, loopDepth));
           });
+          if (switchSections.some((section) => (section.statements || []).some((inner) => inner && inner.isVla))) {
+            stmt._vlaSaveSlot = nextSlot++;
+          }
+          activeVlaIds.length = savedSwitchVlaLen;
           popScope();
           switchDepth -= 1;
           return;
@@ -4732,6 +5595,9 @@
           const doCondType = bindExpr(stmt.condition);
           if (!isConditionType(doCondType)) {
             diagnostics.push(createDiagnostic("Do-while condition must be bool expression.", stmt.condition || stmt, "semantic"));
+          } else if (c99SubsetEnabled && isComplexTypeName(resolveAliasType(doCondType))) {
+            stmt.condition = { type: "cast", targetType: "bool", inferredType: "bool", expression: stmt.condition, line: stmt.condition.line, column: stmt.condition.column };
+            bindExpr(stmt.condition);
           }
           return;
         }
@@ -4745,6 +5611,9 @@
           const condType = bindExpr(stmt.condition);
           if (!isConditionType(condType)) {
             diagnostics.push(createDiagnostic("While condition must be bool expression.", stmt.condition || stmt, "semantic"));
+          } else if (c99SubsetEnabled && isComplexTypeName(resolveAliasType(condType))) {
+            stmt.condition = { type: "cast", targetType: "bool", inferredType: "bool", expression: stmt.condition, line: stmt.condition.line, column: stmt.condition.column };
+            bindExpr(stmt.condition);
           }
           bindStmt(stmt.body, loopDepth + 1);
           return;
@@ -4773,6 +5642,9 @@
             const condType = bindExpr(stmt.condition);
             if (!isConditionType(condType)) {
               diagnostics.push(createDiagnostic("For condition must be bool expression.", stmt.condition || stmt, "semantic"));
+            } else if (c99SubsetEnabled && isComplexTypeName(resolveAliasType(condType))) {
+              stmt.condition = { type: "cast", targetType: "bool", inferredType: "bool", expression: stmt.condition, line: stmt.condition.line, column: stmt.condition.column };
+              bindExpr(stmt.condition);
             }
           }
           if (stmt.update) bindExpr(stmt.update);
@@ -4824,6 +5696,9 @@
       if (resultRecord) {
         fn.recordReturn = resultRecord;
         fn.recordReturnSlot = nextSlot++;
+      } else if (c99SubsetEnabled && (nativeIntegerBytes(functionReturnType) === 8 || isDoubleType(functionReturnType))) {
+        fn.hasWideAbi = true;
+        fn.hasWideObjects = true;
       } else if (isLargeStructTypeName(functionReturnType)) {
         diagnostics.push(createDiagnostic(
           nativeSubsetEnabled ? `Function '${fn.name}' requires complete return type '${functionReturnType}'.`
@@ -4949,7 +5824,7 @@
       });
 
       fn.argumentWords = (fn.params || []).reduce((words, param) => words
-        + (param.recordLayout ? Math.ceil(param.recordLayout.sizeBytes / 4) : 1)
+        + (param.recordLayout ? Math.ceil(param.recordLayout.sizeBytes / 4) : (param.isWideScalar ? 2 : 1))
         + (Number.isFinite(param.boundSlot) ? 1 : 0), resultRecord ? 1 : 0);
 
       (fn.contracts?.requires || []).forEach((expr) => {
@@ -5068,8 +5943,13 @@
           analyzeExprInitialization(expr.argument, state);
           return;
         }
-        if (expr.type === "struct_literal" || expr.type === "array_literal") {
+        if (expr.type === "struct_literal" || expr.type === "array_literal" || expr.type === "scalar_literal") {
           analyzeExprInitialization(expr.initializer, state);
+          return;
+        }
+        if (expr.type === "comma") {
+          analyzeExprInitialization(expr.left, state);
+          analyzeExprInitialization(expr.right, state);
           return;
         }
         if (expr.type === "cast" || expr.type === "designated_initializer") {
@@ -5170,6 +6050,21 @@
           analyzeStmtInitialization(stmt.body, cloneInitState(state));
           return state;
         }
+        if (stmt.type === "do_while") {
+          const bodyState = analyzeStmtInitialization(stmt.body, cloneInitState(state));
+          analyzeExprInitialization(stmt.condition, bodyState);
+          return state;
+        }
+        if (stmt.type === "switch") {
+          analyzeExprInitialization(stmt.discriminant, state);
+          (stmt.sections || []).forEach((section) => {
+            let sectionState = cloneInitState(state);
+            (section.statements || []).forEach((inner) => {
+              sectionState = analyzeStmtInitialization(inner, sectionState);
+            });
+          });
+          return state;
+        }
         if (stmt.type === "for") {
           const loopEntryState = cloneInitState(state);
           if (stmt.init) {
@@ -5238,14 +6133,44 @@
       declaredLabels = new Set();
       pendingGotos = [];
       // The outermost function block shares its ordinary names with parameters.
+      typedefScopeStack.push([]);
       if (nativeSubsetEnabled && fn.body?.type === "block") {
         fn.body.statements.forEach(stmt => bindStmt(stmt, 0));
+        if (fn.body.statements.some((inner) => inner && inner.isVla)) {
+          fn.body._vlaSaveSlot = nextSlot++;
+        }
       } else {
         bindStmt(fn.body, 0);
       }
+      {
+        const fnTypedefs = typedefScopeStack.pop() || [];
+        for (let i = fnTypedefs.length - 1; i >= 0; i -= 1) {
+          const prev = fnTypedefs[i];
+          if (prev.hadType) typedefTable.set(prev.alias, prev.typeValue);
+          else typedefTable.delete(prev.alias);
+          if (prev.hadMask) typedefConstMask.set(prev.alias, prev.maskValue);
+          else typedefConstMask.delete(prev.alias);
+          if (prev.hadPointeeConst) typedefPointeeConst.add(prev.alias);
+          else typedefPointeeConst.delete(prev.alias);
+        }
+      }
       pendingGotos.forEach((jump) => {
-        if (declaredLabels.has(jump.label)) return;
-        diagnostics.push(createDiagnostic(translateText("Unknown label '{name}' in 'goto'.", { name: jump.label }), jump, "semantic"));
+        if (!declaredLabels.has(jump.label)) {
+          diagnostics.push(createDiagnostic(translateText("Unknown label '{name}' in 'goto'.", { name: jump.label }), jump, "semantic"));
+          return;
+        }
+        const targetIds = labelVlaIds.get(jump.label) || [];
+        const jumpIds = jump._vlaIds || [];
+        const jumpSet = new Set(jumpIds);
+        if (targetIds.some((id) => !jumpSet.has(id))) {
+          diagnostics.push(createDiagnostic(`Cannot jump into the scope of a variable-length array ('${jump.label}').`, jump, "semantic"));
+          return;
+        }
+        const targetSet = new Set(targetIds);
+        const firstDropped = jumpIds.find((id) => !targetSet.has(id));
+        if (firstDropped !== undefined && vlaPreSaveSlots.has(firstDropped)) {
+          jump._vlaRestoreSlot = vlaPreSaveSlots.get(firstDropped);
+        }
       });
       collectTrackedScalarSlots(fn.body);
       const initialState = new Set();
@@ -5399,7 +6324,7 @@
 
     const parser = createParser(tokenized.tokens, { native, c99 });
     const ast = parser.parseProgram();
-    if (c99 && !parser.diagnostics.length && /\b(?:_Complex|_Imaginary|__wm_c(?:double|float))\b/.test(preprocessed.source)) {
+    if (c99 && !parser.diagnostics.length && (tokenized.sawImaginary || /\b(?:_Complex|_Imaginary|__wm_c(?:double|float))\b/.test(preprocessed.source))) {
       const COMPLEX_RUNTIME_C = `
 struct __wm_cdouble { double re; double im; };
 struct __wm_cfloat { float re; float im; };
@@ -5474,9 +6399,9 @@ static inline int __wm_ceq_f(struct __wm_cfloat a, struct __wm_cfloat b) { retur
         targetAbi,
         emitComments: options.emitComments !== false
       });
-      logs.push(`Mini-C phase 5 compile succeeded (${sourceName}).`);
-      logs.push(`Functions loaded: ${loadedFunctionCount}`);
-      logs.push(`Functions emitted: ${emittedFunctionCount}`);
+      logs.push(translateText("Mini-C compile succeeded ({source}).", { source: sourceName }));
+      logs.push(translateText("Functions loaded: {count}", { count: loadedFunctionCount }));
+      logs.push(translateText("Functions emitted: {count}", { count: emittedFunctionCount }));
       return {
         ok: true,
         sourceName,
@@ -5521,6 +6446,8 @@ static inline int __wm_ceq_f(struct __wm_cfloat a, struct __wm_cfloat b) { retur
     }
     const subset = normalizeSubsetName(options.subset || "C99");
     const combined = [];
+    const seenTypedefSigs = new Map();
+    const seenRecordSigs = new Map();
     for (let i = 0; i < units.length; i += 1) {
       const unit = units[i] || {};
       const unitName = String(unit.sourceName || `unit_${i}.c`);
@@ -5540,19 +6467,318 @@ static inline int __wm_ceq_f(struct __wm_cfloat a, struct __wm_cfloat b) { retur
         };
       }
       let unitText = preprocessed.source;
+      // Collect and mangle only file-scope (brace depth 0) static identifiers,
+      // skipping strings, char literals, comments, and struct member accesses.
+      const segments = [];
+      {
+        let i = 0, depth = 0, inLine = false, inBlock = false, quote = "", start = 0;
+        const pushCode = (end) => { if (end > start) segments.push({ isCode: true, depth, text: unitText.slice(start, end) }); };
+        const pushRaw = (end) => { if (end > start) segments.push({ isCode: false, depth, text: unitText.slice(start, end) }); };
+        while (i < unitText.length) {
+          const ch = unitText[i], nx = unitText[i + 1];
+          if (inLine) { if (ch === "\n") { pushRaw(i + 1); inLine = false; start = i + 1; } i += 1; continue; }
+          if (inBlock) { if (ch === "*" && nx === "/") { pushRaw(i + 2); inBlock = false; i += 2; start = i; continue; } i += 1; continue; }
+          if (quote) {
+            if (ch === "\\" && i + 1 < unitText.length) { i += 2; continue; }
+            if (ch === quote) { pushRaw(i + 1); quote = ""; i += 1; start = i; continue; }
+            i += 1; continue;
+          }
+          if (ch === "/" && nx === "/") { pushCode(i); start = i; inLine = true; i += 2; continue; }
+          if (ch === "/" && nx === "*") { pushCode(i); start = i; inBlock = true; i += 2; continue; }
+          if (ch === "\"" || ch === "'") { pushCode(i); start = i; quote = ch; i += 1; continue; }
+          if (ch === "{") { pushCode(i); segments.push({ isCode: true, depth, text: "{" }); depth += 1; i += 1; start = i; continue; }
+          if (ch === "}") { pushCode(i); depth = Math.max(0, depth - 1); segments.push({ isCode: true, depth, text: "}" }); i += 1; start = i; continue; }
+          i += 1;
+        }
+        if (inLine || inBlock || quote) pushRaw(unitText.length);
+        else pushCode(unitText.length);
+      }
+      const TAG_KW = new Set(["struct", "union", "enum"]);
+      const IDENT_RE = /^[A-Za-z_]\w*$/;
+      const codeTokRe = /[A-Za-z_]\w*|->|<<=|>>=|<<|>>|==|!=|<=|>=|&&|\|\||\+\+|--|[.,;:=()[\]{}*&|^~!?+\-/%<>#]/g;
+      const flatTokens = [];
+      for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+        const seg = segments[segIdx];
+        if (!seg.isCode) continue;
+        codeTokRe.lastIndex = 0;
+        let match;
+        while ((match = codeTokRe.exec(seg.text)) !== null) {
+          flatTokens.push({
+            value: match[0],
+            segIdx,
+            start: match.index,
+            end: match.index + match[0].length,
+            depth: seg.depth
+          });
+        }
+      }
       const staticNames = new Set();
-      const staticDeclRe = /(?:^|\n)[ \t]*static[ \t]+(?:inline[ \t]+)?(?:const[ \t]+)?(?:volatile[ \t]+)?(?:unsigned[ \t]+|signed[ \t]+)?(?:long[ \t]+long|long|short|char|int|float|double|_Bool|bool|void|struct[ \t]+\w+|union[ \t]+\w+)[ \t*\w]*?\b([A-Za-z_]\w*)[ \t]*(?=\(|=|;|\[)/g;
-      let match;
-      while ((match = staticDeclRe.exec(unitText)) !== null) {
-        const name = match[1];
-        if (name && name !== "main") staticNames.add(name);
+      const staticStripTokens = new Set();
+      const typedefNames = new Set();
+      const QUAL_OR_TYPE_KW = new Set(["const", "volatile", "restrict", "static", "extern", "auto", "register", "inline", "signed", "unsigned", "void", "char", "short", "int", "long", "float", "double", "_Bool", "bool", "_Complex", "complex", "struct", "union", "enum"]);
+      const isTagNameToken = (decl, k) => k > 0 && TAG_KW.has(decl[k - 1].value) && decl[k].segIdx === decl[k - 1].segIdx;
+      const isNonDeclaratorKw = (val) => QUAL_OR_TYPE_KW.has(val) || typedefNames.has(val);
+      const extractDeclaratorName = (slice) => {
+        const eqIdx = slice.findIndex((t) => t.value === "=");
+        const decl = eqIdx >= 0 ? slice.slice(0, eqIdx) : slice;
+        if (!decl.length) return null;
+        const parenIdx = decl.findIndex((t) => t.value === "(");
+        if (parenIdx >= 0) {
+          let depth = 0;
+          let closeIdx = -1;
+          for (let k = parenIdx; k < decl.length; k += 1) {
+            if (decl[k].value === "(") depth += 1;
+            else if (decl[k].value === ")") { depth -= 1; if (depth === 0) { closeIdx = k; break; } }
+          }
+          const inner = closeIdx > parenIdx ? decl.slice(parenIdx + 1, closeIdx) : [];
+          const prevTokenVal = parenIdx > 0 ? decl[parenIdx - 1].value : "";
+          const prevIsTag = parenIdx >= 2 && isTagNameToken(decl, parenIdx - 1);
+          const prevIsDeclaratorName = Boolean(prevTokenVal)
+            && IDENT_RE.test(prevTokenVal)
+            && !isNonDeclaratorKw(prevTokenVal)
+            && !prevIsTag;
+          const isParenthesizedDeclarator = !prevIsDeclaratorName && inner.length > 0;
+          if (isParenthesizedDeclarator) {
+            const innerIdent = inner.find((t) => IDENT_RE.test(t.value) && !isNonDeclaratorKw(t.value));
+            if (innerIdent) return innerIdent.value;
+          }
+          for (let k = parenIdx - 1; k >= 0; k -= 1) {
+            if (IDENT_RE.test(decl[k].value) && !isNonDeclaratorKw(decl[k].value) && !isTagNameToken(decl, k)) {
+              return decl[k].value;
+            }
+          }
+        }
+        const bracketIdx = decl.findIndex((t) => t.value === "[");
+        if (bracketIdx > 0) {
+          for (let k = bracketIdx - 1; k >= 0; k -= 1) {
+            if (IDENT_RE.test(decl[k].value) && !isNonDeclaratorKw(decl[k].value) && !isTagNameToken(decl, k)) {
+              return decl[k].value;
+            }
+          }
+        }
+        for (let k = decl.length - 1; k >= 0; k -= 1) {
+          if (IDENT_RE.test(decl[k].value) && !isNonDeclaratorKw(decl[k].value) && !isTagNameToken(decl, k)) {
+            return decl[k].value;
+          }
+        }
+        return null;
+      };
+      const processTopChunk = (chunk) => {
+        if (!chunk.length) return;
+        let hasStatic = false;
+        let hasTypedef = false;
+        const staticToks = [];
+        for (let k = 0; k < chunk.length; k += 1) {
+          const v = chunk[k].value;
+          if (v === "=" || v === "(" || v === "[" || v === ";") break;
+          if (v === "static") { hasStatic = true; staticToks.push(chunk[k]); }
+          else if (v === "typedef") hasTypedef = true;
+        }
+        if (hasTypedef) {
+          const slices = [];
+          let cur = [], pDepth = 0, bDepth = 0;
+          for (const t of chunk) {
+            if (t.value === "(") pDepth += 1;
+            else if (t.value === ")") pDepth = Math.max(0, pDepth - 1);
+            else if (t.value === "[") bDepth += 1;
+            else if (t.value === "]") bDepth = Math.max(0, bDepth - 1);
+            if (t.value === "," && pDepth === 0 && bDepth === 0) { slices.push(cur); cur = []; }
+            else cur.push(t);
+          }
+          if (cur.length) slices.push(cur);
+          for (const slice of slices) {
+            const tdName = extractDeclaratorName(slice);
+            if (tdName) typedefNames.add(tdName);
+          }
+          return;
+        }
+        if (!hasStatic) return;
+        staticToks.forEach((t) => staticStripTokens.add(t));
+        const slices = [];
+        let cur = [];
+        let pDepth = 0, bDepth = 0;
+        for (const t of chunk) {
+          if (t.value === "(") pDepth += 1;
+          else if (t.value === ")") pDepth = Math.max(0, pDepth - 1);
+          else if (t.value === "[") bDepth += 1;
+          else if (t.value === "]") bDepth = Math.max(0, bDepth - 1);
+          if (t.value === "," && pDepth === 0 && bDepth === 0) {
+            slices.push(cur);
+            cur = [];
+          } else {
+            cur.push(t);
+          }
+        }
+        if (cur.length) slices.push(cur);
+        for (const slice of slices) {
+          const name = extractDeclaratorName(slice);
+          if (name && name !== "main") staticNames.add(name);
+        }
+      };
+      {
+        let chunk = [];
+        let pDepth = 0, bDepth = 0, sawEq = false;
+        for (let k = 0; k < flatTokens.length; k += 1) {
+          const t = flatTokens[k];
+          if (t.depth !== 0) continue;
+          if (t.value === "{") {
+            const prevVal = k > 0 ? flatTokens[k - 1].value : "";
+            if (!sawEq && prevVal === ")") {
+              processTopChunk(chunk);
+              chunk = [];
+              pDepth = 0; bDepth = 0; sawEq = false;
+            }
+            continue;
+          }
+          if (t.value === "}") continue;
+          if (t.value === "(") pDepth += 1;
+          else if (t.value === ")") pDepth = Math.max(0, pDepth - 1);
+          else if (t.value === "[") bDepth += 1;
+          else if (t.value === "]") bDepth = Math.max(0, bDepth - 1);
+          else if (t.value === "=" && pDepth === 0 && bDepth === 0) sawEq = true;
+          if (t.value === ";" && pDepth === 0 && bDepth === 0) {
+            processTopChunk(chunk);
+            chunk = [];
+            sawEq = false;
+            continue;
+          }
+          chunk.push(t);
+        }
+        if (chunk.length) processTopChunk(chunk);
       }
-      if (staticNames.size > 0) {
-        const pattern = new RegExp(`\\b(${[...staticNames].join("|")})\\b`, "g");
-        unitText = unitText.replace(pattern, (name) => `${prefix}${name}`);
+      const editsBySeg = new Map();
+      const skippedDuplicateTokens = new Set();
+      {
+        // Deduplicate identical top-level typedef and struct/union/enum bodies across TUs.
+        let k = 0;
+        while (k < flatTokens.length) {
+          const t = flatTokens[k];
+          if (t.depth !== 0) { k += 1; continue; }
+          if (t.value === "typedef") {
+            let endIdx = k;
+            let pDepth = 0, bDepth = 0, braceDepth = 0;
+            while (endIdx < flatTokens.length) {
+              const cur = flatTokens[endIdx];
+              if (cur.value === "(") pDepth += 1;
+              else if (cur.value === ")") pDepth = Math.max(0, pDepth - 1);
+              else if (cur.value === "[") bDepth += 1;
+              else if (cur.value === "]") bDepth = Math.max(0, bDepth - 1);
+              else if (cur.value === "{") braceDepth += 1;
+              else if (cur.value === "}") braceDepth = Math.max(0, braceDepth - 1);
+              if (cur.value === ";" && pDepth === 0 && bDepth === 0 && braceDepth === 0) break;
+              endIdx += 1;
+            }
+            if (endIdx < flatTokens.length) {
+              const tdTokens = flatTokens.slice(k, endIdx + 1);
+              const sig = tdTokens.map((tok) => tok.value).join(" ");
+              const hasTopBrace = tdTokens.some((tok) => tok.value === "{");
+              if (!hasTopBrace) {
+                if (seenTypedefSigs.has(sig)) {
+                  tdTokens.forEach((tok) => skippedDuplicateTokens.add(tok));
+                } else {
+                  seenTypedefSigs.set(sig, true);
+                }
+              }
+              k = endIdx + 1;
+              continue;
+            }
+          }
+          if ((t.value === "struct" || t.value === "union" || t.value === "enum")
+            && k + 2 < flatTokens.length
+            && IDENT_RE.test(flatTokens[k + 1].value)
+            && flatTokens[k + 2].value === "{") {
+            const key = `${t.value} ${flatTokens[k + 1].value}`;
+            let closeBrace = k + 2;
+            let braceDepth = 0;
+            while (closeBrace < flatTokens.length) {
+              if (flatTokens[closeBrace].value === "{") braceDepth += 1;
+              else if (flatTokens[closeBrace].value === "}") {
+                braceDepth -= 1;
+                if (braceDepth === 0) break;
+              }
+              closeBrace += 1;
+            }
+            if (closeBrace < flatTokens.length) {
+              const bodySig = flatTokens.slice(k + 2, closeBrace + 1).map((tok) => tok.value).join(" ");
+              if (seenRecordSigs.has(key) && seenRecordSigs.get(key) === bodySig) {
+                const prevTok = k > 0 ? flatTokens[k - 1] : null;
+                const nextTok = closeBrace + 1 < flatTokens.length ? flatTokens[closeBrace + 1] : null;
+                const standaloneDef = (!prevTok || prevTok.value === ";" || prevTok.value === "}") && nextTok?.value === ";";
+                if (standaloneDef) {
+                  for (let j = k; j <= closeBrace + 1; j += 1) skippedDuplicateTokens.add(flatTokens[j]);
+                } else {
+                  for (let j = k + 2; j <= closeBrace; j += 1) skippedDuplicateTokens.add(flatTokens[j]);
+                }
+              } else if (!seenRecordSigs.has(key)) {
+                seenRecordSigs.set(key, bodySig);
+              }
+              k = closeBrace + 1;
+              continue;
+            }
+          }
+          k += 1;
+        }
       }
-      // Strip file-scope `static` keyword after mangling so combined TU compiles cleanly.
-      unitText = unitText.replace(/(^|\n)([ \t]*)static[ \t]+/g, "$1$2");
+      const recordBraceStack = [];
+      let pendingRecordBody = false;
+      let bracketDepth = 0;
+      for (let k = 0; k < flatTokens.length; k += 1) {
+        const t = flatTokens[k];
+        if (t.value === "struct" || t.value === "union") {
+          pendingRecordBody = true;
+        } else if (t.value === ";" || t.value === "=" || t.value === ")") {
+          pendingRecordBody = false;
+        }
+        if (t.value === "{") {
+          recordBraceStack.push(pendingRecordBody);
+          pendingRecordBody = false;
+        } else if (t.value === "}") {
+          recordBraceStack.pop();
+        } else if (t.value === "[") {
+          bracketDepth += 1;
+        } else if (t.value === "]") {
+          bracketDepth = Math.max(0, bracketDepth - 1);
+        }
+        if (skippedDuplicateTokens.has(t)) {
+          const list = editsBySeg.get(t.segIdx) || [];
+          list.push({ start: t.start, end: t.end, replace: "", trimAfter: true });
+          editsBySeg.set(t.segIdx, list);
+          continue;
+        }
+        if (staticStripTokens.has(t)) {
+          const list = editsBySeg.get(t.segIdx) || [];
+          list.push({ start: t.start, end: t.end, replace: "", trimAfter: true });
+          editsBySeg.set(t.segIdx, list);
+          continue;
+        }
+        const insideRecordBody = recordBraceStack.length > 0 && recordBraceStack[recordBraceStack.length - 1] === true;
+        if (insideRecordBody && bracketDepth === 0) continue;
+        if (staticNames.has(t.value) && IDENT_RE.test(t.value)) {
+          const prevVal = k > 0 ? flatTokens[k - 1].value : "";
+          if (prevVal === "." || prevVal === "->" || TAG_KW.has(prevVal)) continue;
+          const list = editsBySeg.get(t.segIdx) || [];
+          list.push({ start: t.start, end: t.end, replace: `${prefix}${t.value}`, trimAfter: false });
+          editsBySeg.set(t.segIdx, list);
+        }
+      }
+      unitText = segments.map((seg, segIdx) => {
+        if (!seg.isCode) return seg.text;
+        const edits = editsBySeg.get(segIdx);
+        if (!edits || !edits.length) return seg.text;
+        let out = "";
+        let cursor = 0;
+        for (const edit of edits) {
+          out += seg.text.slice(cursor, edit.start) + edit.replace;
+          let nextCursor = edit.end;
+          if (edit.trimAfter) {
+            while (nextCursor < seg.text.length && (seg.text[nextCursor] === " " || seg.text[nextCursor] === "\t")) {
+              nextCursor += 1;
+            }
+          }
+          cursor = nextCursor;
+        }
+        return out + seg.text.slice(cursor);
+      }).join("");
       combined.push(`/* TU: ${unitName} */\n${unitText}`);
     }
     return compile(combined.join("\n\n"), {
@@ -5561,6 +6787,230 @@ static inline int __wm_ceq_f(struct __wm_cfloat a, struct __wm_cfloat b) { retur
       sourceName: units[0].sourceName || options.sourceName || "linked.c"
     });
   }
+
+  const MINI_C_DIAG_PT = {
+    "Unterminated block comment.": "Comentário de bloco não terminado.",
+    "Unterminated character literal.": "Literal de caráter não terminado.",
+    "Invalid character literal (expected closing quote).": "Literal de caráter inválido (esperava-se aspa simples de fecho).",
+    "Unterminated string literal.": "Literal de string não terminado.",
+    "Multiple storage classes in one declaration.": "Múltiplas classes de armazenamento numa só declaração.",
+    "Unsupported or conflicting integer type specifiers.": "Especificadores de tipo inteiro não suportados ou em conflito.",
+    "Expected type specifier.": "Esperava-se um especificador de tipo.",
+    "Parser stalled at top level; skipping token.": "O analisador sintático bloqueou no nível superior; a ignorar o token.",
+    "Dangling function contract annotation without a following function definition.": "Anotação de contrato de função solta sem definição de função seguinte.",
+    "Expected top-level declaration or function definition.": "Esperava-se uma declaração de nível superior ou definição de função.",
+    "Expected parameter name.": "Esperava-se o nome do parâmetro.",
+    "Expected a supported integer constant expression after '=' in an enumerator.": "Esperava-se uma expressão constante inteira suportada após '=' num enumerador.",
+    "Implicit enumerator value is outside the signed integer range.": "O valor implícito do enumerador está fora do intervalo inteiro com sinal.",
+    "A flexible array member must be the last field of a struct.": "Um membro de array flexível tem de ser o último campo de uma struct.",
+    "A flexible array member is not allowed in a union.": "Um membro de array flexível não é permitido numa union.",
+    "A struct with a flexible array member must have at least one other named member.": "Uma struct com um membro de array flexível tem de ter pelo menos outro membro nomeado.",
+    "An array member requires an explicit length.": "Um membro de array requer um comprimento explícito.",
+    "A bit-field requires a bool, int or unsigned int base type.": "Um campo de bits (bit-field) requer um tipo base bool, int ou unsigned int.",
+    "Invalid bit-field width for the declared type.": "Largura de campo de bits inválida para o tipo declarado.",
+    "Typedefs for array types are unsupported.": "Typedefs para tipos de array não são suportados.",
+    "An array cannot have void elements.": "Um array não pode ter elementos do tipo void.",
+    "Variadic functions require the C1-NATIVE profile (or C99).": "Funções variádicas requerem o perfil C1-NATIVE (ou C99).",
+    "A variadic function requires at least one fixed parameter.": "Uma função variádica requer pelo menos um parâmetro fixo.",
+    "A void parameter must be the only parameter and have no name.": "Um parâmetro void tem de ser o único parâmetro e não ter nome.",
+    "Expected a parameter or '...' after ','.": "Esperava-se um parâmetro ou '...' após ','.",
+    "Parser stalled inside block; skipping token.": "O analisador sintático bloqueou dentro de um bloco; a ignorar o token.",
+    "A label must precede a statement; put the static assertion in a block.": "Uma etiqueta tem de preceder uma instrução; coloque a asserção estática num bloco.",
+    "A static assertion requires a string literal.": "Uma asserção estática requer um literal de string.",
+    "A static assertion requires an integer constant expression.": "Uma asserção estática requer uma expressão constante inteira.",
+    "Static assertion failed: ": "Asserção estática falhou: ",
+    "Expected a supported integer constant expression for the array length.": "Esperava-se uma expressão constante inteira suportada para o comprimento do array.",
+    "Computed array dimensions exceed the supported o32 layout size.": "As dimensões calculadas do array excedem o tamanho de layout o32 suportado.",
+    "Array designator requires a nonnegative integer constant expression.": "O designador de array requer uma expressão constante inteira não negativa.",
+    "The inline specifier requires a function declaration.": "O especificador inline requer uma declaração de função.",
+    "A scalar brace initializer must contain one expression.": "Um inicializador escalar entre chavetas tem de conter uma única expressão.",
+    "Variable-sized object may not be initialized.": "Um objeto de tamanho variável não pode ser inicializado.",
+    "A function cannot return an array.": "Uma função não pode devolver um array.",
+    "Statements inside a switch must follow a 'case' or 'default' label.": "As instruções dentro de um switch têm de seguir uma etiqueta 'case' ou 'default'.",
+    "A scalar compound literal must contain one expression.": "Um literal composto escalar tem de conter uma única expressão.",
+    "Cannot apply 'sizeof' to incomplete type 'void'.": "Não é possível aplicar 'sizeof' ao tipo incompleto 'void'.",
+    "sizeof requires a complete array type.": "sizeof requer um tipo de array completo.",
+    "sizeof requires a complete aggregate type.": "sizeof requer um tipo agregado completo.",
+    "An array compound literal requires a brace initializer.": "Um literal composto de array requer um inicializador entre chavetas.",
+    "Integer literal out of C0 range (expected 0..2^31).": "Literal inteiro fora do intervalo C0 (esperado 0..2^31).",
+    "Expected expression.": "Esperava-se uma expressão.",
+    "Out of temporary registers during code generation.": "Sem registos temporários disponíveis durante a geração de código.",
+    "Temporary expression stack overflow in code generator.": "Excesso de pilha de expressões temporárias no gerador de código.",
+    "'break' used outside loop.": "'break' usado fora de um ciclo.",
+    "'continue' used outside loop.": "'continue' usado fora de um ciclo.",
+    "Internal compiler error: expected index node.": "Erro interno do compilador: esperava-se um nó de índice.",
+    "Missing global pointer label.": "Falta a etiqueta global do ponteiro.",
+    "Missing global array label.": "Falta a etiqueta global do array.",
+    "Array index target must be an addressable array or pointer expression.": "O alvo da indexação tem de ser um array endereçável ou uma expressão de ponteiro.",
+    "Internal compiler error: expected member node.": "Erro interno do compilador: esperava-se um nó de membro.",
+    "Internal compiler error: expected lvalue node.": "Erro interno do compilador: esperava-se um nó lvalue.",
+    "Unsupported lvalue address expression.": "Expressão de endereço lvalue não suportada.",
+    "Unsupported 64-bit unary expression.": "Expressão unária de 64 bits não suportada.",
+    "This context does not support a double value yet.": "Este contexto ainda não suporta um valor double.",
+    "This context does not support a 64-bit integer value yet.": "Este contexto ainda não suporta um valor inteiro de 64 bits.",
+    "Unsupported update target.": "Alvo de atualização não suportado.",
+    "Unsupported assignment target.": "Alvo de atribuição não suportado.",
+    "Missing indirect call target.": "Falta o alvo da chamada indireta.",
+    "Aggregate initialization exceeds the compiler limit of 65536 implicit string defaults.": "A inicialização do agregado excede o limite do compilador de 65536 valores de string implícitos.",
+    "Aggregate exceeds the supported o32 object size.": "O agregado excede o tamanho de objeto o32 suportado.",
+    "64-bit integer members of records are not supported yet.": "Membros inteiros de 64 bits em registos ainda não são suportados.",
+    "The calling convention does not yet support passing or returning a 64-bit integer by value.": "A convenção de chamada ainda não suporta passar ou devolver inteiros de 64 bits por valor.",
+    "Passing or returning a double by value is not supported yet; use a pointer.": "Passar ou devolver double por valor ainda não é suportado; utilize um ponteiro.",
+    "Missing required function 'main'.": "Falta a função obrigatória 'main'.",
+    "Global initializers must be compile-time literal expressions.": "Os inicializadores globais têm de ser expressões literais em tempo de compilação.",
+    "64-bit integer constant expressions are not supported in static initializers yet.": "Expressões constantes inteiras de 64 bits ainda não são suportadas em inicializadores estáticos.",
+    "Global conditional initializer requires integer constant operands.": "O inicializador condicional global requer operandos constantes inteiros.",
+    "Only string expressions can be cast to string.": "Apenas expressões de string podem ser convertidas para string.",
+    "Arithmetic overflow": "Excesso aritmético (overflow)",
+    "Global initializer binary expression requires integer operands.": "A expressão binária do inicializador global requer operandos inteiros.",
+    "Invalid shift count in global initializer.": "Número de deslocamentos inválido no inicializador global.",
+    "A callback target with an array parameter must use an explicit pointer parameter instead.": "Um destino de callback com parâmetro de array tem de usar um parâmetro de ponteiro explícito.",
+    "64-bit integers with static storage are not supported yet.": "Inteiros de 64 bits com armazenamento estático ainda não são suportados.",
+    "Array exceeds the supported o32 object size.": "O array excede o tamanho de objeto o32 suportado.",
+    "Global declarations cannot use raw 'void' type.": "Declarações globais não podem usar o tipo 'void' simples.",
+    "Aggregate declarations require brace-based initializer lists.": "Declarações de agregados requerem listas de inicialização entre chavetas.",
+    "Brace initializer is only valid for aggregate declarations.": "O inicializador entre chavetas só é válido para declarações de agregados.",
+    "Expected a single expression to initialize a scalar member.": "Esperava-se uma única expressão para inicializar um membro escalar.",
+    "va_start requires the final named parameter of the enclosing variadic function.": "va_start requer o último parâmetro nomeado da função variádica envolvente.",
+    "The final parameter used by va_start must be compatible with its default argument promotion.": "O último parâmetro usado por va_start tem de ser compatível com a sua promoção padrão de argumentos.",
+    "va_copy requires a va_list source.": "va_copy requer uma origem va_list.",
+    "Cannot convert a const array to an unqualified pointer.": "Não é possível converter um array const num ponteiro não qualificado.",
+    "Array indexing target must be an identifier, indexed array, or pointer expression.": "O alvo da indexação tem de ser um identificador, array indexado ou expressão de ponteiro.",
+    "Indexed target is not an array reference.": "O alvo indexado não é uma referência de array.",
+    "Indexed target has no remaining dimensions.": "O alvo indexado já não tem dimensões restantes.",
+    "Array index must be an integer-compatible expression.": "O índice do array tem de ser uma expressão compatível com inteiro.",
+    "Array slice requires additional index expression.": "A fatia de array requer uma expressão de índice adicional.",
+    "'sizeof' is a C extension over C0 and needs the native profile.": "'sizeof' é uma extensão C sobre C0 e requer o perfil nativo.",
+    "sizeof cannot be applied to a bit-field.": "sizeof não pode ser aplicado a um campo de bits.",
+    "alloc_array length must be integer-compatible.": "O comprimento de alloc_array tem de ser compatível com inteiro.",
+    "Operator '->' requires pointer target.": "O operador '->' requer um alvo do tipo ponteiro.",
+    "Operator '.' cannot be used with pointer target (use '->').": "O operador '.' não pode ser usado com um ponteiro (utilize '->').",
+    "Member access requires struct type target.": "O acesso a membro requer um alvo do tipo struct.",
+    "Cannot take the address of a bit-field.": "Não é possível obter o endereço de um campo de bits.",
+    "Unary '&' cannot take the address of an array identifier.": "O operador '&' unário não pode obter o endereço de um identificador de array.",
+    "Unary '&' requires a fully indexed array element.": "O operador '&' unário requer um elemento de array totalmente indexado.",
+    "Taking the address of a whole array requires a pointer-to-array type.": "Obter o endereço de um array completo requer um tipo ponteiro para array.",
+    "Unary '&' requires an lvalue expression.": "O operador '&' unário requer uma expressão lvalue.",
+    "Unary '&' requires an lvalue (identifier/index/member/*ptr).": "O operador '&' unário requer um lvalue (identificador/índice/membro/*ptr).",
+    "Unary '~' requires int or char expression.": "O operador '~' unário requer uma expressão int ou char.",
+    "Invalid operand type for logical negation.": "Tipo de operando inválido para negação lógica.",
+    "Unary '*' requires pointer expression.": "O operador '*' unário requer uma expressão de ponteiro.",
+    "C casts require scalar types.": "As conversões (casts) em C requerem tipos escalares.",
+    "Cast to void* requires object pointer or NULL expression.": "A conversão para void* requer um ponteiro de objeto ou expressão NULL.",
+    "Assignment target cannot be an array identifier.": "O alvo da atribuição não pode ser um identificador de array.",
+    "Cannot assign through index to const array.": "Não é possível atribuir através de índice a um array const.",
+    "Assignment target needs additional index dimensions.": "O alvo da atribuição requer dimensões de índice adicionais.",
+    "Cannot assign through const struct target.": "Não é possível atribuir através de um alvo struct const.",
+    "Assignment requires a modifiable struct member.": "A atribuição requer um membro de struct modificável.",
+    "Cannot assign to const compound literal.": "Não é possível atribuir a um literal composto const.",
+    "Assignment requires a modifiable object.": "A atribuição requer um objeto modificável.",
+    "Assignment target must be an lvalue (identifier/index/member/*ptr).": "O alvo da atribuição tem de ser um lvalue (identificador/índice/membro/*ptr).",
+    "Cannot copy an incomplete struct.": "Não é possível copiar uma struct incompleta.",
+    "Cannot assign a struct containing a const member.": "Não é possível atribuir uma struct que contenha um membro const.",
+    "Direct struct assignment is not supported; assign fields individually.": "A atribuição direta de struct não é suportada; atribua os campos individualmente.",
+    "Update target cannot be an array identifier.": "O alvo de atualização não pode ser um identificador de array.",
+    "Cannot modify through index of const array.": "Não é possível modificar através do índice de um array const.",
+    "Update target needs additional index dimensions.": "O alvo de atualização requer dimensões de índice adicionais.",
+    "Update requires a modifiable struct member.": "A atualização requer um membro de struct modificável.",
+    "Update requires a modifiable object.": "A atualização requer um objeto modificável.",
+    "Update target must be an lvalue (identifier/index/member/*ptr).": "O alvo de atualização tem de ser um lvalue (identificador/índice/membro/*ptr).",
+    "Pointer subtraction requires a complete element type.": "A subtração de ponteiros requer um tipo de elemento completo.",
+    "Invalid condition type for the conditional operator.": "Tipo de condição inválido para o operador condicional.",
+    "contract_result() cannot be used in void function contracts.": "contract_result() não pode ser usado em contratos de funções void.",
+    "contract_old(...) expects exactly one argument.": "contract_old(...) espera exatamente um argumento.",
+    "contract_length(...) expects exactly one argument.": "contract_length(...) espera exatamente um argumento.",
+    "contract_length(...) requires array or pointer expression.": "contract_length(...) requer uma expressão de array ou ponteiro.",
+    "contract_hastag(...) expects exactly two arguments.": "contract_hastag(...) espera exatamente dois argumentos.",
+    "contract_hastag(...) requires the first argument to be a type literal.": "contract_hastag(...) requer que o primeiro argumento seja um literal de tipo.",
+    "contract_hastag(...) requires a non-void object pointer tag.": "contract_hastag(...) requer uma etiqueta de ponteiro de objeto não void.",
+    "contract_hastag(...) requires a void* value.": "contract_hastag(...) requer um valor void*.",
+    "Argument area exceeds the supported o32 size.": "A área de argumentos excede o tamanho o32 suportado.",
+    "The calling convention does not yet support 64-bit variadic arguments.": "A convenção de chamada ainda não suporta argumentos variádicos de 64 bits.",
+    "Variable-length array size must have an integer type.": "O tamanho de um array de comprimento variável tem de ter tipo inteiro.",
+    "Stack frame exceeds the supported o32 size.": "O stack frame excede o tamanho o32 suportado.",
+    "Scalar declarations cannot use brace initializer lists.": "Declarações escalares não podem usar listas de inicialização entre chavetas.",
+    "Void function cannot return a value.": "Uma função void não pode devolver um valor.",
+    "If condition must be bool expression.": "A condição de if tem de ser uma expressão bool.",
+    "Labels are a C extension over C0 and need the native profile.": "Etiquetas são uma extensão C sobre C0 e requerem o perfil nativo.",
+    "'goto' is a C extension over C0 and needs the native profile.": "'goto' é uma extensão C sobre C0 e requer o perfil nativo.",
+    "'switch' is a C extension over C0 and needs the native profile.": "'switch' é uma extensão C sobre C0 e requer o perfil nativo.",
+    "The controlling expression of a switch must have integer type.": "A expressão de controlo de um switch tem de ter tipo inteiro.",
+    "A switch can only have one 'default' label.": "Um switch só pode ter uma etiqueta 'default'.",
+    "A case label must be a constant integer expression.": "Uma etiqueta case tem de ser uma expressão inteira constante.",
+    "Do-while condition must be bool expression.": "A condição de do-while tem de ser uma expressão bool.",
+    "loop invariant requires bool/int/char expression.": "A invariante de ciclo requer uma expressão bool/int/char.",
+    "While condition must be bool expression.": "A condição de while tem de ser uma expressão bool.",
+    "For condition must be bool expression.": "A condição de for tem de ser uma expressão bool.",
+    "'break' can only be used inside loops or a switch.": "'break' só pode ser usado dentro de ciclos ou de um switch.",
+    "'continue' can only be used inside loops.": "'continue' só pode ser usado dentro de ciclos.",
+    "assert(...) requires bool/int/char expression.": "assert(...) requer uma expressão bool/int/char.",
+    "error(...) requires string expression.": "error(...) requer uma expressão de string.",
+    "VLA parameter requires explicit inner dimension expressions.": "Um parâmetro VLA requer expressões explícitas nas dimensões internas.",
+    "requires contract must be bool/int/char expression.": "O contrato requires tem de ser uma expressão bool/int/char.",
+    "ensures contract must be bool/int/char expression.": "O contrato ensures tem de ser uma expressão bool/int/char.",
+    "Macro expansion size limit exceeded.": "Limite de tamanho de expansão de macros excedido.",
+    "Macro expansion nesting limit exceeded.": "Limite de aninhamento de expansão de macros excedido.",
+    "Expected a non-reserved macro name after #define.": "Esperava-se um nome de macro não reservado após #define.",
+    "Unclosed macro parameter list.": "Lista de parâmetros de macro não fechada.",
+    "Variadic macros require the C99 profile.": "Macros variádicas requerem o perfil C99.",
+    "'...' must be the last parameter in a variadic macro.": "'...' tem de ser o último parâmetro numa macro variádica.",
+    "Expected distinct, named macro parameters.": "Esperavam-se parâmetros de macro nomeados e distintos.",
+    "__VA_ARGS__ can only appear in the expansion of a C99 variadic macro.": "__VA_ARGS__ só pode aparecer na expansão de uma macro variádica C99.",
+    "Token pasting requires an operand on each side of ##.": "A concatenação de tokens requer um operando de cada lado de ##.",
+    "Stringification requires a macro parameter after #.": "A conversão em string requer um parâmetro de macro após #.",
+    "Expected an identifier after defined.": "Esperava-se um identificador após defined.",
+    "Expected a supported integer constant expression in #if/#elif.": "Esperava-se uma expressão constante inteira suportada em #if/#elif.",
+    "Expected a quoted or bracketed header name after #include.": "Esperava-se um nome de cabeçalho entre aspas ou <> após #include.",
+    "Cannot undefine a predefined macro.": "Não é possível anular a definição de uma macro predefinida."
+  };
+  const MINI_C_DIAG_PT_PATTERNS = [
+    [/^Tag '([^']+)' was already declared as '([^']+)'\.$/, "A etiqueta '$1' já foi declarada como '$2'."],
+    [/^Duplicate enum definition '([^']+)'\.$/, "Definição de enum duplicada: '$1'."],
+    [/^Undefined enum tag '([^']+)'\.$/, "Etiqueta enum indefinida: '$1'."],
+    [/^Maximum parser nesting depth \((\d+)\) exceeded\.$/, "Profundidade máxima de aninhamento do analisador ($1) excedida."],
+    [/^Conflicting linkage for function '([^']+)'\.$/, "Ligação (linkage) em conflito para a função '$1'."],
+    [/^Identifier '([^']+)' conflicts with an enumerator\.$/, "O identificador '$1' entra em conflito com um enumerador."],
+    [/^64-bit integer operator '([^']+)' is not supported yet\.$/, "O operador inteiro de 64 bits '$1' ainda não é suportado."],
+    [/^64-bit integer '([^']+)' expression is not supported yet\.$/, "A expressão inteira de 64 bits '$1' ainda não é suportada."],
+    [/^Unsupported floating-point unary operator '([^']+)'\.$/, "Operador unário de vírgula flutuante não suportado: '$1'."],
+    [/^Unsupported floating-point operator '([^']+)'\.$/, "Operador de vírgula flutuante não suportado: '$1'."],
+    [/^Floating-point '([^']+)' expression is not supported yet\.$/, "A expressão de vírgula flutuante '$1' ainda não é suportada."],
+    [/^Field '([^']+)' has incomplete type '([^']+)'\.$/, "O campo '$1' tem tipo incompleto '$2'."],
+    [/^External object '([^']+)' has no definition in this program\.$/, "O objeto externo '$1' não tem definição neste programa."],
+    [/^Conflicting declarations of '([^']+)'\.$/, "Declarações em conflito para '$1'."],
+    [/^Object '([^']+)' requires complete type '([^']+)'\.$/, "O objeto '$1' requer um tipo completo '$2'."],
+    [/^Cannot initialize '([^']+)' with '([^']+)'\.$/, "Não é possível inicializar '$1' com '$2'."],
+    [/^Invalid field designator for '([^']+)'\.$/, "Designador de campo inválido para '$1'."],
+    [/^Too many initializers for '([^']+)'\.$/, "Demasiados inicializadores para '$1'."],
+    [/^([^ ]+) requires a modifiable va_list\.$/, "$1 requer um va_list modificável."],
+    [/^va_arg requires a promoted word-sized integer or pointer type, got '([^']+)'\.$/, "va_arg requer um tipo inteiro promovido de tamanho word ou ponteiro, recebido '$1'."],
+    [/^Compound literal requires a complete type, got '([^']+)'\.$/, "O literal composto requer um tipo completo, recebido '$1'."],
+    [/^Unsupported variadic argument of type '([^']+)'\.$/, "Argumento variádico não suportado do tipo '$1'."],
+    [/^Variable '([^']+)' has incomplete type '([^']+)'\.$/, "A variável '$1' tem tipo incompleto '$2'."],
+    [/^Unclosed argument list for macro '([^']+)'\.$/, "Lista de argumentos não fechada para a macro '$1'."],
+    [/^Wrong number of arguments for macro '([^']+)'\.$/, "Número incorreto de argumentos para a macro '$1'."],
+    [/^Token pasting does not form a single preprocessing token: '([^']+)'\.$/, "A concatenação de tokens não forma um único token de pré-processamento: '$1'."],
+    [/^Incompatible redefinition of macro '([^']+)'\.$/, "Redefinição incompatível da macro '$1'."],
+    [/^Expected one macro name after #(.+)\.$/, "Esperava-se um nome de macro após #$1."],
+    [/^Unmatched #(.+)\.$/, "Diretiva #$1 sem par correspondente."],
+    [/^Unexpected tokens after #(.+)\.$/, "Tokens inesperados após #$1."],
+    [/^Unexpected #(.+) after #else\.$/, "Diretiva #$1 inesperada após #else."],
+    [/^Static assertion failed: (.*)$/, "Asserção estática falhou: $1"]
+  ];
+  const diagScope = typeof window !== "undefined" ? window : globalThis;
+  diagScope.WebMarsMiniCDiagnosticsI18n = Object.freeze({
+    translate(message, language) {
+      const text = String(message ?? "").trim();
+      const lang = String(language || "").toLowerCase();
+      if (!text || !lang.startsWith("pt")) return text;
+      if (Object.hasOwn(MINI_C_DIAG_PT, text)) return MINI_C_DIAG_PT[text];
+      for (let i = 0; i < MINI_C_DIAG_PT_PATTERNS.length; i += 1) {
+        const [pattern, replacement] = MINI_C_DIAG_PT_PATTERNS[i];
+        if (pattern.test(text)) return text.replace(pattern, replacement);
+      }
+      return text;
+    }
+  });
 
   registry.miniCCompiler = Object.freeze({
     isSourceFile(fileName = "") {

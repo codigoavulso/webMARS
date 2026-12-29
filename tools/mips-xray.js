@@ -57,6 +57,7 @@
       .xray-svg .xr-ctrl polyline[data-active="true"], .xray-svg .xr-ctrl line[data-active="true"] { stroke:#e53935; stroke-width:2; stroke-dasharray:none; opacity:0.95; }
       .xray-svg .xr-sig-text { fill:var(--text-muted); font:9px Consolas, monospace; pointer-events:none; stroke:none; }
       .xray-svg .xr-sig-text[data-active="true"] { fill:#dc2626; font-weight:700; stroke:none; }
+      :root[data-theme-tone="dark"] .xray-svg .xr-sig-text[data-active="true"] { fill:#fca5a5; }
       .xray-svg .xr-val-pill rect { fill:var(--surface); stroke:#1e88e5; stroke-width:1; opacity:0.96; }
       .xray-svg .xr-val-pill text { fill:#1d4ed8; font:700 8px Consolas, monospace; text-anchor:middle; pointer-events:none; stroke:none; }
       :root[data-theme-tone="dark"] .xray-svg .xr-val-pill text { fill:#93c5fd; }
@@ -326,7 +327,7 @@
     const pcSrc = (branchTaken || sigs.Jump === 1) ? 1 : 0;
     const branchTarget = (pc4 + ((((imm16 << 16) >> 16) << 2) | 0)) >>> 0;
     const jumpTarget = ((pc4 & 0xf0000000) | (jTarget26 << 2)) >>> 0;
-    const writeRegIdx = opcode === "jal" ? 31 : (sigs.RegDst ? rd : rt);
+    const writeRegIdx = opcode === "jal" ? 31 : (opcode === "jalr" ? (rd || 31) : (sigs.RegDst ? rd : rt));
     const ma = Array.isArray(event.memoryAccesses) ? event.memoryAccesses : [];
     const memVal = ma.length ? (ma[0].value | 0) : null;
     const wbVal = sigs.MemToReg && memVal != null ? memVal : (changedRows[0]?.after ?? aluResult);
@@ -840,7 +841,9 @@
 
         let hazard = null;
         const fwd = [];
-        if (exInst?.sigs?.MemRead && idInst && idInst.rs > 0 && (exInst.rt === idInst.rs || exInst.rt === idInst.rt)) {
+        const idReadsRt = Boolean(idInst && (!idInst.sigs?.ALUSrc || idInst.sigs?.MemWrite || idInst.sigs?.Branch));
+        if (exInst?.sigs?.MemRead && exInst.rt > 0 && idInst
+          && (exInst.rt === idInst.rs || (idReadsRt && exInst.rt === idInst.rt))) {
           hazard = `load-use: ${regName(exInst.rt)}`;
         }
         if (memInst?.sigs?.RegWrite && memInst.writeRegIdx > 0 && exInst) {
@@ -1048,7 +1051,7 @@
           return;
         }
 
-        stepPill.textContent = `${t("step")} ${d.step}`;
+        stepPill.textContent = t("step {step}", { step: d.step });
         const badgeLabel = d.cat === `${d.format}-TYPE` ? `${d.format}-TYPE` : `${d.format}-TYPE · ${d.cat}`;
         heroBox.innerHTML = `
           <div class="xray-hero-top"><code>${escapeHtml(d.statement || d.opcode)}</code><span class="xray-badge">${escapeHtml(badgeLabel)}</span></div>
@@ -1211,12 +1214,26 @@
       applyLayers();
       refreshUiText();
 
+      let lastRuntimeRevision = null;
       return {
         isConnected: () => connected,
         open: shell.open,
         close: () => { hideTooltip(); shell.close(); },
         onSnapshot(snapshot) {
           if (!snapshot) return;
+          const prevRev = lastRuntimeRevision;
+          const nextRev = Number.isFinite(snapshot.runtimeRevision) ? (snapshot.runtimeRevision >>> 0) : null;
+          if (nextRev !== null) lastRuntimeRevision = nextRev;
+          const revChanged = prevRev !== null && nextRev !== null && prevRev !== nextRev;
+          if ((revChanged || (snapshot.steps | 0) === 0) && (currentInfoEvent || currentDecoded || revChanged)) {
+            currentInfoEvent = null;
+            currentDecoded = null;
+            if (Array.isArray(recentDecoded)) recentDecoded.length = 0;
+            history.clear?.(snapshot.steps | 0);
+            seedRegisters(snapshot);
+            if (typeof renderAll === "function") renderAll();
+            return;
+          }
           if (!currentInfoEvent || (snapshot.steps | 0) === 0 || (snapshot.steps | 0) === (currentDecoded?.step | 0)) {
             seedRegisters(snapshot);
           }
@@ -1233,23 +1250,36 @@
         },
         onRuntimeEventBatch(events, batch = {}) {
           if (!connected || !Array.isArray(events) || !events.length) return;
-          const instructionEvents = events.filter((event) => event?.type === "instruction");
-          if (!instructionEvents.length) return;
           const historyStart = Number.isFinite(batch.finalHistoryStartStep)
             ? Math.max(0, batch.finalHistoryStartStep | 0)
             : null;
-          let firstRetainedIndex = 0;
-          if (historyStart != null) {
-            firstRetainedIndex = instructionEvents.findIndex((event) => (event.stepAfter | 0) > historyStart);
-            if (firstRetainedIndex < 0) firstRetainedIndex = instructionEvents.length;
+          let instructionEvents = [];
+          const flushInstructions = () => {
+            if (!instructionEvents.length) return;
+            let firstRetainedIndex = 0;
+            if (historyStart != null) {
+              firstRetainedIndex = instructionEvents.findIndex((event) => (event.stepAfter | 0) > historyStart);
+              if (firstRetainedIndex < 0) firstRetainedIndex = instructionEvents.length;
+            }
+            for (let index = 0; index < firstRetainedIndex; index += 1) {
+              updateRuntimeInstruction(instructionEvents[index], false, false);
+            }
+            for (let index = firstRetainedIndex; index < instructionEvents.length; index += 1) {
+              updateRuntimeInstruction(instructionEvents[index], index === instructionEvents.length - 1, true);
+            }
+            if (firstRetainedIndex === instructionEvents.length) renderAll();
+            instructionEvents = [];
+          };
+          for (const event of events) {
+            if (!event) continue;
+            if (event.type === "backstep") {
+              flushInstructions();
+              history.rewind(event.stepAfter | 0);
+            } else if (event.type === "instruction") {
+              instructionEvents.push(event);
+            }
           }
-          for (let index = 0; index < firstRetainedIndex; index += 1) {
-            updateRuntimeInstruction(instructionEvents[index], false, false);
-          }
-          for (let index = firstRetainedIndex; index < instructionEvents.length; index += 1) {
-            updateRuntimeInstruction(instructionEvents[index], index === instructionEvents.length - 1, true);
-          }
-          if (firstRetainedIndex === instructionEvents.length) renderAll();
+          flushInstructions();
           if (historyStart != null) history.pruneBefore(historyStart);
         },
         onBackstep(event) {

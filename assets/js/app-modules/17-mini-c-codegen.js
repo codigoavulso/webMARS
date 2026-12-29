@@ -213,9 +213,23 @@
       if (entries) {
         for (const { offsetBytes, sizeBytes, value } of recordInitializerParts(entries)) {
           fillTo(offsetBytes);
-          const directive = sizeBytes === 1 ? ".byte" : sizeBytes === 2 ? ".half" : ".word";
-          emitter.emit(`  ${directive} ${staticInitValueToWord(value, emitter)}`);
-          cursor += sizeBytes;
+          if (sizeBytes === 8) {
+            if (value?.kind === "float") {
+              const words = floatToWords(value.value, "double");
+              emitter.emit(`  .word ${words[0]}, ${words[1]}`);
+            } else if (value?.kind === "wide") {
+              emitter.emit(`  .word ${value.lowWord | 0}, ${value.highWord | 0}`);
+            } else {
+              const lo = staticInitValueToWord(value, emitter);
+              const hi = String(value?.typeName || "").startsWith("unsigned") ? 0 : ((lo | 0) >> 31);
+              emitter.emit(`  .word ${lo | 0}, ${hi}`);
+            }
+            cursor += 8;
+          } else {
+            const directive = sizeBytes === 1 ? ".byte" : sizeBytes === 2 ? ".half" : ".word";
+            emitter.emit(`  ${directive} ${staticInitValueToWord(value, emitter)}`);
+            cursor += sizeBytes;
+          }
         }
       } else if (defaultStringOffsets.length) {
         for (let i = 0; i < count; i++) {
@@ -720,6 +734,7 @@
         tempDepth: 0,
         usedRegs: new Set(),
         loopStack: [],
+        vlaSaveSlots: [],
         returnLabel,
         contractResultSlot: Number.isFinite(bind.contractResultSlot) ? (bind.contractResultSlot | 0) : null,
         structTable: fn._structTable || null,
@@ -806,13 +821,32 @@
 
       (bind.contractOldCaptures || []).forEach((capture) => {
         if (!capture || !Number.isFinite(capture.slot)) return;
-        const reg = emitExpression(capture.expr, context);
+        const captureType = normalizeTypeName(capture.valueType || "");
         if (capture.record) {
+          const reg = emitExpression(capture.expr, context);
           emitStructCopy(reg, "$fp", capture.slot * 4, capture.record.sizeBytes, capture.record.alignBytes, context, capture.expr);
+          freeReg(context, reg);
+        } else if (isDoubleType(captureType)) {
+          emitFloatToCop1(capture.expr, context, "double");
+          emitter.emit("  mfc1 $t8, $f0");
+          emitter.emit(`  sw $t8, ${capture.slot * 4}($fp)`);
+          emitter.emit("  mfc1 $t8, $f1");
+          emitter.emit(`  sw $t8, ${capture.slot * 4 + 4}($fp)`);
+        } else if (isFloatType(captureType)) {
+          emitFloatToCop1(capture.expr, context, "float");
+          emitter.emit("  mfc1 $t8, $f0");
+          emitter.emit(`  sw $t8, ${capture.slot * 4}($fp)`);
+        } else if (isWideInteger(captureType)) {
+          const [lo, hi] = emitWideExpression(capture.expr, context);
+          emitter.emit(`  sw ${lo}, ${capture.slot * 4}($fp)`);
+          emitter.emit(`  sw ${hi}, ${capture.slot * 4 + 4}($fp)`);
+          freeReg(context, lo);
+          freeReg(context, hi);
         } else {
+          const reg = emitExpression(capture.expr, context);
           emitter.emit(`  sw ${reg}, ${capture.slot * 4}($fp)`);
+          freeReg(context, reg);
         }
-        freeReg(context, reg);
       });
 
       (fn.contracts?.requires || []).forEach((expr) => emitContractCheck(expr, context, "require_ok"));
@@ -826,12 +860,19 @@
       emitter.emit("  nop");
 
       emitter.emit(`${returnLabel}:`);
+      const hasWideContractReturn = isWideInteger(bind.returnType) || isDoubleType(bind.returnType);
       if (context.contractResultSlot != null) {
         emitter.emit(`  sw $v0, ${(context.contractResultSlot | 0) * 4}($fp)`);
+        if (hasWideContractReturn) {
+          emitter.emit(`  sw $v1, ${(context.contractResultSlot | 0) * 4 + 4}($fp)`);
+        }
       }
       (fn.contracts?.ensures || []).forEach((expr) => emitContractCheck(expr, context, "ensure_ok"));
       if (context.contractResultSlot != null) {
         emitter.emit(`  lw $v0, ${(context.contractResultSlot | 0) * 4}($fp)`);
+        if (hasWideContractReturn) {
+          emitter.emit(`  lw $v1, ${(context.contractResultSlot | 0) * 4 + 4}($fp)`);
+        }
       }
       if (fn.name === "main") {
         emitter.emit("  li $v0, 10");
@@ -948,6 +989,13 @@
     }
 
     function emitLocalStruct(node, context) {
+      if (Array.isArray(node._overriddenStructInit) && node._overriddenStructInit.length) {
+        for (const entry of node._overriddenStructInit) {
+          if (entry && !entry.defaultString && entry.expression) {
+            freeReg(context, emitDiscardedExpression(entry.expression, context));
+          }
+        }
+      }
       const offset = node.slot * 4;
       const entries = node._structInit || [];
       for (const entry of entries) {
@@ -960,12 +1008,16 @@
           context.emitter.emit(`  sw ${hi}, ${fieldOffset + 4}($fp)`);
           freeReg(context, lo);
           freeReg(context, hi);
-        } else if (isDoubleType(entry.expression?.inferredType) && entry.sizeBytes === 8) {
+        } else if ((isDoubleType(entry.targetType) || isDoubleType(entry.expression?.inferredType)) && entry.sizeBytes === 8) {
           emitFloatToCop1(entry.expression, context, "double");
           context.emitter.emit("  mfc1 $t8, $f0");
           context.emitter.emit(`  sw $t8, ${fieldOffset}($fp)`);
           context.emitter.emit("  mfc1 $t8, $f1");
           context.emitter.emit(`  sw $t8, ${fieldOffset + 4}($fp)`);
+        } else if ((isFloatType(entry.targetType) || isFloatType(entry.expression?.inferredType)) && entry.sizeBytes === 4) {
+          emitFloatToCop1(entry.expression, context, "float");
+          context.emitter.emit("  mfc1 $t8, $f0");
+          context.emitter.emit(`  sw $t8, ${fieldOffset}($fp)`);
         } else {
           const value = emitExpression(entry.expression, context);
           if (entry.bitField) emitStoreToAddress(value, "$fp", entry.sizeBytes, context.emitter, entry.bitField, fieldOffset);
@@ -999,10 +1051,19 @@
       if (!node || typeof node !== "object") return;
       const emitter = context.emitter;
       if (node.type === "block") {
+        const hasVlaSave = Number.isFinite(node._vlaSaveSlot);
+        if (hasVlaSave) {
+          emitter.emit(`  sw $sp, ${(node._vlaSaveSlot | 0) * 4}($fp)`);
+          context.vlaSaveSlots.push(node._vlaSaveSlot | 0);
+        }
         (node.statements || []).forEach((stmt) => emitStatement(stmt, context));
+        if (hasVlaSave) {
+          context.vlaSaveSlots.pop();
+          emitter.emit(`  lw $sp, ${(node._vlaSaveSlot | 0) * 4}($fp)`);
+        }
         return;
       }
-      if (node.type === "empty") {
+      if (node.type === "empty" || node.type === "typedef_decl") {
         return;
       }
       if (node.type === "declaration" || node.type === "array_literal") {
@@ -1014,7 +1075,9 @@
           const dimSlots = Array.isArray(node.vlaDimSlots) && node.vlaDimSlots.length
             ? node.vlaDimSlots
             : (Number.isFinite(node.vlaColsSlot) ? [node.vlaLengthSlot, node.vlaColsSlot] : [node.vlaLengthSlot]);
-          const lenReg = emitExpression(dimExprs[0], context);
+          const lenReg = isWideInteger(dimExprs[0]?.inferredType)
+            ? emitDiscardedExpression(dimExprs[0], context)
+            : emitExpression(dimExprs[0], context);
           const okLabel = emitter.createLabel("vla_len_ok");
           emitter.emit(`  bgtz ${lenReg}, ${okLabel}`);
           emitter.emit("  nop");
@@ -1022,7 +1085,9 @@
           emitter.emit(`${okLabel}:`);
           emitter.emit(`  sw ${lenReg}, ${(dimSlots[0] | 0) * 4}($fp)`);
           for (let d = 1; d < dimExprs.length; d += 1) {
-            const dimReg = emitExpression(dimExprs[d], context);
+            const dimReg = isWideInteger(dimExprs[d]?.inferredType)
+              ? emitDiscardedExpression(dimExprs[d], context)
+              : emitExpression(dimExprs[d], context);
             const dOkLabel = emitter.createLabel(`vla_dim${d}_ok`);
             emitter.emit(`  bgtz ${dimReg}, ${dOkLabel}`);
             emitter.emit("  nop");
@@ -1041,6 +1106,9 @@
           emitter.emit(`  addiu ${lenReg}, ${lenReg}, 7`);
           emitter.emit("  li $t8, -8");
           emitter.emit(`  and ${lenReg}, ${lenReg}, $t8`);
+          if (Number.isFinite(node._vlaPreSaveSlot)) {
+            emitter.emit(`  sw $sp, ${(node._vlaPreSaveSlot | 0) * 4}($fp)`);
+          }
           emitter.emit(`  subu $sp, $sp, ${lenReg}`);
           emitter.emit(`  sw $sp, ${(node.vlaSlot | 0) * 4}($fp)`);
           freeReg(context, lenReg);
@@ -1063,6 +1131,9 @@
             freeReg(context, low);
             freeReg(context, high);
           };
+          if (node._overriddenInitElements?.length) {
+            node._overriddenInitElements.forEach((el) => emitDiscardedExpression(el, context));
+          }
           if (node._arrayInitElements) node._arrayInitElements.forEach(store);
           else if (node.initializer) store(node.initializer, 0);
           return;
@@ -1082,6 +1153,9 @@
             }
             freeReg(context, lo);
           };
+          if (node._overriddenInitElements?.length) {
+            node._overriddenInitElements.forEach((el) => emitDiscardedExpression(el, context));
+          }
           if (node._arrayInitElements) node._arrayInitElements.forEach(store);
           else if (node.initializer) store(node.initializer, 0);
           return;
@@ -1100,6 +1174,9 @@
                 emitStoreByteLiteralAtFrame(offset + i, bytes[i], context, node);
               }
             } else if (node.initializer.type === "array_initializer") {
+              if (node._overriddenInitElements?.length) {
+                node._overriddenInitElements.forEach((el) => emitDiscardedExpression(el, context));
+              }
               const stride = Math.min(node.elementBytes || 4, 4);
               const store = storeOpcode(stride);
               node._arrayInitElements.forEach((element, index) => {
@@ -1211,6 +1288,50 @@
         return;
       }
       if (node.type === "goto") {
+        if (Number.isFinite(node._vlaRestoreSlot)) {
+          emitter.emit(`  lw $sp, ${(node._vlaRestoreSlot | 0) * 4}($fp)`);
+          emitter.emit(`  b ${userLabelName(context, node.label)}`);
+          emitter.emit("  nop");
+          return;
+        }
+        if (!context.labelVlaDepths) {
+          const depths = new Map();
+          const scanVlaLabels = (stmt, depth) => {
+            if (!stmt || typeof stmt !== "object") return;
+            if (stmt.type === "label") {
+              depths.set(stmt.name, depth);
+              return;
+            }
+            if (stmt.type === "block") {
+              const hasSave = Number.isFinite(stmt._vlaSaveSlot);
+              let seenVla = false;
+              (stmt.statements || []).forEach((inner) => {
+                if (inner && inner.isVla) seenVla = true;
+                scanVlaLabels(inner, (hasSave && seenVla) ? depth + 1 : depth);
+              });
+              return;
+            }
+            if (stmt.type === "switch") {
+              const nextDepth = Number.isFinite(stmt._vlaSaveSlot) ? depth + 1 : depth;
+              (stmt.sections || []).forEach((sec) => (sec.statements || []).forEach((inner) => scanVlaLabels(inner, nextDepth)));
+              return;
+            }
+            if (stmt.type === "if") {
+              scanVlaLabels(stmt.thenBranch, depth);
+              scanVlaLabels(stmt.elseBranch, depth);
+              return;
+            }
+            if (stmt.type === "while" || stmt.type === "do_while" || stmt.type === "for") {
+              scanVlaLabels(stmt.body, depth);
+            }
+          };
+          scanVlaLabels(context.fn?.body, 0);
+          context.labelVlaDepths = depths;
+        }
+        const targetDepth = context.labelVlaDepths.get(node.label);
+        if (Number.isFinite(targetDepth) && context.vlaSaveSlots.length > targetDepth) {
+          emitter.emit(`  lw $sp, ${context.vlaSaveSlots[targetDepth] * 4}($fp)`);
+        }
         emitter.emit(`  b ${userLabelName(context, node.label)}`);
         emitter.emit("  nop");
         return;
@@ -1219,6 +1340,11 @@
         const endLabel = emitter.createLabel("switch_end");
         const sections = Array.isArray(node.sections) ? node.sections : [];
         const sectionLabels = sections.map((unused, index) => emitter.createLabel(`switch_section_${index}`));
+        const hasVlaSave = Number.isFinite(node._vlaSaveSlot);
+        if (hasVlaSave) {
+          emitter.emit(`  sw $sp, ${(node._vlaSaveSlot | 0) * 4}($fp)`);
+          context.vlaSaveSlots.push(node._vlaSaveSlot | 0);
+        }
         if (isWideInteger(node.discriminant?.inferredType)) {
           const [lo, hi] = emitWideExpression(node.discriminant, context);
           const cmpLo = allocReg(context, node);
@@ -1226,7 +1352,9 @@
           sections.forEach((section, index) => {
             if (section.isDefault) return;
             const val = Number(section.caseValue) | 0;
-            const valHi = val < 0 ? -1 : 0;
+            const valHi = Number.isFinite(section.caseHighWord)
+              ? (section.caseHighWord | 0)
+              : (section.caseUnsigned ? 0 : (val < 0 ? -1 : 0));
             const nextLabel = emitter.createLabel("switch_wide_next");
             emitter.emit(`  li ${cmpLo}, ${val}`);
             emitter.emit(`  bne ${lo}, ${cmpLo}, ${nextLabel}`);
@@ -1256,13 +1384,22 @@
         emitter.emit(`  b ${defaultIndex >= 0 ? sectionLabels[defaultIndex] : endLabel}`);
         emitter.emit("  nop");
         const enclosing = context.loopStack[context.loopStack.length - 1] || null;
-        context.loopStack.push({ breakLabel: endLabel, continueLabel: enclosing?.continueLabel ?? null });
+        context.loopStack.push({
+          breakLabel: endLabel,
+          continueLabel: enclosing?.continueLabel ?? null,
+          vlaDepth: context.vlaSaveSlots.length,
+          continueVlaDepth: enclosing?.continueVlaDepth ?? enclosing?.vlaDepth ?? null
+        });
         sections.forEach((section, index) => {
           emitter.emit(`${sectionLabels[index]}:`);
           (section.statements || []).forEach((inner) => emitStatement(inner, context));
         });
         context.loopStack.pop();
         emitter.emit(`${endLabel}:`);
+        if (hasVlaSave) {
+          context.vlaSaveSlots.pop();
+          emitter.emit(`  lw $sp, ${(node._vlaSaveSlot | 0) * 4}($fp)`);
+        }
         return;
       }
       if (node.type === "do_while") {
@@ -1270,7 +1407,7 @@
         const continueLabel = emitter.createLabel("do_cond");
         const endLabel = emitter.createLabel("do_end");
         emitter.emit(`${bodyLabel}:`);
-        context.loopStack.push({ breakLabel: endLabel, continueLabel });
+        context.loopStack.push({ breakLabel: endLabel, continueLabel, vlaDepth: context.vlaSaveSlots.length, continueVlaDepth: context.vlaSaveSlots.length });
         emitStatement(node.body, context);
         context.loopStack.pop();
         emitter.emit(`${continueLabel}:`);
@@ -1290,7 +1427,7 @@
         emitter.emit(`  beq ${condReg}, $zero, ${endLabel}`);
         emitter.emit("  nop");
         freeReg(context, condReg);
-        context.loopStack.push({ breakLabel: endLabel, continueLabel: startLabel });
+        context.loopStack.push({ breakLabel: endLabel, continueLabel: startLabel, vlaDepth: context.vlaSaveSlots.length, continueVlaDepth: context.vlaSaveSlots.length });
         emitStatement(node.body, context);
         context.loopStack.pop();
         emitter.emit(`  b ${startLabel}`);
@@ -1320,7 +1457,7 @@
           emitter.emit("  nop");
           freeReg(context, condReg);
         }
-        context.loopStack.push({ breakLabel: endLabel, continueLabel: updateLabel });
+        context.loopStack.push({ breakLabel: endLabel, continueLabel: updateLabel, vlaDepth: context.vlaSaveSlots.length, continueVlaDepth: context.vlaSaveSlots.length });
         emitStatement(node.body, context);
         context.loopStack.pop();
         emitter.emit(`${updateLabel}:`);
@@ -1336,6 +1473,9 @@
       if (node.type === "break") {
         const loop = context.loopStack[context.loopStack.length - 1];
         if (!loop || !loop.breakLabel) throw createDiagnostic("'break' used outside loop.", node, "codegen");
+        if (Number.isFinite(loop.vlaDepth) && context.vlaSaveSlots.length > loop.vlaDepth) {
+          emitter.emit(`  lw $sp, ${context.vlaSaveSlots[loop.vlaDepth] * 4}($fp)`);
+        }
         emitter.emit(`  b ${loop.breakLabel}`);
         emitter.emit("  nop");
         return;
@@ -1343,6 +1483,10 @@
       if (node.type === "continue") {
         const loop = context.loopStack[context.loopStack.length - 1];
         if (!loop || !loop.continueLabel) throw createDiagnostic("'continue' used outside loop.", node, "codegen");
+        const contDepth = Number.isFinite(loop.continueVlaDepth) ? loop.continueVlaDepth : loop.vlaDepth;
+        if (Number.isFinite(contDepth) && context.vlaSaveSlots.length > contDepth) {
+          emitter.emit(`  lw $sp, ${context.vlaSaveSlots[contDepth] * 4}($fp)`);
+        }
         emitter.emit(`  b ${loop.continueLabel}`);
         emitter.emit("  nop");
         return;
@@ -1642,7 +1786,9 @@
           freeReg(context, savedBoundReg);
         }
       }
-      const indexReg = emitExpression(node.index, context);
+      const indexReg = isWideInteger(node.index?.inferredType)
+        ? emitDiscardedExpression(node.index, context)
+        : emitExpression(node.index, context);
       if (spillBase) {
         addressReg = allocReg(context, node);
         emitter.emit(`  lw ${addressReg}, ${tempSlotOffset(context, spillSlot)}($fp)`);
@@ -1791,6 +1937,16 @@
           emitter.emit(`  sw ${hi}, ${(node.slot || 0) * 4 + 4}($fp)`);
           freeReg(context, lo);
           freeReg(context, hi);
+        } else if (isDoubleType(node.inferredType)) {
+          emitFloatToCop1(node.initializer, context, "double");
+          emitter.emit("  mfc1 $t8, $f0");
+          emitter.emit(`  sw $t8, ${(node.slot || 0) * 4}($fp)`);
+          emitter.emit("  mfc1 $t8, $f1");
+          emitter.emit(`  sw $t8, ${(node.slot || 0) * 4 + 4}($fp)`);
+        } else if (isFloatType(node.inferredType)) {
+          emitFloatToCop1(node.initializer, context, "float");
+          emitter.emit("  mfc1 $t8, $f0");
+          emitter.emit(`  sw $t8, ${(node.slot || 0) * 4}($fp)`);
         } else {
           const valReg = emitExpression(node.initializer, context);
           emitIntegerConversion(valReg, node.inferredType, emitter);
@@ -1934,6 +2090,118 @@
       return emitWideOperation(node.operator, popWide(context, node), right, node.unsignedOperation, node, context);
     }
 
+    function emitCop1DoubleToWide(node, context) {
+      const emitter = context.emitter;
+      const lo = allocReg(context, node);
+      const hi = allocReg(context, node);
+      const bigLabel = emitter.createLabel("dbl2ll_big");
+      const doneLabel = emitter.createLabel("dbl2ll_done");
+      const posLabel = emitter.createLabel("dbl2ll_pos");
+      emitter.emit("  li $t8, 0x41e00000"); // 2^31 high word
+      emitter.emit("  mtc1 $zero, $f2");
+      emitter.emit("  mtc1 $t8, $f3");
+      emitter.emit("  abs.d $f4, $f0");
+      emitter.emit("  c.lt.d $f4, $f2");
+      emitter.emit(`  bc1f ${bigLabel}`);
+      emitter.emit("  nop");
+      emitter.emit("  trunc.w.d $f0, $f0");
+      emitter.emit(`  mfc1 ${lo}, $f0`);
+      emitter.emit(`  sra ${hi}, ${lo}, 31`);
+      emitter.emit(`  b ${doneLabel}`);
+      emitter.emit("  nop");
+      emitter.emit(`${bigLabel}:`);
+      emitter.emit(`  mfc1 ${lo}, $f0`);
+      emitter.emit(`  mfc1 ${hi}, $f1`);
+      emitter.emit(`  srl $t9, ${hi}, 31`);
+      emitter.emit(`  srl $t8, ${hi}, 20`);
+      emitter.emit("  andi $t8, $t8, 0x7ff");
+      emitter.emit("  addiu $t8, $t8, -1075");
+      emitter.emit(`  andi ${hi}, ${hi}, 0x000fffff`);
+      emitter.emit(`  ori ${hi}, ${hi}, 0x00100000`);
+      const shiftLeftLabel = emitter.createLabel("dbl2ll_shl");
+      const shiftDoneLabel = emitter.createLabel("dbl2ll_shd");
+      emitter.emit(`  bgez $t8, ${shiftLeftLabel}`);
+      emitter.emit("  nop");
+      emitter.emit("  subu $t8, $zero, $t8");
+      emitter.emit(`  srlv ${lo}, ${lo}, $t8`);
+      emitter.emit("  li $t8, 32");
+      emitter.emit("  addiu $sp, $sp, -8");
+      emitter.emit("  sw $t9, 0($sp)");
+      emitter.emit("  mfc1 $t9, $f1");
+      emitter.emit("  srl $t9, $t9, 20");
+      emitter.emit("  andi $t9, $t9, 0x7ff");
+      emitter.emit("  addiu $t9, $t9, -1075");
+      emitter.emit("  subu $t9, $zero, $t9");
+      emitter.emit("  subu $t8, $t8, $t9");
+      emitter.emit(`  sllv $t8, ${hi}, $t8`);
+      emitter.emit(`  or ${lo}, ${lo}, $t8`);
+      emitter.emit(`  srlv ${hi}, ${hi}, $t9`);
+      emitter.emit("  lw $t9, 0($sp)");
+      emitter.emit("  addiu $sp, $sp, 8");
+      emitter.emit(`  b ${shiftDoneLabel}`);
+      emitter.emit("  nop");
+      emitter.emit(`${shiftLeftLabel}:`);
+      const shlZeroLabel = emitter.createLabel("dbl2ll_shl0");
+      emitter.emit(`  beq $t8, $zero, ${shlZeroLabel}`);
+      emitter.emit("  nop");
+      emitter.emit(`  sllv ${hi}, ${hi}, $t8`);
+      emitter.emit("  subu $t8, $zero, $t8");
+      emitter.emit(`  srlv $t8, ${lo}, $t8`);
+      emitter.emit(`  or ${hi}, ${hi}, $t8`);
+      emitter.emit("  mfc1 $t8, $f1");
+      emitter.emit("  srl $t8, $t8, 20");
+      emitter.emit("  andi $t8, $t8, 0x7ff");
+      emitter.emit("  addiu $t8, $t8, -1075");
+      emitter.emit(`  sllv ${lo}, ${lo}, $t8`);
+      emitter.emit(`${shlZeroLabel}:`);
+      emitter.emit(`${shiftDoneLabel}:`);
+      emitter.emit(`  beq $t9, $zero, ${posLabel}`);
+      emitter.emit("  nop");
+      emitter.emit(`  sltu $t8, $zero, ${lo}`);
+      emitter.emit(`  subu ${lo}, $zero, ${lo}`);
+      emitter.emit(`  subu ${hi}, $zero, ${hi}`);
+      emitter.emit(`  subu ${hi}, ${hi}, $t8`);
+      emitter.emit(`${posLabel}:`);
+      emitter.emit(`${doneLabel}:`);
+      return [lo, hi];
+    }
+
+    function emitCop1ToInt32(reg, isDbl, targetType, context, node) {
+      const emitter = context.emitter;
+      const emit = line => emitter.emit("  " + line);
+      const suffix = isDbl ? "d" : "s";
+      if (targetType === "unsigned int" || targetType === "unsigned long") {
+        const belowLabel = emitter.createLabel("f2u32_lo");
+        const doneLabel = emitter.createLabel("f2u32_end");
+        const two31Hi = isDbl ? 0x41e00000 : 0x4f000000;
+        emit(`li $t8, ${two31Hi}`);
+        if (isDbl) {
+          emit("mtc1 $zero, $f2");
+          emit("mtc1 $t8, $f3");
+        } else {
+          emit("mtc1 $t8, $f2");
+        }
+        emit(`c.lt.${suffix} $f0, $f2`);
+        emit(`bc1t ${belowLabel}`);
+        emit("nop");
+        emit(`sub.${suffix} $f0, $f0, $f2`);
+        emit(`trunc.w.${suffix} $f0, $f0`);
+        emit(`mfc1 ${reg}, $f0`);
+        emit("lui $t8, 0x8000");
+        emit(`addu ${reg}, ${reg}, $t8`);
+        emit(`b ${doneLabel}`);
+        emit("nop");
+        emitter.emit(`${belowLabel}:`);
+        emit(`trunc.w.${suffix} $f0, $f0`);
+        emit(`mfc1 ${reg}, $f0`);
+        emitter.emit(`${doneLabel}:`);
+        return;
+      }
+      emit(`trunc.w.${suffix} $f0, $f0`);
+      emit(`mfc1 ${reg}, $f0`);
+      emitIntegerConversion(reg, targetType, emitter);
+    }
+
     function emitWideExpression(node, context) {
       const emitter = context.emitter;
       if (!isWideInteger(node.inferredType)) {
@@ -1951,84 +2219,8 @@
         return [low, high];
       }
       if (node.type === "cast" && isFloatType(node.expression?.inferredType)) {
-        const srcType = normalizeTypeName(node.expression.inferredType);
-        const srcSuffix = srcType === "double" ? "d" : "s";
         emitFloatToCop1(node.expression, context, "double");
-        // For values in signed 32-bit range use trunc.w.d; for larger magnitudes decompose IEEE-754 double.
-        const lo = allocReg(context, node);
-        const hi = allocReg(context, node);
-        const bigLabel = emitter.createLabel("dbl2ll_big");
-        const doneLabel = emitter.createLabel("dbl2ll_done");
-        const posLabel = emitter.createLabel("dbl2ll_pos");
-        emitter.emit("  li $t8, 0x41e00000"); // 2^31 high word
-        emitter.emit("  mtc1 $zero, $f2");
-        emitter.emit("  mtc1 $t8, $f3");
-        emitter.emit("  abs.d $f4, $f0");
-        emitter.emit("  c.lt.d $f4, $f2");
-        emitter.emit(`  bc1f ${bigLabel}`);
-        emitter.emit("  nop");
-        emitter.emit("  trunc.w.d $f0, $f0");
-        emitter.emit(`  mfc1 ${lo}, $f0`);
-        emitter.emit(`  sra ${hi}, ${lo}, 31`);
-        emitter.emit(`  b ${doneLabel}`);
-        emitter.emit("  nop");
-        emitter.emit(`${bigLabel}:`);
-        // Extract sign, exponent, mantissa from IEEE-754 double in ($f0, $f1).
-        emitter.emit(`  mfc1 ${lo}, $f0`);
-        emitter.emit(`  mfc1 ${hi}, $f1`);
-        emitter.emit(`  srl $t9, ${hi}, 31`); // sign
-        emitter.emit(`  srl $t8, ${hi}, 20`);
-        emitter.emit("  andi $t8, $t8, 0x7ff"); // biased exp
-        emitter.emit("  addiu $t8, $t8, -1075"); // shift = exp - 1023 - 52
-        emitter.emit(`  andi ${hi}, ${hi}, 0x000fffff`);
-        emitter.emit(`  ori ${hi}, ${hi}, 0x00100000`); // implicit 1 bit
-        const shiftLeftLabel = emitter.createLabel("dbl2ll_shl");
-        const shiftDoneLabel = emitter.createLabel("dbl2ll_shd");
-        emitter.emit(`  bgez $t8, ${shiftLeftLabel}`);
-        emitter.emit("  nop");
-        // Right shift by -$t8 (guaranteed in [1..21] since |x| >= 2^31)
-        emitter.emit("  subu $t8, $zero, $t8");
-        emitter.emit(`  srlv ${lo}, ${lo}, $t8`);
-        emitter.emit("  li $t8, 32");
-        emitter.emit("  addiu $sp, $sp, -8");
-        emitter.emit(`  sw $t9, 0($sp)`);
-        emitter.emit(`  mfc1 $t9, $f1`);
-        emitter.emit("  srl $t9, $t9, 20");
-        emitter.emit("  andi $t9, $t9, 0x7ff");
-        emitter.emit("  addiu $t9, $t9, -1075");
-        emitter.emit("  subu $t9, $zero, $t9");
-        emitter.emit("  subu $t8, $t8, $t9");
-        emitter.emit(`  sllv $t8, ${hi}, $t8`);
-        emitter.emit(`  or ${lo}, ${lo}, $t8`);
-        emitter.emit(`  srlv ${hi}, ${hi}, $t9`);
-        emitter.emit("  lw $t9, 0($sp)");
-        emitter.emit("  addiu $sp, $sp, 8");
-        emitter.emit(`  b ${shiftDoneLabel}`);
-        emitter.emit("  nop");
-        emitter.emit(`${shiftLeftLabel}:`);
-        const shlZeroLabel = emitter.createLabel("dbl2ll_shl0");
-        emitter.emit(`  beq $t8, $zero, ${shlZeroLabel}`);
-        emitter.emit("  nop");
-        emitter.emit(`  sllv ${hi}, ${hi}, $t8`);
-        emitter.emit("  subu $t8, $zero, $t8");
-        emitter.emit(`  srlv $t8, ${lo}, $t8`);
-        emitter.emit(`  or ${hi}, ${hi}, $t8`);
-        emitter.emit(`  mfc1 $t8, $f1`);
-        emitter.emit("  srl $t8, $t8, 20");
-        emitter.emit("  andi $t8, $t8, 0x7ff");
-        emitter.emit("  addiu $t8, $t8, -1075");
-        emitter.emit(`  sllv ${lo}, ${lo}, $t8`);
-        emitter.emit(`${shlZeroLabel}:`);
-        emitter.emit(`${shiftDoneLabel}:`);
-        emitter.emit(`  beq $t9, $zero, ${posLabel}`);
-        emitter.emit("  nop");
-        emitter.emit(`  sltu $t8, $zero, ${lo}`);
-        emitter.emit(`  subu ${lo}, $zero, ${lo}`);
-        emitter.emit(`  subu ${hi}, $zero, ${hi}`);
-        emitter.emit(`  subu ${hi}, ${hi}, $t8`);
-        emitter.emit(`${posLabel}:`);
-        emitter.emit(`${doneLabel}:`);
-        return [lo, hi];
+        return emitCop1DoubleToWide(node, context);
       }
       if (node.type === "cast" || node.type === "scalar_literal") return emitWideExpression(node.expression || node.initializer, context);
       if (node.type === "identifier" || node.type === "index" || node.type === "member" || (node.type === "unary" && node.operator === "*")) {
@@ -2088,6 +2280,63 @@
         return [lo, hi];
       }
       if (node.type === "assign") {
+        const rhsType = normalizeTypeName(node.value?.inferredType || "long long");
+        const lhsType = normalizeTypeName(node.target?.inferredType || node.inferredType || "long long");
+        if (node.operator !== "=" && isFloatType(rhsType)) {
+          const binOp = COMPOUND_ASSIGN_TO_BINARY[node.operator];
+          const fpOp = binOp === "+" ? "add" : binOp === "-" ? "sub" : binOp === "*" ? "mul" : binOp === "/" ? "div" : null;
+          if (!fpOp) {
+            throw createDiagnostic(translateText("Unsupported assignment operator '{assignmentOperator}'.", { assignmentOperator: node.operator }), node, "codegen");
+          }
+          const address = emitLValueAddress(node.target, context);
+          if (node.target.type === "unary") emitAbortIfNull(address, context, node);
+          const oldLo0 = allocReg(context, node);
+          const oldHi0 = allocReg(context, node);
+          emitter.emit(`  lw ${oldLo0}, 0(${address})`);
+          emitter.emit(`  lw ${oldHi0}, 4(${address})`);
+          pushWide(address, null, context);
+          pushWide(oldLo0, oldHi0, context);
+          emitFloatToCop1(node.value, context, "double");
+          emitter.emit("  mov.d $f2, $f0");
+          const [oldLo, oldHi] = popWide(context, node);
+          const isUnsignedWide = lhsType.startsWith("unsigned");
+          emitter.emit(`  mtc1 ${oldHi}, $f0`);
+          emitter.emit("  cvt.d.w $f0, $f0");
+          if (isUnsignedWide) {
+            const hOk = emitter.createLabel("u64ch_ok");
+            emitter.emit(`  bgez ${oldHi}, ${hOk}`);
+            emitter.emit("  nop");
+            emitter.emit("  li $t8, 0x41f00000");
+            emitter.emit("  mtc1 $zero, $f4");
+            emitter.emit("  mtc1 $t8, $f5");
+            emitter.emit("  add.d $f0, $f0, $f4");
+            emitter.emit(`${hOk}:`);
+          }
+          emitter.emit("  li $t8, 0x41f00000");
+          emitter.emit("  mtc1 $zero, $f4");
+          emitter.emit("  mtc1 $t8, $f5");
+          emitter.emit("  mul.d $f0, $f0, $f4");
+          emitter.emit(`  mtc1 ${oldLo}, $f4`);
+          emitter.emit("  cvt.d.w $f4, $f4");
+          const lOk = emitter.createLabel("u64cl_ok");
+          emitter.emit(`  bgez ${oldLo}, ${lOk}`);
+          emitter.emit("  nop");
+          emitter.emit("  li $t8, 0x41f00000");
+          emitter.emit("  mtc1 $zero, $f6");
+          emitter.emit("  mtc1 $t8, $f7");
+          emitter.emit("  add.d $f4, $f4, $f6");
+          emitter.emit(`${lOk}:`);
+          emitter.emit("  add.d $f0, $f0, $f4");
+          freeReg(context, oldLo);
+          freeReg(context, oldHi);
+          emitter.emit(`  ${fpOp}.d $f0, $f0, $f2`);
+          const result = emitCop1DoubleToWide(node, context);
+          const [dest] = popWide(context, node, true);
+          emitter.emit(`  sw ${result[0]}, 0(${dest})`);
+          emitter.emit(`  sw ${result[1]}, 4(${dest})`);
+          freeReg(context, dest);
+          return result;
+        }
         const address = emitLValueAddress(node.target, context);
         if (node.target.type === "unary") emitAbortIfNull(address, context, node);
         pushWide(address, null, context);
@@ -2118,6 +2367,32 @@
         emitter.emit(`  lw ${cursor}, 0(${cursor})`);
         freeReg(context, address);
         return [cursor, hi];
+      }
+      if (node.type === "call" && node.callee === "contract_result") {
+        const lo = allocReg(context, node);
+        const hi = allocReg(context, node);
+        if (context.contractResultSlot != null) {
+          const base = (context.contractResultSlot | 0) * 4;
+          emitter.emit(`  lw ${lo}, ${base}($fp)`);
+          emitter.emit(`  lw ${hi}, ${base + 4}($fp)`);
+        } else {
+          emitter.emit(`  move ${lo}, $v0`);
+          emitter.emit(`  move ${hi}, $v1`);
+        }
+        return [lo, hi];
+      }
+      if (node.type === "call" && node.callee === "contract_old") {
+        const lo = allocReg(context, node);
+        const hi = allocReg(context, node);
+        if (Number.isFinite(node.contractOldCapture?.slot)) {
+          const base = (node.contractOldCapture.slot | 0) * 4;
+          emitter.emit(`  lw ${lo}, ${base}($fp)`);
+          emitter.emit(`  lw ${hi}, ${base + 4}($fp)`);
+        } else {
+          emitter.emit(`  move ${lo}, $zero`);
+          emitter.emit(`  move ${hi}, $zero`);
+        }
+        return [lo, hi];
       }
       if (node.type === "call" && isWideInteger(node.inferredType)) {
         emitWideCall(node, context);
@@ -2310,20 +2585,61 @@
         const destIsDbl = destType === "double";
         const addr = emitLValueAddress(node.target, context);
         if (node.target.type === "unary") emitAbortIfNull(addr, context, node);
-        emit("addiu $sp, $sp, -8");
-        emit(`sw ${addr}, 0($sp)`);
-        freeReg(context, addr);
         if (node.operator === "=") {
+          emit("addiu $sp, $sp, -8");
+          emit(`sw ${addr}, 0($sp)`);
+          freeReg(context, addr);
           emitFloatToCop1(node.value, context, destType);
-        } else {
-          const binOp = COMPOUND_ASSIGN_TO_BINARY[node.operator];
-          const synth = { type: "binary", operator: binOp, left: node.target, right: node.value,
-            floatOperationType: usualArithmeticTypeForCodegen(destType, node.value?.inferredType), inferredType: destType, line: node.line, column: node.column };
-          emitFloatToCop1(synth, context, destType);
+          const dest = allocReg(context, node);
+          emit(`lw ${dest}, 0($sp)`);
+          emit("addiu $sp, $sp, 8");
+          emit("mfc1 $t8, $f0");
+          emit(`sw $t8, 0(${dest})`);
+          if (destIsDbl) {
+            emit("mfc1 $t8, $f1");
+            emit(`sw $t8, 4(${dest})`);
+          }
+          freeReg(context, dest);
+          convertCop1(destType);
+          return;
+        }
+        // Compound float/double assignment: read the old LHS value from the already
+        // computed address into stack storage so side effects run once and calls in RHS
+        // cannot clobber the saved operand.
+        const opType = usualArithmeticTypeForCodegen(destType, node.value?.inferredType);
+        const opIsDbl = opType === "double";
+        const binOp = COMPOUND_ASSIGN_TO_BINARY[node.operator];
+        emit("addiu $sp, $sp, -16");
+        emit(`sw ${addr}, 0($sp)`);
+        emit(`lw $t8, 0(${addr})`);
+        emit("sw $t8, 8($sp)");
+        if (destIsDbl) {
+          emit(`lw $t8, 4(${addr})`);
+          emit("sw $t8, 12($sp)");
+        }
+        freeReg(context, addr);
+        emitFloatToCop1(node.value, context, opType);
+        emit(opIsDbl ? "mov.d $f2, $f0" : "mov.s $f2, $f0");
+        emit("lw $t8, 8($sp)");
+        emit("mtc1 $t8, $f0");
+        if (destIsDbl) {
+          emit("lw $t8, 12($sp)");
+          emit("mtc1 $t8, $f1");
+        }
+        if (destType !== opType) {
+          emit(opIsDbl ? "cvt.d.s $f0, $f0" : "cvt.s.d $f0, $f0");
+        }
+        const fpOp = binOp === "+" ? "add" : binOp === "-" ? "sub" : binOp === "*" ? "mul" : binOp === "/" ? "div" : null;
+        if (!fpOp) {
+          throw createDiagnostic(translateText("Unsupported assignment operator '{assignmentOperator}'.", { assignmentOperator: node.operator }), node, "codegen");
+        }
+        emit(`${fpOp}.${opIsDbl ? "d" : "s"} $f0, $f0, $f2`);
+        if (opType !== destType) {
+          emit(destIsDbl ? "cvt.d.s $f0, $f0" : "cvt.s.d $f0, $f0");
         }
         const dest = allocReg(context, node);
         emit(`lw ${dest}, 0($sp)`);
-        emit("addiu $sp, $sp, 8");
+        emit("addiu $sp, $sp, 16");
         emit("mfc1 $t8, $f0");
         emit(`sw $t8, 0(${dest})`);
         if (destIsDbl) {
@@ -2356,6 +2672,35 @@
       }
 
       if (node.type === "call") {
+        if (node.callee === "contract_result") {
+          const base = context.contractResultSlot != null ? (context.contractResultSlot | 0) * 4 : null;
+          if (base != null) {
+            emit(`lw $t8, ${base}($fp)`);
+            emit("mtc1 $t8, $f0");
+            if (isDoubleType(nodeType)) {
+              emit(`lw $t8, ${base + 4}($fp)`);
+              emit("mtc1 $t8, $f1");
+            }
+          } else {
+            emit("mtc1 $v0, $f0");
+            if (isDoubleType(nodeType)) emit("mtc1 $v1, $f1");
+          }
+          convertCop1(nodeType);
+          return;
+        }
+        if (node.callee === "contract_old") {
+          if (Number.isFinite(node.contractOldCapture?.slot)) {
+            const base = (node.contractOldCapture.slot | 0) * 4;
+            emit(`lw $t8, ${base}($fp)`);
+            emit("mtc1 $t8, $f0");
+            if (isDoubleType(nodeType)) {
+              emit(`lw $t8, ${base + 4}($fp)`);
+              emit("mtc1 $t8, $f1");
+            }
+          }
+          convertCop1(nodeType);
+          return;
+        }
         if (node.signature?.intrinsic) {
           if (node.callee === "read_float") {
             emit("li $v0, 6");
@@ -2483,10 +2828,8 @@
         return emitFloatComparison("!=", node, { type: "float_literal", value: 0, floatType: srcType, lowWord: 0, highWord: 0, inferredType: srcType }, context, node);
       }
       emitFloatToCop1(node, context, srcType);
-      emit(`trunc.w.${suffix} $f0, $f0`);
       const reg = allocReg(context, node);
-      emit(`mfc1 ${reg}, $f0`);
-      emitIntegerConversion(reg, targetType, emitter);
+      emitCop1ToInt32(reg, isDbl, targetType, context, node);
       return reg;
     }
 
@@ -2576,7 +2919,14 @@
       if (node.type === "sizeof") {
         const sizeReg = allocReg(context, node);
         if (Number.isFinite(node.vlaLengthSlot)) {
-          context.emitter.emit(`  lw ${sizeReg}, ${(node.vlaLengthSlot | 0) * 4}($fp)`);
+          const dimSlots = Array.isArray(node.vlaDimSlots) && node.vlaDimSlots.length
+            ? node.vlaDimSlots
+            : [node.vlaLengthSlot];
+          context.emitter.emit(`  lw ${sizeReg}, ${(dimSlots[0] | 0) * 4}($fp)`);
+          for (let d = 1; d < dimSlots.length; d += 1) {
+            context.emitter.emit(`  lw $t8, ${(dimSlots[d] | 0) * 4}($fp)`);
+            context.emitter.emit(`  mul ${sizeReg}, ${sizeReg}, $t8`);
+          }
           const elemBytes = Math.max(1, node.vlaElementBytes | 0);
           if (elemBytes === 4) context.emitter.emit(`  sll ${sizeReg}, ${sizeReg}, 2`);
           else if (elemBytes !== 1) {
@@ -2851,7 +3201,7 @@
           freeReg(context, valueReg);
           return resultReg;
         }
-        if (node.target?.type === "index" || node.target?.type === "member" || (node.target?.type === "unary" && node.target.operator === "*")) {
+        if (node.target?.type === "index" || node.target?.type === "member" || node.target?.type === "scalar_literal" || (node.target?.type === "unary" && node.target.operator === "*")) {
           const addressReg = emitLValueAddress(node.target, context);
           if (node.target.type === "unary") emitAbortIfNull(addressReg, context, node, "upd_ptr_ok");
           const tempSlot = acquireTempSlot(context, node);
@@ -2896,6 +3246,106 @@
         }
         const assignmentOperator = String(node.operator || "=");
         const compoundBinaryOperator = COMPOUND_ASSIGN_TO_BINARY[assignmentOperator];
+        if (compoundBinaryOperator && !node.pointerArithmeticBytes) {
+          const rhsType = normalizeTypeName(node.value?.inferredType || "int");
+          const lhsType = normalizeTypeName(node.target?.inferredType || node.inferredType || "int");
+          if (isFloatType(rhsType)) {
+            const fpOp = compoundBinaryOperator === "+" ? "add"
+              : compoundBinaryOperator === "-" ? "sub"
+                : compoundBinaryOperator === "*" ? "mul"
+                  : compoundBinaryOperator === "/" ? "div" : null;
+            if (!fpOp) {
+              throw createDiagnostic(translateText("Unsupported assignment operator '{assignmentOperator}'.", { assignmentOperator }), node, "codegen");
+            }
+            const opIsDbl = isDoubleType(rhsType);
+            const opType = opIsDbl ? "double" : "float";
+            const suffix = opIsDbl ? "d" : "s";
+            const addressReg = emitLValueAddress(node.target, context);
+            if (node.target.type === "unary") emitAbortIfNull(addressReg, context, node, "assign_ptr_ok");
+            const addrSlot = acquireTempSlot(context, node);
+            emitter.emit(`  sw ${addressReg}, ${tempSlotOffset(context, addrSlot)}($fp)`);
+            emitLoadFromAddress(addressReg, addressReg, node.target, emitter);
+            const oldSlot = acquireTempSlot(context, node);
+            emitter.emit(`  sw ${addressReg}, ${tempSlotOffset(context, oldSlot)}($fp)`);
+            freeReg(context, addressReg);
+
+            emitFloatToCop1(node.value, context, opType);
+            emitter.emit(opIsDbl ? "  mov.d $f2, $f0" : "  mov.s $f2, $f0");
+            emitter.emit(`  lw $t8, ${tempSlotOffset(context, oldSlot)}($fp)`);
+            releaseTempSlot(context);
+            emitter.emit("  mtc1 $t8, $f0");
+            emitter.emit(`  cvt.${suffix}.w $f0, $f0`);
+            if (lhsType.startsWith("unsigned")) {
+              const ok = emitter.createLabel("u32_cassign_ok");
+              emitter.emit(`  bgez $t8, ${ok}`);
+              emitter.emit("  nop");
+              emitter.emit(`  li $t8, ${opIsDbl ? 0x41f00000 : 0x4f800000}`);
+              if (opIsDbl) {
+                emitter.emit("  mtc1 $zero, $f4");
+                emitter.emit("  mtc1 $t8, $f5");
+                emitter.emit("  add.d $f0, $f0, $f4");
+              } else {
+                emitter.emit("  mtc1 $t8, $f4");
+                emitter.emit("  add.s $f0, $f0, $f4");
+              }
+              emitter.emit(`${ok}:`);
+            }
+            emitter.emit(`  ${fpOp}.${suffix} $f0, $f0, $f2`);
+            const resultReg = allocReg(context, node);
+            if (lhsType === "bool") {
+              const trueLabel = emitter.createLabel("bool_cassign_t");
+              const endLabel = emitter.createLabel("bool_cassign_e");
+              emitter.emit("  mtc1 $zero, $f2");
+              if (opIsDbl) emitter.emit("  mtc1 $zero, $f3");
+              emitter.emit(`  c.eq.${suffix} $f0, $f2`);
+              emitter.emit(`  bc1f ${trueLabel}`);
+              emitter.emit("  nop");
+              emitter.emit(`  move ${resultReg}, $zero`);
+              emitter.emit(`  b ${endLabel}`);
+              emitter.emit("  nop");
+              emitter.emit(`${trueLabel}:`);
+              emitter.emit(`  li ${resultReg}, 1`);
+              emitter.emit(`${endLabel}:`);
+            } else {
+              emitCop1ToInt32(resultReg, opIsDbl, node.resultConversion || lhsType, context, node);
+            }
+            const restoredAddressReg = allocReg(context, node);
+            emitter.emit(`  lw ${restoredAddressReg}, ${tempSlotOffset(context, addrSlot)}($fp)`);
+            releaseTempSlot(context);
+            emitStoreToAddress(resultReg, restoredAddressReg, node.target.memoryAccessBytes || 4, emitter, node.target.bitField);
+            freeReg(context, restoredAddressReg);
+            return resultReg;
+          }
+          if (isWideInteger(rhsType) && compoundBinaryOperator !== "<<" && compoundBinaryOperator !== ">>") {
+            const addressReg = emitLValueAddress(node.target, context);
+            if (node.target.type === "unary") emitAbortIfNull(addressReg, context, node, "assign_ptr_ok");
+            const addrSlot = acquireTempSlot(context, node);
+            emitter.emit(`  sw ${addressReg}, ${tempSlotOffset(context, addrSlot)}($fp)`);
+            emitLoadFromAddress(addressReg, addressReg, node.target, emitter);
+            const oldSlot = acquireTempSlot(context, node);
+            emitter.emit(`  sw ${addressReg}, ${tempSlotOffset(context, oldSlot)}($fp)`);
+            freeReg(context, addressReg);
+
+            const right = emitWideExpression(node.value, context);
+            const oldLo = allocReg(context, node);
+            const oldHi = allocReg(context, node);
+            emitter.emit(`  lw ${oldLo}, ${tempSlotOffset(context, oldSlot)}($fp)`);
+            releaseTempSlot(context);
+            emitter.emit(lhsType.startsWith("unsigned") ? `  move ${oldHi}, $zero` : `  sra ${oldHi}, ${oldLo}, 31`);
+            const [resLo, resHi] = emitWideOperation(compoundBinaryOperator, [oldLo, oldHi], right, node.unsignedOperation, node, context);
+            if (node.resultConversion === "bool") {
+              emitter.emit(`  or ${resLo}, ${resLo}, ${resHi}`);
+            }
+            freeReg(context, resHi);
+            emitIntegerConversion(resLo, node.resultConversion, emitter);
+            const restoredAddressReg = allocReg(context, node);
+            emitter.emit(`  lw ${restoredAddressReg}, ${tempSlotOffset(context, addrSlot)}($fp)`);
+            releaseTempSlot(context);
+            emitStoreToAddress(resLo, restoredAddressReg, node.target.memoryAccessBytes || 4, emitter, node.target.bitField);
+            freeReg(context, restoredAddressReg);
+            return resLo;
+          }
+        }
         const emitCompoundResult = (resultReg, rightReg) => {
           if (Number.isFinite(node.pointerArithmeticBytes) && (node.pointerArithmeticBytes | 0) > 1) {
             const strideBytes = node.pointerArithmeticBytes | 0;
@@ -2932,6 +3382,12 @@
           releaseTempSlot(context);
           emitStoreToAddress(resultReg, restoredAddressReg, accessBytes, emitter, node.target.bitField);
           freeReg(context, restoredAddressReg);
+          const compoundBound = pointerBound(node.target);
+          if (compoundBound?.optional) {
+            emitter.emit("  li $t8, -1");
+            if (compoundBound.label) emitter.emit(`  sw $t8, ${compoundBound.label}`);
+            else emitter.emit(`  sw $t8, ${compoundBound.slot * 4}($fp)`);
+          }
           return resultReg;
         }
         if (node.target?.type === "identifier") {
@@ -2952,6 +3408,12 @@
               freeReg(context, rightReg);
               emitStoreToAddress(resultReg, addressReg, node.target.memoryAccessBytes || 4, emitter);
               freeReg(context, addressReg);
+              const compoundBound = pointerBound(node.target);
+              if (compoundBound?.optional) {
+                emitter.emit("  li $t8, -1");
+                if (compoundBound.label) emitter.emit(`  sw $t8, ${compoundBound.label}`);
+                else emitter.emit(`  sw $t8, ${compoundBound.slot * 4}($fp)`);
+              }
               return resultReg;
             }
             const offset = (node.target.slot || 0) * 4;
@@ -2960,6 +3422,12 @@
             const rightReg = emitExpression(node.value, context);
             emitCompoundResult(resultReg, rightReg);
             freeReg(context, rightReg);
+            const compoundBound = pointerBound(node.target);
+            if (compoundBound?.optional) {
+              emitter.emit("  li $t8, -1");
+              if (compoundBound.label) emitter.emit(`  sw $t8, ${compoundBound.label}`);
+              else emitter.emit(`  sw $t8, ${compoundBound.slot * 4}($fp)`);
+            }
           }
 
           if (node.target.storage === "global") {
@@ -2973,7 +3441,7 @@
           }
           return resultReg;
         }
-        if (node.target?.type === "index" || node.target?.type === "member" || (node.target?.type === "unary" && node.target.operator === "*")) {
+        if (node.target?.type === "index" || node.target?.type === "member" || node.target?.type === "scalar_literal" || (node.target?.type === "unary" && node.target.operator === "*")) {
           const addressReg = emitLValueAddress(node.target, context);
           if (node.target.type === "unary") emitAbortIfNull(addressReg, context, node, "assign_ptr_ok");
           const tempSlot = acquireTempSlot(context, node);
@@ -3028,33 +3496,33 @@
       if (node.operator === "&&") {
         emitter.emit(`  beq ${resultReg}, $zero, ${falseLabel}`);
         emitter.emit("  nop");
+        freeReg(context, resultReg);
         const rightReg = emitConditionValue(node.right, context);
         emitter.emit(`  beq ${rightReg}, $zero, ${falseLabel}`);
         emitter.emit("  nop");
         emitter.emit(`${trueLabel}:`);
-        emitter.emit(`  li ${resultReg}, 1`);
+        emitter.emit(`  li ${rightReg}, 1`);
         emitter.emit(`  b ${endLabel}`);
         emitter.emit("  nop");
         emitter.emit(`${falseLabel}:`);
-        emitter.emit(`  move ${resultReg}, $zero`);
+        emitter.emit(`  move ${rightReg}, $zero`);
         emitter.emit(`${endLabel}:`);
-        freeReg(context, rightReg);
+        return rightReg;
       } else {
         emitter.emit(`  bne ${resultReg}, $zero, ${trueLabel}`);
         emitter.emit("  nop");
+        freeReg(context, resultReg);
         const rightReg = emitConditionValue(node.right, context);
         emitter.emit(`  bne ${rightReg}, $zero, ${trueLabel}`);
         emitter.emit("  nop");
-        emitter.emit(`  move ${resultReg}, $zero`);
+        emitter.emit(`  move ${rightReg}, $zero`);
         emitter.emit(`  b ${endLabel}`);
         emitter.emit("  nop");
         emitter.emit(`${trueLabel}:`);
-        emitter.emit(`  li ${resultReg}, 1`);
+        emitter.emit(`  li ${rightReg}, 1`);
         emitter.emit(`${endLabel}:`);
-        freeReg(context, rightReg);
+        return rightReg;
       }
-
-      return resultReg;
     }
 
     function emitIntegerConversion(reg, targetType, emitter) {
@@ -3212,7 +3680,14 @@
     // spanning $a3 and the stack remains contiguous in memory.
     function emitRecordCall(node, context) {
       const emitter = context.emitter;
-      const areaBytes = alignTo(Math.max(4, node.argumentWords) * 4, 8);
+      const recParamTypes = Array.isArray(node.wideParamTypes) ? node.wideParamTypes : [];
+      const totalWords = node.args.reduce((sum, arg, i) => {
+        const record = node.recordArguments[i];
+        if (record) return sum + alignTo(record.sizeBytes, 4) / 4;
+        const paramType = normalizeTypeName(recParamTypes[i] || arg?.inferredType || "int");
+        return sum + (isWideInteger(paramType) || isDoubleType(paramType) ? 2 : 1);
+      }, Number.isFinite(node.recordResultSlot) ? 1 : 0);
+      const areaBytes = alignTo(Math.max(4, totalWords) * 4, 8);
       emitAddressOffset(emitter, "$sp", "$sp", -areaBytes);
       let offset = 0;
       if (Number.isFinite(node.recordResultSlot)) {
@@ -3222,7 +3697,8 @@
       }
       node.args.forEach((arg, i) => {
         const record = node.recordArguments[i];
-        if (!record && isWideInteger(arg?.inferredType)) {
+        const paramType = normalizeTypeName(recParamTypes[i] || arg?.inferredType || "int");
+        if (!record && isWideInteger(paramType)) {
           const [lo, hi] = emitWideExpression(arg, context);
           emitter.emit(`  sw ${lo}, ${offset}($sp)`);
           emitter.emit(`  sw ${hi}, ${offset + 4}($sp)`);
@@ -3231,13 +3707,20 @@
           offset += 8;
           return;
         }
-        if (!record && isDoubleType(arg?.inferredType)) {
+        if (!record && isDoubleType(paramType)) {
           emitFloatToCop1(arg, context, "double");
           emitter.emit("  mfc1 $t8, $f0");
           emitter.emit(`  sw $t8, ${offset}($sp)`);
           emitter.emit("  mfc1 $t8, $f1");
           emitter.emit(`  sw $t8, ${offset + 4}($sp)`);
           offset += 8;
+          return;
+        }
+        if (!record && isFloatType(paramType)) {
+          emitFloatToCop1(arg, context, "float");
+          emitter.emit("  mfc1 $t8, $f0");
+          emitter.emit(`  sw $t8, ${offset}($sp)`);
+          offset += 4;
           return;
         }
         const reg = emitExpression(arg, context);
@@ -3253,7 +3736,7 @@
         freeReg(context, reg);
       });
       const callee = node.callIndirect ? emitExpression(node.indirectCallee, context) : null;
-      for (let i = 0; i < Math.min(node.argumentWords, 4); i++) emitter.emit(`  lw $a${i}, ${i * 4}($sp)`);
+      for (let i = 0; i < Math.min(totalWords, 4); i++) emitter.emit(`  lw $a${i}, ${i * 4}($sp)`);
       emitter.emit(callee ? `  jalr ${callee}` : `  jal ${node.callee}`);
       emitter.emit("  nop");
       freeReg(context, callee);
@@ -3289,14 +3772,20 @@
           emitter.emit(`  sw ${ptrReg}, ${offset}($sp)`);
           const shape = normalizeArrayShape(arg?.arrayShape || arg?.remainingShape, []);
           const knownBound = arg?.type === "index" && shape[0] > 0 ? shape[0] : arg?.boundLength;
-          if (Number.isFinite(knownBound) && knownBound > 0) {
+          if (Number.isFinite(knownBound) && knownBound >= 0) {
             emitter.emit(`  li $t8, ${knownBound | 0}`);
             emitter.emit(`  sw $t8, ${offset + 4}($sp)`);
           } else if (Number.isFinite(arg?.boundSlot)) {
             emitter.emit(`  lw $t8, ${(arg.boundSlot | 0) * 4}($fp)`);
             emitter.emit(`  sw $t8, ${offset + 4}($sp)`);
-          } else {
+          } else if (arg?.symbolKind === "pointer" && !arg?.asArrayReference) {
             emitter.emit(`  sw $zero, ${offset + 4}($sp)`);
+          } else if (shape[0] >= 0) {
+            emitter.emit(`  li $t8, ${shape[0] | 0}`);
+            emitter.emit(`  sw $t8, ${offset + 4}($sp)`);
+          } else {
+            emitter.emit(`  lw $t8, -4(${ptrReg})`);
+            emitter.emit(`  sw $t8, ${offset + 4}($sp)`);
           }
           freeReg(context, ptrReg);
           offset += 8;

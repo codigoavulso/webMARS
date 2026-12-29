@@ -143,7 +143,7 @@
   }
 
   function setLanguage(language) {
-    const key = normalizeLanguage(language);
+    const key = matchSupportedLanguage(language) || normalizeLanguage(language);
     if (!key) return false;
     const changed = state.currentLanguage !== key;
     state.currentLanguage = key;

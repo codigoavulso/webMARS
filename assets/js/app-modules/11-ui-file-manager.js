@@ -1762,6 +1762,37 @@
           if (hit && openMenuFor(hit.node, contextMenuPosition(event, hit.row))) event.preventDefault();
           return;
         }
+        if ((event.ctrlKey || event.metaKey) && String(event.key || "").toLowerCase() === "a" && features.checkboxes) {
+          event.preventDefault();
+          const selectable = visibleRows
+            .map((row) => getEntry(row.dataset.treeNodeKey || "")?.node)
+            .filter((item) => item && item.readOnly !== true && item.checkboxDisabled !== true);
+          if (selectable.length) {
+            if (typeof config.onSelectAll === "function") {
+              callback("onSelectAll", selectable);
+            } else {
+              selectable.forEach((item) => callback("onCheck", item, true));
+            }
+            render();
+          }
+          return;
+        }
+        if ((event.ctrlKey || event.metaKey) && String(event.key || "").toLowerCase() === "d") {
+          syncFocusRow();
+          const current = getEntry(state.focusKey)?.node;
+          if (current && current.readOnly !== true && (current.type === "file" || current.type === "project")) {
+            event.preventDefault();
+            callback("onAction", "duplicate", current);
+          }
+          return;
+        }
+        if (event.key === "Escape" && features.checkboxes) {
+          if (typeof config.onClearSelection === "function") {
+            callback("onClearSelection");
+            render();
+          }
+          return;
+        }
         const keys = ["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "Enter", "Home", "End", "F2", "Delete", " "];
         if (!keys.includes(event.key)) return;
         syncFocusRow();
@@ -1785,9 +1816,24 @@
         if (event.key === "End") return move(visibleRows.length - 1);
         if (!currentEntry) return;
         const node = currentEntry.node;
-        if (event.key === "Enter" || event.key === " ") return activate(node);
-        if (event.key === "F2") return callback("onAction", "rename", node);
-        if (event.key === "Delete") return callback("onAction", "delete", node);
+        if (event.key === " ") {
+          if (features.checkboxes && node.readOnly !== true && node.checkboxDisabled !== true) {
+            const checked = callback("isChecked", node) === true;
+            callback("onCheck", node, !checked);
+            render();
+            return;
+          }
+          return activate(node);
+        }
+        if (event.key === "Enter") return activate(node);
+        if (event.key === "F2") {
+          if (node.readOnly !== true) return callback("onAction", "rename", node);
+          return;
+        }
+        if (event.key === "Delete") {
+          if (node.readOnly !== true) return callback("onAction", "delete", node);
+          return;
+        }
         if (event.key === "ArrowRight") {
           if (isFolderType(node.type) && !isExpanded(node)) {
             callback("onToggle", node);

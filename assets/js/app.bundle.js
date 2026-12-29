@@ -11,7 +11,8 @@
     importSettled = true;
     if (timer !== undefined) window.clearTimeout(timer);
     console.error("[mars-web] Could not load the startup module.", error);
-    const detail = { ok: false, failedModule: path };
+    const reason = /timed out/i.test(String(error?.message || "")) ? "timeout" : "module_import";
+    const detail = { ok: false, failedModule: path, stage: "pre_bundle", reason };
     window.dispatchEvent(new CustomEvent("webmars:startup-failed", { detail }));
     window.dispatchEvent(new CustomEvent("webmars:scripts-loaded", { detail }));
   }

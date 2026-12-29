@@ -14,7 +14,8 @@
   <table>
     <tr><th>Hồ sơ</th><th>Mục đích</th></tr>
     <tr><td><code>C0-S0</code> để <code>C0-S4</code></td><td>Các tập hợp con giảng dạy tích lũy, tiến triển từ biểu thức và luồng điều khiển đến các hàm, mảng, con trỏ, cấu trúc, typedef, hợp đồng và thư viện.</td></tr>
-    <tr><td><code>C1-NATIVE</code></td><td>Cấu hình mặc định, có khả năng nhất: địa chỉ byte <code>char</code>/<code>char *</code>, chuỗi gốc, <code>argc/argv</code>, con trỏ hàm và <code>void *</code>.</td></tr>
+    <tr><td><code>C1-NATIVE</code></td><td>Cấu hình mở rộng giảng dạy đầy đủ: <code>char</code>/<code>char *</code> địa chỉ byte, chuỗi gốc, <code>argc/argv</code>, con trỏ hàm và <code>void *</code>.</td></tr>
+    <tr><td><code>C99</code></td><td>Cấu hình mặc định: mở rộng <code>C1-NATIVE</code> với các tính năng C99 bổ sung (gồm <code>&lt;stdarg.h&gt;</code>, hàm variadic cùng khai báo và biểu thức mở rộng).</td></tr>
   </table>
   <p>Nếu một nguồn yêu cầu cấu hình cao hơn, quá trình biên dịch sẽ phát ra một cấu hình tập trung <code>MC_SUBSET_MISMATCH</code> chẩn đoán hơn là một loạt các lỗi thứ cấp.</p>
 
@@ -22,7 +23,7 @@
   <ol class="steps">
     <li>Chọn cấu hình mong muốn và các tùy chọn đầu ra trong <b>Cài đặt → tùy chọn Mini-C</b>.</li>
     <li>Mở một hoặc nhiều <code>.c</code> các tập tin trong cùng một dự án.</li>
-    <li>chọn <b>Chạy → Biên dịch C0</b> hoặc nhấn <kbd>F4</kbd>.</li>
+    <li>chọn <b>Chạy → Biên dịch</b> hoặc nhấn <kbd>F4</kbd>.</li>
     <li>Xem lại chẩn đoán và tạo tập hợp MIPS. Lắp ráp và chạy chương trình được tạo bình thường.</li>
   </ol>
 
@@ -30,7 +31,7 @@
   <ul>
     <li>Sử dụng đối số <code>$a0</code>–<code>$a3</code>, các đối số bổ sung sẽ sử dụng ngăn xếp và các giá trị trả về sẽ sử dụng <code>$v0</code> (và <code>$v1</code> khi thích hợp).</li>
     <li>Các thanh ghi và khung ngăn xếp được lưu bằng callee tuân theo MIPS o32 kỳ vọng.</li>
-    <li><code>main(void)</code> và, trong C1-NATIVE, <code>main(int argc, char **argv)</code> được hỗ trợ.</li>
+    <li><code>main(void)</code> và, trong C1-NATIVE/C99, <code>main(int argc, char **argv)</code> được hỗ trợ.</li>
     <li>Đối với các đối số chương trình webMARS, <code>argv[0]</code> là mã thông báo đầu tiên do người dùng cung cấp; không có mục nhập tên thực thi tự động.</li>
   </ul>
 

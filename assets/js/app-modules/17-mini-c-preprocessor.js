@@ -2,7 +2,7 @@
 (function registerMiniCPreprocessor(root) {
   const registry = root.WebMarsModules || (root.WebMarsModules = {});
   const identifier = /^[A-Za-z_][A-Za-z_0-9]*$/;
-  const ppToken = /L?"(?:\\.|[^"\\])*"?|L?'(?:\\.|[^'\\])*'?|[A-Za-z_]\w*|(?:\d|\.\d)(?:[eEpP][+-]|[\w.])*|>>=|<<=|\.\.\.|##|\+\+|--|->|&&|\|\||<<|>>|[=!<>+\-*/%&|^]=|[^\s]/g;
+  const ppToken = /L?"(?:\\.|[^"\\])*"?|L?'(?:\\.|[^'\\])*'?|[A-Za-z_]\w*|(?:\d|\.\d)(?:[eEpP][+-]|[\w.])*|>>=|<<=|\.\.\.|%:%:|%:|<:(?!:(?!:|>))|:>|<%|%>|##|\+\+|--|->|&&|\|\||<<|>>|[=!<>+\-*/%&|^]=|[^\s]/g;
   const tokenLimit = 200000;
 
   // Keep original trivia for source output, including Mini-C contract comments.
@@ -157,23 +157,25 @@
           replacement.push({ value: part.value, line: token.line, sourceLine: token.sourceLine, generated: true, spaceBefore,
             hidden: part.hidden ? new Set([...hidden, ...part.hidden]) : hidden });
         }
+        const isPasteOp = (value) => value === "##" || (c99 && value === "%:%:");
+        const isStringizeOp = (value) => value === "#" || (c99 && value === "%:");
         let paste = false;
         for (let i = 0; i < macro.body.length; i++) {
           const part = macro.body[i];
-          if (part.value === "##") { paste = true; continue; }
+          if (isPasteOp(part.value)) { paste = true; continue; }
           let items;
-          if (macro.params && part.value === "#") {
+          if (macro.params && isStringizeOp(part.value)) {
             items = [{ value: stringify(argumentsByName.get(macro.body[++i].value)) }];
           } else if (argumentsByName.has(part.value)) {
             const raw = argumentsByName.get(part.value);
-            if (paste || macro.body[i + 1]?.value === "##") items = raw;
+            if (paste || isPasteOp(macro.body[i + 1]?.value)) items = raw;
             else {
               if (!expandedArgs.has(part.value)) expandedArgs.set(part.value, compact(expand(raw, file, depth + 1)));
               items = expandedArgs.get(part.value);
             }
           } else items = [part];
           // An empty operand acts as a placemarker until all adjacent pastes finish.
-          if (!items.length && (paste || macro.body[i + 1]?.value === "##")) items = [{ value: "" }];
+          if (!items.length && (paste || isPasteOp(macro.body[i + 1]?.value))) items = [{ value: "" }];
           for (let j = 0; j < items.length; j++) {
             const item = items[j];
             if (j === 0 && paste) {
@@ -225,11 +227,13 @@
       if (!variadic && replacement.some(item => item.value === "__VA_ARGS__")) {
         throw Error("__VA_ARGS__ can only appear in the expansion of a C99 variadic macro.");
       }
+      const isPasteOp = (value) => value === "##" || (c99 && value === "%:%:");
+      const isStringizeOp = (value) => value === "#" || (c99 && value === "%:");
       for (let i = 0; i < replacement.length; i++) {
-        if (replacement[i].value === "##" && (!i || i === replacement.length - 1 || replacement[i - 1].value === "##")) {
+        if (isPasteOp(replacement[i].value) && (!i || i === replacement.length - 1 || isPasteOp(replacement[i - 1].value))) {
           throw Error("Token pasting requires an operand on each side of ##.");
         }
-        if (params && replacement[i].value === "#" && !allowedStringify.includes(replacement[i + 1]?.value)) {
+        if (params && isStringizeOp(replacement[i].value) && !allowedStringify.includes(replacement[i + 1]?.value)) {
           throw Error("Stringification requires a macro parameter after #.");
         }
       }

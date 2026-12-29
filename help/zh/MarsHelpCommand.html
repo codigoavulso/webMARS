@@ -14,7 +14,8 @@
   <table>
     <tr><th>公司简介</th><th>目的</th></tr>
     <tr><td><code>C0-S0</code> 到 <code>C0-S4</code></td><td>累积教学子集，从表达式和控制流进展到函数、数组、指针、结构、typedef、契约和库。</td></tr>
-    <tr><td><code>C1-NATIVE</code></td><td>默认的、功能最强大的配置文件：字节寻址 <code>char</code>/<code>char *</code>, 原生字符串, <code>argc/argv</code>、函数指针和 <code>void *</code>.</td></tr>
+    <tr><td><code>C1-NATIVE</code></td><td>完整教学扩展配置文件：字节寻址 <code>char</code>/<code>char *</code>、原生字符串、<code>argc/argv</code>、函数指针和 <code>void *</code>。</td></tr>
+    <tr><td><code>C99</code></td><td>默认配置文件：在 <code>C1-NATIVE</code> 基础上扩展更多 C99 特性（包括 <code>&lt;stdarg.h&gt;</code>、可变参数函数以及更丰富的声明与表达式）。</td></tr>
   </table>
   <p>如果源需要更高的配置文件，编译会发出一个集中的 <code>MC_SUBSET_MISMATCH</code> 诊断而不是一连串的次要错误。</p>
 
@@ -22,7 +23,7 @@
   <ol class="steps">
     <li>在中选择所需的配置文件和输出选项 <b>设置 → Mini-C 首选项</b>.</li>
     <li>打开一个或多个 <code>.c</code> 同一项目中的文件。</li>
-    <li>选择 <b>运行→编译C0</b> 或按 <kbd>F4</kbd>.</li>
+    <li>选择 <b>运行→编译</b> 或按 <kbd>F4</kbd>.</li>
     <li>查看诊断并生成 MIPS 程序集。正常编译并运行生成的程序。</li>
   </ol>
 
@@ -30,7 +31,7 @@
   <ul>
     <li>参数使用 <code>$a0</code>–<code>$a3</code>，附加参数使用堆栈，返回值使用 <code>$v0</code> （和 <code>$v1</code> 在适当的情况下）。</li>
     <li>被调用者保存的寄存器和堆栈帧遵循 MIPS o32 期望。</li>
-    <li><code>main(void)</code> 并且，在 C1-NATIVE 中， <code>main(int argc, char **argv)</code> 都支持。</li>
+    <li><code>main(void)</code> 并且，在 C1-NATIVE/C99 中， <code>main(int argc, char **argv)</code> 都支持。</li>
     <li>对于 webMARS 程序参数， <code>argv[0]</code> 是用户提供的第一个令牌；没有自动的可执行文件名称条目。</li>
   </ul>
 

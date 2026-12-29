@@ -27,7 +27,7 @@
           .split(/\s+/).filter(Boolean)
       );
       const normalizeLanguage = (candidate) => {
-        const base = String(candidate || "").trim().toLowerCase().replaceAll("_", "-").split("-")[0];
+        const base = String(candidate || "").trim().toLowerCase().replace(/_/g, "-").split("-")[0];
         const language = base === "in" ? "id" : base;
         return supportedLanguages.has(language) ? language : "";
       };
@@ -54,7 +54,7 @@
         document.head.appendChild(link);
       };
       preload("./assets/js/app-modules/startup-engine.js");
-      preload("./assets/js/i18n/" + language + ".js");
+      if (language !== "en") preload("./assets/js/i18n/" + language + ".js");
       preload("./assets/js/app-modules/startup-ui.js");
     })();
   </script>
@@ -71,12 +71,12 @@
   <meta name="twitter:image" content="https://webmars.nfiles.top/assets/images/screenshot-main.png">
 
   <link rel="icon" id="webmars-favicon" href="data:," />
-  <link rel="stylesheet" href="./assets/css/styles.css?v=0.9.1&amp;b=202612.28.1956" />
-  <script src="./webmars-config.js?b=202612.28.1956"></script>
-  <script defer src="./assets/js/usage-metrics.js?b=202612.28.1956"></script>
-  <script defer src="./assets/js/active-heartbeat.js?b=202612.28.1956"></script>
-  <script src="./assets/js/app-version.js?v=0.9.1&amp;b=202612.28.1956"></script>
-  <script src="./assets/js/build-update.js?b=202612.28.1956"></script>
+  <link rel="stylesheet" href="./assets/css/styles.css?v=0.9.1&amp;b=202612.29.1423" />
+  <script src="./webmars-config.js?b=202612.29.1423"></script>
+  <script defer src="./assets/js/usage-metrics.js?b=202612.29.1423"></script>
+  <script defer src="./assets/js/active-heartbeat.js?b=202612.29.1423"></script>
+  <script src="./assets/js/app-version.js?v=0.9.1&amp;b=202612.29.1423"></script>
+  <script src="./assets/js/build-update.js?b=202612.29.1423"></script>
   <script>
     /*
      * Pick the theme before first paint so the splash and the interface never
@@ -318,6 +318,15 @@
       window.addEventListener("webmars:ui-usable", () => {
         window.WebMarsNewYear2027?.markReady?.();
       }, { once: true });
+      window.addEventListener("webmars:startup-failed", () => {
+        hideOverlay();
+      });
+      window.addEventListener("webmars:scripts-loaded", (event) => {
+        if (event?.detail?.ok === false) hideOverlay();
+      });
+      window.addEventListener("webmars:languagechange", () => {
+        refreshText();
+      });
     })();
   </script>
 
@@ -362,13 +371,16 @@
 
       const now = () => (window.performance && typeof window.performance.now === "function")
         ? window.performance.now() : 0;
-      const trace = window.__webMarsStartupTrace ||= {
-        stage: "bundle",
-        hidden_ever: document.visibilityState !== "visible",
-        marks: { html_ms: Math.round(now()) },
-        failure: null,
-        external_errors: 0
-      };
+      if (!window.__webMarsStartupTrace) {
+        window.__webMarsStartupTrace = {
+          stage: "bundle",
+          hidden_ever: document.visibilityState !== "visible",
+          marks: { html_ms: Math.round(now()) },
+          failure: null,
+          external_errors: 0
+        };
+      }
+      const trace = window.__webMarsStartupTrace;
       const markVisibility = () => {
         if (!loaderHidden && document.visibilityState !== "visible") trace.hidden_ever = true;
       };
@@ -518,6 +530,7 @@
         hideLoader();
       }, { once: true });
       window.addEventListener("webmars:startup-failed", (event) => {
+        if (window.__webMarsStartupFailed === true) return;
         const detail = event.detail || {};
         showLoaderFailure("Load error", `Failed to load: ${detail.failedModule || APP_BUNDLE_SRC}`, {
           stage: detail.stage || trace.stage || "unknown",

@@ -195,9 +195,7 @@ function createTransientDialogSystem(windowOptions = {}) {
   const { windowIdPrefix, ...rest } = windowOptions;
   const dialogSystem = createDialogSystem(windowManager, refs.windows.desktop, {
     ...rest,
-    windowId: prefix === "window-dialog-system"
-      ? prefix
-      : `${prefix}-${transientDialogCounter}`
+    windowId: `${prefix}-${transientDialogCounter}`
   });
   transientDialogSystems.add(dialogSystem);
   return dialogSystem;
@@ -304,6 +302,7 @@ const RESETTABLE_LOCAL_STORAGE_KEYS = Object.freeze([
   ABOUT_VISITED_KEY,
   ONLINE_SOURCE_STORAGE_KEY,
   PROJECT_STORAGE_KEY,
+  PROJECT_TRASH_STORAGE_KEY,
   "mars45-web-preferences",
   "webmars-language-v1",
   "mars45-window-layout-history-v1",
@@ -522,7 +521,7 @@ const {
       return Array.isArray(trash) && trash.some(entry => normalizeProjectRootKey(entry.rootPath) === normalizeProjectRootKey(rootPath));
     } catch { return false; }
   },
-  upsertProjectInLibrary, importCloudProjectRecord, resolveCloudProjectConflict,
+  upsertProjectInLibrary, removeProjectFromLibrary, importCloudProjectRecord, resolveCloudProjectConflict,
   refreshTree: () => renderProjectTree(true),
   postMarsMessage, translateText, describeCloudError
 });
@@ -688,6 +687,9 @@ let lastProjectTreeActivationInfo = { key: "", at: 0 };
 editor.setProjectFileNames?.(() => projectIsOpen()
   ? projectState.files.map(file => ({ id: file.id, name: file.path }))
   : []);
+editor.setCloseFileRequestHandler?.((fileId) => {
+  void commands.closeFile(fileId);
+});
 editor.setFilesChangeGuard?.((files, _activeFileId, context = {}) => {
   const reason = String(context?.reason || "").trim().toLowerCase();
   if (reason === "activate" || reason === "close" || reason === "closeall" || reason === "rename" || reason === "marksaved" || reason === "markprojectsaved") {
@@ -1527,7 +1529,15 @@ async function openCloudServerPreferencesDialog() {
 
   const rawValue = String(result.value?.cloudApiBase || "").trim();
   const normalized = normalizeCloudApiBase(rawValue);
-  const isValid = !normalized || /^https?:\/\//i.test(normalized);
+  let isValid = !normalized;
+  if (normalized) {
+    try {
+      const parsed = new URL(normalized);
+      isValid = (parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.hostname);
+    } catch {
+      isValid = false;
+    }
+  }
   if (!isValid) {
     postMarsMessage("[warn] Cloud server URL must be blank, or start with http:// or https://.");
     return;
@@ -2593,17 +2603,14 @@ function getProjectFileManagerStatusCells() {
   const summary = buildProjectTreeStatusSummary();
   return [
     buildProjectTreeSelectionSummaryLabel(summary.fileCount),
-    translateText("size: {size}", { size: formatStoredSourceUsage(summary.selectedBytes) }),
-    translateText("used: {used} / {limit}", {
-      used: formatStoredSourceUsage(summary.usedBytes),
-      limit: formatStoredSourceUsage(summary.limitBytes)
-    })
+    translateText("size: {size}", { size: formatStoredSourceUsage(summary.selectedBytes) })
   ];
 }
 
 const PROJECT_FILE_MANAGER_ACTIONS = Object.freeze([
   { id: "new-file", label: "New File", icon: "newFile" },
   { id: "new-folder", label: "New Folder", icon: "newFolder" },
+  { id: "duplicate", label: "Duplicate", icon: "file" },
   { id: "sync", label: "Synchronize with Cloud", icon: "refresh" },
   { id: "rename", label: "Rename", icon: "rename" },
   { id: "delete", label: "Delete", icon: "trash", danger: true }
@@ -2613,8 +2620,7 @@ function isProjectFileManagerActionEnabled(actionId) {
   const action = String(actionId || "");
   const checkedSelection = getProjectTreeCheckedSelection();
   if (checkedSelection.length) {
-    // A checkbox selection spans several nodes, so only the bulk-safe action
-    // stays live; renaming many files at once has no meaning here.
+    // A checkbox selection spans several nodes, so only bulk-safe actions stay live.
     if (action !== "delete") return false;
     return checkedSelection.some((selection) => (
       selection
@@ -2633,6 +2639,7 @@ function isProjectFileManagerActionEnabled(actionId) {
 
   if (action === "new-file") return projectIsOpen() && (!selectionType || (!isReadOnly && targetsProjectContent));
   if (action === "new-folder") return (!selectionType && projectIsOpen()) || (!isReadOnly && targetsProjectContent);
+  if (action === "duplicate") return !isReadOnly && (selectionType === "file" || selectionType === "project");
   if (action === "sync") {
     return !isReadOnly && Boolean(selection?.rootPath)
       && (selectionType === "project" || selectionType === "folder" || selectionType === "file");
@@ -2643,12 +2650,43 @@ function isProjectFileManagerActionEnabled(actionId) {
 
 function getProjectFileManagerContextItems(node) {
   if (!node) return [];
+  const checked = getProjectTreeCheckedSelection().filter((item) => item && item.readOnly !== true);
+  if (checked.length > 0 && (checked.length > 1 || checked[0].key !== node.key)) {
+    return [
+      { id: "delete", label: translateText("Delete ({count})", { count: checked.length }), icon: "trash", danger: true },
+      { id: "clear-selection", label: "Clear selection", icon: "close" }
+    ];
+  }
   const type = String(node.type || "");
   const readOnly = node.readOnly === true || type.startsWith("libs-");
-  const items = type === "file" || type === "libs-file"
-    ? [{ id: "open", label: "Open", icon: "file" }]
-    : [{ id: "toggle", label: "Expand / Collapse", icon: "folder" }];
-  if (readOnly) return items;
+  const isClosedProject = type === "project"
+    && !(projectIsOpen() && isSameProjectRootPath(projectState.rootPath, node.rootPath));
+  if (readOnly) {
+    const roItems = type === "file" || type === "libs-file"
+      ? [{ id: "open", label: "Open", icon: "file" }]
+      : [{ id: "toggle", label: "Expand / Collapse", icon: "folder" }];
+    if (node.path) roItems.push({ id: "copy-path", label: "Copy Path" });
+    return roItems;
+  }
+  const items = [];
+  if (type === "file") {
+    items.push(
+      { id: "open", label: "Open", icon: "file" },
+      { id: "duplicate", label: "Duplicate", icon: "file" },
+      { id: "download", label: "Download", icon: "download" },
+      { id: "copy-path", label: "Copy Path" }
+    );
+  } else if (type === "project") {
+    if (isClosedProject) items.push({ id: "open", label: "Open", icon: "project" });
+    items.push(
+      { id: "toggle", label: "Expand / Collapse", icon: "folder" },
+      { id: "duplicate", label: "Duplicate", icon: "file" },
+      { id: "download", label: "Download", icon: "download" }
+    );
+  } else {
+    items.push({ id: "toggle", label: "Expand / Collapse", icon: "folder" });
+    if (node.path) items.push({ id: "copy-path", label: "Copy Path" });
+  }
   return [
     ...items,
     "-",
@@ -2664,18 +2702,93 @@ function getProjectFileManagerContextItems(node) {
 
 async function handleProjectFileManagerAction(actionId, node) {
   const action = String(actionId || "").trim().toLowerCase();
+  if (action === "clear-selection") {
+    clearProjectTreeCheckedSelection();
+    return;
+  }
   // Toolbar actions carry no node and run against the current selection;
   // context-menu actions target the row they were opened on.
   if (node) setProjectTreeSelection(node);
+  const target = node || projectTreeSelectedNode;
 
   if (action === "open") {
-    activateProjectTreeNode(node);
+    if (target?.type === "project") {
+      const project = findProjectInLibrary(target.rootPath);
+      if (project && projectIsOpen()) persistProjectNow({ syncFromEditor: true });
+      if (project && openProjectWorkspace(project, { applySettings: true, applyLayout: true })) {
+        modeController.setMode("editor");
+        windowManager.focus("window-main");
+        editor.focus();
+        postMarsMessage("Project loaded: {name}.", { name: project.rootPath });
+      }
+      return;
+    }
+    activateProjectTreeNode(target);
     return;
   }
   if (action === "toggle") {
-    if (!node?.key) return;
-    toggleProjectTreeNodeExpanded(node.key);
+    if (!target?.key) return;
+    toggleProjectTreeNodeExpanded(target.key);
     renderProjectTree(true);
+    return;
+  }
+  if (action === "duplicate") {
+    if (!target || target.readOnly === true) return;
+    if (target.type === "file") {
+      const folder = getOnlineSourceDirname(normalizeProjectPath(target.path, "untitled.s"));
+      const copiedPath = await copyProjectFileToProjectFolder(target.rootPath, target.path, target.rootPath, folder);
+      if (copiedPath) postMarsMessage("Copied file to: {path}.", { path: copiedPath });
+      return;
+    }
+    if (target.type === "project") {
+      const source = findProjectInLibrary(target.rootPath);
+      if (!source) return;
+      const baseName = String(source.name || source.rootPath || "project").replace(/\.p$/i, "");
+      const uniqueName = resolveUniqueProjectName(`${baseName}_copy`);
+      const copy = normalizeProjectData({
+        ...source,
+        id: "",
+        name: uniqueName,
+        rootPath: normalizeProjectRootPath(uniqueName, uniqueName),
+        isOpen: false,
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      });
+      if (copy && upsertProjectInLibrary(copy, { makeActive: false })) {
+        renderProjectTree(true);
+        postMarsMessage("Duplicated project: {name}.", { name: copy.rootPath });
+      }
+      return;
+    }
+    return;
+  }
+  if (action === "download") {
+    if (!target?.rootPath) return;
+    const project = findProjectInLibrary(target.rootPath);
+    if (!project) return;
+    if (target.type === "file") {
+      const entry = projectFiles.findFile(project, target.path);
+      if (!entry?.file) return;
+      downloadText(projectPathBasename(entry.path), String(entry.file.source ?? ""));
+      return;
+    }
+    if (target.type === "project") {
+      const payload = { kind: "webmars-project", version: 2, exportedAt: new Date().toISOString(), project };
+      downloadText(
+        `${String(project.name || "project").replace(/[^a-z0-9._-]+/gi, "-")}.webmars.json`,
+        JSON.stringify(payload, null, 2)
+      );
+      return;
+    }
+    return;
+  }
+  if (action === "copy-path") {
+    const value = String(target?.path || target?.rootPath || "").trim();
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      postMarsMessage("Copied path: {path}.", { path: value });
+    } catch { /* clipboard unavailable */ }
     return;
   }
   if (action === "new-file") {
@@ -2683,7 +2796,7 @@ async function handleProjectFileManagerAction(actionId, node) {
     return;
   }
   if (action === "sync") {
-    const rootPath = String(node?.rootPath || projectTreeSelectedNode?.rootPath || "").trim();
+    const rootPath = String(target?.rootPath || "").trim();
     if (rootPath) await window.WebMarsProjectManagerBridge?.sync?.(rootPath, action);
     return;
   }
@@ -2760,6 +2873,10 @@ function createProjectFileManagerView(host) {
     },
     onActivate: (node) => activateProjectTreeNode(node),
     onCheck: (node, checked) => setProjectTreeNodeChecked(node, checked),
+    onClearSelection: () => clearProjectTreeCheckedSelection(),
+    onSelectAll: (nodes) => {
+      nodes.forEach((item) => setProjectTreeNodeChecked(item, true));
+    },
     onAction: (actionId, node) => {
       void handleProjectFileManagerAction(actionId, node);
     },
@@ -3095,15 +3212,21 @@ function openProjectWorkspace(nextProject, options = {}) {
     });
   }
 
-  const editorFiles = mapProjectFilesToEditorFiles(projectState.files, editor.getFiles());
-  const loadedFile = editorFiles.length
-    ? editor.setFiles(editorFiles, projectState.activeFileId || editorFiles[0].id)
+  const currentEditorFiles = editor.getFiles();
+  const projectEditorFiles = mapProjectFilesToEditorFiles(projectState.files, currentEditorFiles);
+  const projectIds = new Set(projectEditorFiles.map((entry) => entry.id));
+  const preservedExternalFiles = options.replaceExternalFiles === true
+    ? []
+    : currentEditorFiles.filter((entry) => entry && entry.projectOwned === false && !projectIds.has(entry.id));
+  const editorFiles = [...projectEditorFiles, ...preservedExternalFiles];
+  const loadedFile = projectEditorFiles.length
+    ? editor.setFiles(editorFiles, projectState.activeFileId || projectEditorFiles[0].id)
     : editor.setFiles([{
       id: "project-file-c0",
       name: "src/main.c",
       source: MINI_C_DEFAULT_TEMPLATE,
       savedSource: MINI_C_DEFAULT_TEMPLATE
-    }], "project-file-c0");
+    }, ...preservedExternalFiles], "project-file-c0");
 
   if (projectChanged) resetProjectExecution();
   modeController.syncForFileName?.(loadedFile?.name || "", { activate: true });
@@ -3196,11 +3319,13 @@ async function showUnsupportedProjectFileDialog(pathValue, reason) {
     message = "The selected file exceeds the local project storage limit.";
   } else if (reason === "unsupported") {
     title = "Unsupported file type";
-    message = `Only ${Array.from(SUPPORTED_PROJECT_FILE_EXTENSIONS).sort().join(", ")} files can be opened.`;
+    message = translateText("Only {extensions} files can be opened.", {
+      extensions: Array.from(SUPPORTED_PROJECT_FILE_EXTENSIONS).sort().join(", ")
+    });
   }
   await runDialogConfirm({
     title: translateText(title),
-    message: `${translateText(message)}\n${translateText("File")}: ${name}`,
+    message: `${reason === "unsupported" ? message : translateText(message)}\n${translateText("File")}: ${name}`,
     confirmLabel: translateText("OK"),
     cancelLabel: translateText("Close")
   }, {
@@ -4035,7 +4160,13 @@ async function toggleFullScreen() {
 
 function translateDiagnosticMessage(message) {
   const text = String(message ?? "").trim();
-  return text ? translateText(text) : text;
+  if (!text) return text;
+  const translated = translateText(text);
+  if (translated !== text) return translated;
+  const i18nApi = typeof getI18nApi === "function" ? getI18nApi() : globalThis.WebMarsI18n;
+  const lang = typeof i18nApi?.getLanguage === "function" ? i18nApi.getLanguage() : "";
+  const miniC = globalThis.WebMarsMiniCDiagnosticsI18n;
+  return typeof miniC?.translate === "function" ? miniC.translate(text, lang) : text;
 }
 
 function formatDiagnosticMessage(kind, diagnostic, fallbackFileName = "") {
@@ -4163,9 +4294,13 @@ const { unlockMidiAudio, playMidiTone } = moduleRegistry.midiAudio.createMidiAud
   getAudioContextConstructor: () => window.AudioContext || window.webkitAudioContext
 });
 function shouldForceRunInputPopup() {
+  if (!refs.messages?.runInput) return false;
+  const msgsWin = refs.windows?.messages;
+  if (msgsWin && (msgsWin.classList.contains("window-hidden") || msgsWin.classList.contains("window-minimized"))) {
+    return true;
+  }
   return Boolean(
-    refs.messages?.runInput
-    && document.querySelector(".tool-window.window-maximized:not(.window-hidden):not(.window-minimized):not(.dialog-window)")
+    document.querySelector(".desktop-window.window-maximized:not(.window-hidden):not(.window-minimized):not(.dialog-window)")
   );
 }
 
@@ -4898,9 +5033,11 @@ function runLoopTick() {
       && typeof engine.runFastSlice === "function"
     ) {
       const fastSlice = engine.runFastSlice(timeBudgetMs, () => performance.now(), RUN_LOOP_MAX_BATCH_UNLIMITED);
-      if (fastSlice && fastSlice.executed > 0) {
-        benchmarkExecutedInstructions += fastSlice.executed;
-        deferredBackstepEstimateIncrements += fastSlice.executed;
+      if (fastSlice && (fastSlice.executed > 0 || fastSlice.stopped)) {
+        if (fastSlice.executed > 0) {
+          benchmarkExecutedInstructions += fastSlice.executed;
+          deferredBackstepEstimateIncrements += fastSlice.executed;
+        }
         if (fastSlice.lastMemoryWriteAddress != null) {
           runPendingMemoryWriteAddress = fastSlice.lastMemoryWriteAddress >>> 0;
         }
@@ -5506,13 +5643,13 @@ async function openMiniCCompilerPreferencesPanel() {
             type: "select",
             value: currentSubsetToken,
             options: [
-              { value: "C0-S0", label: translateText("C0-S0 (phase 2 baseline)") },
+              { value: "C0-S0", label: translateText("C0-S0 (expressions and control flow)") },
               { value: "C0-S1", label: translateText("C0-S1 (S0 + dialogs/files/includes)") },
               { value: "C0-S2", label: translateText("C0-S2 (loop control profile)") },
               { value: "C0-S3", label: translateText("C0-S3 (array-centric profile)") },
               { value: "C0-S4", label: translateText("C0-S4 (full academic C0 layer)") },
               { value: "C1-NATIVE", label: translateText("C1/native (byte-addressed char*, argv, native string helpers)") },
-              { value: "C99", label: translateText("C99 (ISO C99 profile — experimental)") }
+              { value: "C99", label: translateText("C99 (ISO C99 — default)") }
             ]
           }
         ]
@@ -6923,49 +7060,94 @@ const commands = {
     return manageOwnPublications();
   },
 
-  async closeFile() {
+  async closeFile(fileId = "") {
     const workspace = projectState;
-    const active = editor.getActiveFile();
-    if (!active) return;
-    if (active.source !== active.savedSource) {
-      const ok = await confirmCloseDirtyFiles([active], translateText("Close '{name}'?", { name: active.name }));
-      if (!ok) return;
+    const requestedId = typeof fileId === "string" ? fileId.trim() : "";
+    const activeBefore = editor.getActiveFile();
+    const reviewed = requestedId
+      ? editor.getFiles().find(file => file.id === requestedId)
+      : activeBefore;
+    if (!reviewed) return false;
+    const wasActive = Boolean(activeBefore && reviewed.id === activeBefore.id);
+    if (reviewed.source !== reviewed.savedSource) {
+      const ok = await confirmCloseDirtyFiles([reviewed], translateText("Close '{name}'?", { name: reviewed.name }));
+      if (!ok) return false;
     }
 
-    if (!isCurrentEditingWorkspace(workspace)) return;
-    const target = editor.getFiles().find(file => file.id === active.id);
-    if (!unchangedTabSinceReview(target, active) || !persistTabClose([target])) return;
-    if (runActive) stopRunLoop();
+    if (!isCurrentEditingWorkspace(workspace)) return false;
+    const target = editor.getFiles().find(file => file.id === reviewed.id);
+    if (!unchangedTabSinceReview(target, reviewed) || !persistTabClose([target])) return false;
+    if (wasActive && runActive) stopRunLoop();
     const result = editor.closeFile(target.id);
-    if (!result) return;
-    modeController.setMode("edit");
-    windowManager.focus("window-editor");
-    editor.focus();
+    if (!result) return false;
+    if (wasActive) {
+      modeController.setMode("edit");
+      windowManager.focus("window-main");
+      editor.focus();
+    }
     postMarsMessage("Closed '{name}'.", { name: result.closed.name });
     syncProjectFromEditor(true);
     scheduleProjectPersist({ syncFromEditor: projectIsOpen() });
+    return true;
+  },
+
+  async closeOtherFiles(keepFileId = "") {
+    const workspace = projectState;
+    const files = editor.getFiles();
+    const keepId = typeof keepFileId === "string" && keepFileId.trim()
+      ? keepFileId.trim()
+      : String(editor.getActiveFile()?.id || "");
+    const keep = files.find(file => file.id === keepId);
+    if (!keep) return false;
+    const toClose = files.filter(file => file.id !== keep.id);
+    if (!toClose.length) return true;
+    const dirtyFiles = toClose.filter(file => file.source !== file.savedSource);
+    const ok = await confirmCloseDirtyFiles(dirtyFiles, translateText("Close other files?"));
+    if (!ok) return false;
+
+    if (!isCurrentEditingWorkspace(workspace)) return false;
+    const current = editor.getFiles();
+    if (current.length !== files.length || !current.every((file, index) => unchangedTabSinceReview(file, files[index]))) {
+      return false;
+    }
+    const currentToClose = current.filter(file => file.id !== keep.id);
+    if (!persistTabClose(currentToClose)) return false;
+    const closingActive = currentToClose.some(file => file.id === editor.getActiveFile()?.id);
+    if (closingActive && runActive) stopRunLoop();
+    const result = editor.closeOthers(keep.id);
+    if (!result) return false;
+    if (closingActive) {
+      modeController.setMode("edit");
+      windowManager.focus("window-main");
+      editor.focus();
+    }
+    postMarsMessage("Closed {count} file(s).", { count: result.closed.length });
+    syncProjectFromEditor(true);
+    scheduleProjectPersist({ syncFromEditor: projectIsOpen() });
+    return true;
   },
 
   async closeAllFiles() {
-    if (!ensureProjectOpenForAction("closing files")) return;
     const workspace = projectState;
     const files = editor.getFiles();
+    if (!files.length) return false;
     const dirtyFiles = files.filter(file => file.source !== file.savedSource);
     const ok = await confirmCloseDirtyFiles(dirtyFiles, translateText("Close all files?"));
-    if (!ok) return;
+    if (!ok) return false;
 
-    if (!isCurrentEditingWorkspace(workspace)) return;
+    if (!isCurrentEditingWorkspace(workspace)) return false;
     const current = editor.getFiles();
     if (current.length !== files.length || !current.every((file, index) => unchangedTabSinceReview(file, files[index]))
-      || !persistTabClose(current)) return;
+      || !persistTabClose(current)) return false;
     if (runActive) stopRunLoop();
     const result = editor.closeAll();
     modeController.setMode("edit");
-    windowManager.focus("window-editor");
+    windowManager.focus("window-main");
     editor.focus();
     postMarsMessage("Closed {count} file(s).", { count: result.closedCount });
     syncProjectFromEditor(true);
-    scheduleProjectPersist({ syncFromEditor: true });
+    scheduleProjectPersist({ syncFromEditor: projectIsOpen() });
+    return true;
   },
 
   openProjectManager() {
@@ -7008,10 +7190,10 @@ const commands = {
 
   saveFile() {
     const active = editor.getActiveFile();
-    if (!active) return;
+    if (!active) return false;
     if (active.readOnly === true) {
       postMarsMessage("[warn] Read-only files cannot be saved.");
-      return;
+      return false;
     }
 
     const browserResult = saveActiveFileToBrowser(active);
@@ -7021,10 +7203,10 @@ const commands = {
           used: formatStoredSourceUsage(browserResult.usageBytes),
           limit: formatStoredSourceUsage(browserResult.maxBytes)
         });
-        return;
+        return false;
       }
       postMarsMessage("[error] Failed to save to browser storage.");
-      return;
+      return false;
     }
 
     const localProjectSave = persistOpenProjectLocally({ savedFileId: active.id });
@@ -7032,7 +7214,7 @@ const commands = {
       postMarsMessage("[warn] Active file '{name}' was saved to browser storage, but the project could not be persisted.", {
         name: browserResult.file.name
       });
-      return;
+      return false;
     }
     editor.markFileSaved(active.id);
 
@@ -7045,6 +7227,7 @@ const commands = {
     if (projectIsOpen()) {
       postMarsMessage("Project saved: {name}.", { name: projectState.rootPath });
     }
+    return true;
   },
 
   async saveProjectWorkspace() {
@@ -7078,7 +7261,7 @@ const commands = {
       })
     ];
     downloadText("memory-dump.txt", `${lines.join("\n")}\n`);
-    postMarsMessage(`Memory dumped to file (${words.length} word(s)).`);
+    postMarsMessage("Memory dumped to file ({count} word(s)).", { count: words.length });
   },
 
   dumpRunIo() {
@@ -7584,22 +7767,21 @@ const commands = {
     );
     if (!confirmed) return;
 
-    // Keep a small authoritative marker instead of making the catalogue look
-    // accidentally lost. The next startup generates a clean default project.
-    try {
-      window.localStorage.setItem(PROJECT_LIBRARY_STORAGE_KEY, JSON.stringify({ projects: [], resetToDefault: true }));
-    } catch {
-      postMarsMessage("[error] Failed to save to browser storage.");
-      return;
-    }
-
     clearRunTimer();
     runActive = false;
     runStopRequested = false;
     discardRunInput();
 
     enterResetReloadMode();
+    // Free recoverable localStorage entries BEFORE writing the reset marker so
+    // resetting still succeeds when localStorage is at full quota.
     const removedCount = clearRecoverableLocalStorageData();
+    try {
+      window.localStorage.setItem(PROJECT_LIBRARY_STORAGE_KEY, JSON.stringify({ projects: [], resetToDefault: true }));
+    } catch {
+      postMarsMessage("[error] Failed to save to browser storage.");
+      return;
+    }
     postMarsMessage("Cleared local data entries: {count}. Restarting...", { count: removedCount });
     window.setTimeout(() => {
       window.location.reload();
@@ -7936,6 +8118,7 @@ window.addEventListener("webmars:project-open", async (event) => {
   try {
     if (item.location === "local") {
       const project = normalizeProjectData(item.source);
+      if (project && projectIsOpen()) persistProjectNow({ syncFromEditor: true });
       if (!project || !openProjectWorkspace(project, { applySettings: true, applyLayout: true })) {
         throw new Error(translateText("[error] Failed to open project '{name}'.", { name: item.name }));
       }
@@ -8007,18 +8190,101 @@ window.WebMarsProjectManagerBridge = {
   restoreLocal(project, trashId) {
     if (findProjectInLibrary(project.rootPath)) return false;
     let previous;
+    let nextTrash;
     try {
       previous = window.localStorage.getItem(PROJECT_TRASH_STORAGE_KEY);
       const trash = parseLocalProjectTrash(previous);
       if (!trash || !trash.some((entry) => entry?.id === trashId)) return false;
-      window.localStorage.setItem(PROJECT_TRASH_STORAGE_KEY, JSON.stringify(trash.filter((entry) => entry?.id !== trashId)));
+      nextTrash = trash.filter((entry) => entry?.id !== trashId);
     } catch { return false; }
-    if (!upsertProjectInLibrary(project)) {
-      restoreProjectStorageValue(PROJECT_TRASH_STORAGE_KEY, previous);
-      return false;
-    }
+    // Add back to the live catalogue BEFORE shrinking/removing from trash so a
+    // failed write or quota error can never lose the project from both stores.
+    if (!upsertProjectInLibrary(project)) return false;
+    try {
+      window.localStorage.setItem(PROJECT_TRASH_STORAGE_KEY, JSON.stringify(nextTrash));
+    } catch { /* project is safely restored in library; stale trash entry can be retried */ }
     renderProjectTree(true);
     return true;
+  },
+  getLocalStorageQuota() {
+    const usedBytes = computeProjectLibraryUsageBytes(projectLibraryState);
+    let trashBytes = 0;
+    try {
+      const trash = parseLocalProjectTrash(window.localStorage.getItem(PROJECT_TRASH_STORAGE_KEY)) || [];
+      trashBytes = trash.reduce((sum, entry) => sum + computeProjectUsageBytes(entry), 0);
+    } catch { /* ignore unreadable trash */ }
+    return {
+      usedBytes,
+      trashBytes,
+      maxBytes: ONLINE_SOURCE_MAX_BYTES
+    };
+  },
+  deleteTrashLocal(trashId) {
+    let previous;
+    try {
+      previous = window.localStorage.getItem(PROJECT_TRASH_STORAGE_KEY);
+      const trash = parseLocalProjectTrash(previous);
+      if (!trash || !trash.some((entry) => entry?.id === trashId)) return false;
+      const next = trash.filter((entry) => entry?.id !== trashId);
+      window.localStorage.setItem(PROJECT_TRASH_STORAGE_KEY, JSON.stringify(next));
+      try {
+        window.WebMarsProjectRepository?.mirrorLibrary?.()?.catch?.(() => {});
+      } catch { /* mirror is best-effort */ }
+      return true;
+    } catch {
+      if (previous !== undefined) restoreProjectStorageValue(PROJECT_TRASH_STORAGE_KEY, previous);
+      return false;
+    }
+  },
+  emptyTrashLocal() {
+    let previous;
+    try {
+      previous = window.localStorage.getItem(PROJECT_TRASH_STORAGE_KEY);
+      window.localStorage.setItem(PROJECT_TRASH_STORAGE_KEY, "[]");
+      try {
+        window.WebMarsProjectRepository?.mirrorLibrary?.()?.catch?.(() => {});
+      } catch { /* mirror is best-effort */ }
+      return true;
+    } catch {
+      if (previous !== undefined) restoreProjectStorageValue(PROJECT_TRASH_STORAGE_KEY, previous);
+      return false;
+    }
+  },
+  duplicateLocal(project) {
+    if (!project || typeof project !== "object") return false;
+    return Boolean(upsertProjectInLibrary(project));
+  },
+  async importSourceFiles(files) {
+    if (!Array.isArray(files) || !files.length) return false;
+    let openedAny = false;
+    for (const file of files) {
+      const read = await readSourceFileFromDisk(file);
+      if (!read?.ok) continue;
+      const importPath = String(read.path || normalizeDiskImportPath(file?.name, "untitled.s"));
+      const sourceText = typeof read.source === "string" ? read.source : (typeof read.text === "string" ? read.text : "");
+      if (projectIsOpen()) {
+        const safePath = normalizeProjectPath(importPath, "untitled.s");
+        const target = projectFiles.availableNewFilePath(projectState, safePath, editor.getFiles()) || safePath;
+        const opened = editor.openFile(target, sourceText, true, { projectOwned: true, sourceProjectPath: target });
+        if (opened) openedAny = true;
+      } else {
+        const opened = editor.openFile(importPath, sourceText, true, { projectOwned: false });
+        if (opened) openedAny = true;
+      }
+    }
+    if (openedAny) {
+      if (projectIsOpen()) {
+        syncProjectFromEditor(true);
+        scheduleProjectPersist({ syncFromEditor: true });
+      }
+      modeController.setMode("editor");
+      windowManager.focus("window-main");
+      editor.focus();
+    }
+    return openedAny;
+  },
+  confirmAction(title, message, options = {}) {
+    return requestConfirmDialog(title, message, options);
   },
   async sync(rootPath, direction = "sync") {
     return syncSelectedProjectWithCloud(rootPath, direction);
@@ -8075,11 +8341,26 @@ function activateEditorTabContextFile(fileId = "") {
 }
 
 async function runEditorTabContextCommand(fileId, action) {
+  if (action === "closeAll") {
+    await commands.closeAllFiles();
+    return;
+  }
   const state = getEditorTabContextState(fileId);
-  if (!state.file || (action !== "close" && !state.canSave)) return;
+  if (!state.file) return;
+  if (action === "close") {
+    await commands.closeFile(state.file.id);
+    return;
+  }
+  if (action === "closeOthers") {
+    await commands.closeOtherFiles(state.file.id);
+    return;
+  }
+  if (!state.canSave) return;
   if (activateEditorTabContextFile(state.file.id)?.id !== state.file.id) return;
-  if (action !== "close") commands.saveFile();
-  if (action !== "save") await commands.closeFile();
+  const saved = commands.saveFile();
+  if (action === "saveAndClose" && saved === true) {
+    await commands.closeFile(state.file.id);
+  }
 }
 
 const menuSystem = createMenuSystem(refs, commands, () => store.getState(), toolManager);
@@ -8197,8 +8478,11 @@ function getAppContextActions(target, frame) {
   if (tab) {
     const fileId = tab.dataset.fileId;
     const state = getEditorTabContextState(fileId);
+    const hasOthers = editor.getFiles().length > 1;
     if (state.file) return [
       contextAction("Close", () => runEditorTabContextCommand(fileId, "close"), false, "Ctrl+W"),
+      contextAction("Close Others", () => runEditorTabContextCommand(fileId, "closeOthers"), !hasOthers),
+      contextAction("Close All", () => runEditorTabContextCommand(fileId, "closeAll"), false),
       contextAction("Save", () => runEditorTabContextCommand(fileId, "save"), !state.canSave, "Ctrl+S"),
       contextAction("Save and Close", () => runEditorTabContextCommand(fileId, "saveAndClose"), !state.canSave)
     ];
@@ -8333,7 +8617,10 @@ document.addEventListener("load", (event) => {
   if (!(frame instanceof HTMLIFrameElement) || !refs.root.contains(frame)) return;
   const doc = frame.contentDocument;
   if (!doc) return;
-  doc.addEventListener("pointerdown", () => contextMenu.closeContextMenu(), true);
+  doc.addEventListener("pointerdown", () => {
+    contextMenu.closeContextMenu();
+    menuSystem.hide();
+  }, true);
   doc.addEventListener("scroll", () => contextMenu.closeContextMenu(), true);
   doc.addEventListener("contextmenu", (frameEvent) => openAppContextMenu(frameEvent, frame));
   doc.addEventListener("keydown", (frameEvent) => handleAppContextKey(frameEvent, frame));
@@ -8650,7 +8937,8 @@ registersPane.onToggleCop1Flag((flagIndex, flagValue) => {
 window.addEventListener("keydown", async (event) => {
   if (event.defaultPrevented || event.isComposing) return;
   if (event.ctrlKey || event.metaKey) {
-    const key = event.key.toLowerCase();
+    const key = String(event.key || "").toLowerCase();
+    if (!key) return;
     const target = event.target;
     const nativeTextField = target instanceof HTMLElement && target !== refs.editor
       && (target.matches("input, textarea") || target.isContentEditable);
@@ -8782,63 +9070,54 @@ if (restoredWindowState && typeof windowManager.applySessionWindowState === "fun
       .map((entry) => String(entry.toolId || "").trim())
       .filter(Boolean)
   ));
-  toolIdsToRestore.forEach((toolId) => {
-    toolManager.open(toolId);
-  });
   if (toolIdsToRestore.length) {
-    window.setTimeout(() => {
+    Promise.allSettled(toolIdsToRestore.map((toolId) => toolManager.open(toolId, { passive: true }))).then(() => {
       windowManager.applySessionWindowState(restoredWindowState);
       persistWorkspaceSession();
-    }, 420);
+    });
   }
-}
-
-const startupSavedLayout = typeof windowManager.loadLayoutFromStorage === "function"
-  ? windowManager.loadLayoutFromStorage({
-      skipLayoutRefresh: true,
+} else {
+  const startupSavedLayout = typeof windowManager.loadLayoutFromStorage === "function"
+    ? windowManager.loadLayoutFromStorage({
+        skipLayoutRefresh: true,
+        skipDesktopPersist: true
+      })
+    : { loaded: false, snapshot: null };
+  if (startupSavedLayout?.loaded && startupSavedLayout.snapshot && typeof windowManager.applySavedLayoutState === "function") {
+    const toolIdsToRestoreFromLayout = Array.from(new Set(
+      startupSavedLayout.snapshot.windows
+        .filter((entry) => entry && typeof entry === "object" && entry.hidden !== true)
+        .map((entry) => String(entry.toolId || "").trim())
+        .filter(Boolean)
+    ));
+    windowManager.applySavedLayoutState(startupSavedLayout.snapshot, {
+      skipLayoutRefresh: false,
       skipDesktopPersist: true
-    })
-  : { loaded: false, snapshot: null };
-if (startupSavedLayout?.loaded && startupSavedLayout.snapshot && typeof windowManager.applySavedLayoutState === "function") {
-  const toolIdsToRestoreFromLayout = Array.from(new Set(
-    startupSavedLayout.snapshot.windows
-      .filter((entry) => entry && typeof entry === "object" && entry.hidden !== true)
-      .map((entry) => String(entry.toolId || "").trim())
-      .filter(Boolean)
-  ));
-  toolIdsToRestoreFromLayout.forEach((toolId) => {
-    toolManager.open(toolId);
-  });
-  windowManager.applySavedLayoutState(startupSavedLayout.snapshot, {
-    skipLayoutRefresh: false,
-    skipDesktopPersist: true
-  });
-  if (toolIdsToRestoreFromLayout.length) {
-    window.setTimeout(() => {
-      windowManager.applySavedLayoutState(startupSavedLayout.snapshot, {
-        skipLayoutRefresh: false,
-        skipDesktopPersist: true
+    });
+    if (toolIdsToRestoreFromLayout.length) {
+      Promise.allSettled(toolIdsToRestoreFromLayout.map((toolId) => toolManager.open(toolId, { passive: true }))).then(() => {
+        windowManager.applySavedLayoutState(startupSavedLayout.snapshot, {
+          skipLayoutRefresh: false,
+          skipDesktopPersist: true
+        });
+        persistWorkspaceSession();
       });
-      persistWorkspaceSession();
-    }, 420);
-  }
-} else if (projectState?.layout && typeof windowManager.applySavedLayoutState === "function") {
-  const toolIdsToRestoreFromProjectLayout = extractVisibleToolIds(projectState.layout);
-  toolIdsToRestoreFromProjectLayout.forEach((toolId) => {
-    toolManager.open(toolId);
-  });
-  windowManager.applySavedLayoutState(projectState.layout, {
-    skipLayoutRefresh: false,
-    skipDesktopPersist: true
-  });
-  if (toolIdsToRestoreFromProjectLayout.length) {
-    window.setTimeout(() => {
-      windowManager.applySavedLayoutState(projectState.layout, {
-        skipLayoutRefresh: false,
-        skipDesktopPersist: true
+    }
+  } else if (projectState?.layout && typeof windowManager.applySavedLayoutState === "function") {
+    const toolIdsToRestoreFromProjectLayout = extractVisibleToolIds(projectState.layout);
+    windowManager.applySavedLayoutState(projectState.layout, {
+      skipLayoutRefresh: false,
+      skipDesktopPersist: true
+    });
+    if (toolIdsToRestoreFromProjectLayout.length) {
+      Promise.allSettled(toolIdsToRestoreFromProjectLayout.map((toolId) => toolManager.open(toolId, { passive: true }))).then(() => {
+        windowManager.applySavedLayoutState(projectState.layout, {
+          skipLayoutRefresh: false,
+          skipDesktopPersist: true
+        });
+        persistWorkspaceSession();
       });
-      persistWorkspaceSession();
-    }, 420);
+    }
   }
 }
 

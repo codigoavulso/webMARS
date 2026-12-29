@@ -14,7 +14,8 @@
   <table>
     <tr><th>Profil</th><th>Tujuan</th></tr>
     <tr><td><code>C0-S0</code> untuk <code>C0-S4</code></td><td>Subset pengajaran kumulatif, berkembang dari ekspresi dan aliran kontrol ke fungsi, array, pointer, struktur, typedefs, kontrak dan perpustakaan.</td></tr>
-    <tr><td><code>C1-NATIVE</code></td><td>Profil default dan paling mumpuni: beralamat byte <code>char</code>/<code>char *</code>, string asli, <code>argc/argv</code>, penunjuk fungsi dan <code>void *</code>.</td></tr>
+    <tr><td><code>C1-NATIVE</code></td><td>Profil ekstensi pengajaran lengkap: <code>char</code>/<code>char *</code> beralamat byte, string asli, <code>argc/argv</code>, pointer fungsi, dan <code>void *</code>.</td></tr>
+    <tr><td><code>C99</code></td><td>Profil bawaan: memperluas <code>C1-NATIVE</code> dengan fitur C99 tambahan (termasuk <code>&lt;stdarg.h&gt;</code>, fungsi variadik, serta ekspresi dan deklarasi yang diperluas).</td></tr>
   </table>
   <p>Jika suatu sumber memerlukan profil yang lebih tinggi, kompilasi akan mengeluarkan profil yang terfokus <code>MC_SUBSET_MISMATCH</code> diagnostik daripada serangkaian kesalahan sekunder.</p>
 
@@ -22,7 +23,7 @@
   <ol class="steps">
     <li>Pilih profil yang diinginkan dan opsi keluaran <b>Pengaturan → preferensi Mini-C</b>.</li>
     <li>Buka satu atau lebih <code>.c</code> file dalam proyek yang sama.</li>
-    <li>Pilih <b>Jalankan → Kompilasi C0</b> atau tekan <kbd>F4</kbd>.</li>
+    <li>Pilih <b>Jalankan → Kompilasi</b> atau tekan <kbd>F4</kbd>.</li>
     <li>Tinjau diagnostik dan rakitan MIPS yang dihasilkan. Rakit dan jalankan program yang dihasilkan secara normal.</li>
   </ol>
 
@@ -30,7 +31,7 @@
   <ul>
     <li>Argumen yang digunakan <code>$a0</code>–<code>$a3</code>, argumen tambahan menggunakan tumpukan, dan mengembalikan nilai menggunakan <code>$v0</code> (dan <code>$v1</code> jika perlu).</li>
     <li>Register dan frame tumpukan yang disimpan Callee mengikuti ekspektasi MIPS o32.</li>
-    <li><code>main(void)</code> dan, di C1-NATIVE, <code>main(int argc, char **argv)</code> didukung.</li>
+    <li><code>main(void)</code> dan, di C1-NATIVE/C99, <code>main(int argc, char **argv)</code> didukung.</li>
     <li>Untuk argumen program webMARS, <code>argv[0]</code> adalah token pertama yang diberikan oleh pengguna; tidak ada entri nama otomatis yang dapat dieksekusi.</li>
   </ul>
 

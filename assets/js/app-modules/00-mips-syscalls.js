@@ -425,10 +425,15 @@
             argIndex += 1;
             return w;
           };
+          const maxFormatWidth = Math.max(0, Math.min(machine.getSyscallStringLimitCharacters(), 1048576));
           let width = -1;
           if (formatText[pos] === "*") {
-            width = readWord();
-            if (width < 0) { flagLeft = true; width = -width; }
+            const rawWidth = readWord();
+            if (rawWidth === -2147483648) {
+              throw new Error(localizeSyscallText("syscall resource limit exceeded"));
+            }
+            if (rawWidth < 0) { flagLeft = true; width = -rawWidth; }
+            else width = rawWidth;
             pos += 1;
           } else {
             let wStr = "";
@@ -436,6 +441,9 @@
               wStr += formatText[pos++];
             }
             if (wStr.length) width = Number(wStr);
+          }
+          if (width > maxFormatWidth) {
+            throw new Error(localizeSyscallText("syscall resource limit exceeded"));
           }
           let precision = -1;
           if (formatText[pos] === ".") {
@@ -470,12 +478,15 @@
             view.setUint32(4, hi, true);
             return view.getFloat64(0, true);
           };
-          const padFormatted = (prefix, body) => {
+            if (precision >= 0 && precision > maxFormatWidth) {
+              throw new Error(localizeSyscallText("syscall resource limit exceeded"));
+            }
+            const padFormatted = (prefix, body, allowZeroPad = precision < 0) => {
             const totalLen = prefix.length + body.length;
             if (width <= totalLen) return prefix + body;
             const padCount = width - totalLen;
             if (flagLeft) return prefix + body + " ".repeat(padCount);
-            if (flagZero && precision < 0) return prefix + "0".repeat(padCount) + body;
+            if (flagZero && allowZeroPad) return prefix + "0".repeat(padCount) + body;
             return " ".repeat(padCount) + prefix + body;
           };
 
@@ -530,10 +541,12 @@
             else if (flagAlt && !zero) {
               if (spec === "x") prefix = "0x";
               else if (spec === "X") prefix = "0X";
-              else if (spec === "o") prefix = "0";
             }
             if (precision === 0 && zero) digits = "";
             else if (precision > digits.length) digits = "0".repeat(precision - digits.length) + digits;
+            if (flagAlt && spec === "o" && (digits.length === 0 || digits[0] !== "0")) {
+              digits = `0${digits}`;
+            }
             appendOutput(padFormatted(prefix, digits));
           } else if ("fFeEgG".includes(spec)) {
             const num = readDouble();
@@ -552,23 +565,127 @@
               const neg = num < 0 || Object.is(num, -0);
               const abs = Math.abs(num);
               prefix = neg ? "-" : (flagPlus ? "+" : (flagSpace ? " " : ""));
-              if (lowerSpec === "f") body = abs.toFixed(Math.min(20, prec));
-              else if (lowerSpec === "e") body = abs.toExponential(Math.min(20, prec));
-              else {
-                const sig = Math.max(1, Math.min(21, prec));
-                body = abs.toPrecision(sig);
+              const decomposeDouble = (value) => {
+                const buf = new ArrayBuffer(8);
+                const view = new DataView(buf);
+                view.setFloat64(0, value, true);
+                const bits = (BigInt(view.getUint32(4, true)) << 32n) | BigInt(view.getUint32(0, true));
+                const biasedExp = Number((bits >> 52n) & 0x7ffn);
+                const frac = bits & ((1n << 52n) - 1n);
+                const sig = biasedExp === 0 ? frac : ((1n << 52n) | frac);
+                const binExp = biasedExp === 0 ? -1074 : (biasedExp - 1075);
+                return { sig, binExp };
+              };
+              const roundDivEven = (numerator, denominator) => {
+                let q = numerator / denominator;
+                const rem = numerator % denominator;
+                const twiceRem = rem << 1n;
+                if (twiceRem > denominator || (twiceRem === denominator && (q & 1n) === 1n)) {
+                  q += 1n;
+                }
+                return q;
+              };
+              const formatExactFixed = (value, fracDigits) => {
+                if (value === 0) return fracDigits > 0 ? `0.${"0".repeat(fracDigits)}` : "0";
+                const { sig, binExp } = decomposeDouble(value);
+                if (binExp >= 0) {
+                  const intStr = (sig << BigInt(binExp)).toString();
+                  return fracDigits > 0 ? `${intStr}.${"0".repeat(fracDigits)}` : intStr;
+                }
+                const maxExactFrac = -binExp;
+                const computeDigits = Math.min(fracDigits, maxExactFrac);
+                const extraZeros = fracDigits - computeDigits;
+                const numerator = sig * (10n ** BigInt(computeDigits));
+                const denominator = 1n << BigInt(maxExactFrac);
+                const str = roundDivEven(numerator, denominator).toString();
+                if (fracDigits === 0) return str;
+                let formatted;
+                if (computeDigits === 0) formatted = str;
+                else if (str.length <= computeDigits) formatted = `0.${"0".repeat(computeDigits - str.length)}${str}`;
+                else formatted = `${str.slice(0, str.length - computeDigits)}.${str.slice(str.length - computeDigits)}`;
+                if (extraZeros > 0) {
+                  formatted += computeDigits === 0 ? `.${"0".repeat(extraZeros)}` : "0".repeat(extraZeros);
+                }
+                return formatted;
+              };
+              const formatExactExp = (value, fracDigits) => {
+                if (value === 0) return fracDigits > 0 ? `0.${"0".repeat(fracDigits)}e+00` : "0e+00";
+                const { sig, binExp } = decomposeDouble(value);
+                // Compute the exact terminating decimal representation of |value|:
+                // binExp >= 0 -> exact integer sig * 2^binExp
+                // binExp < 0  -> exact rational sig * 5^(-binExp) / 10^(-binExp)
+                let exactDigits;
+                let exp10;
+                if (binExp >= 0) {
+                  exactDigits = (sig << BigInt(binExp)).toString();
+                  exp10 = exactDigits.length - 1;
+                } else {
+                  const negExp = -binExp;
+                  const scaled = (sig * (5n ** BigInt(negExp))).toString();
+                  // Strip trailing zeros since exact decimal may terminate earlier (e.g. 0.5).
+                  const trimmed = scaled.replace(/0+$/, "");
+                  const droppedZeros = scaled.length - trimmed.length;
+                  exactDigits = trimmed;
+                  exp10 = (scaled.length - negExp) - 1;
+                  void droppedZeros;
+                }
+                const targetLen = fracDigits + 1;
+                let roundedDigits;
+                if (exactDigits.length <= targetLen) {
+                  roundedDigits = exactDigits + "0".repeat(targetLen - exactDigits.length);
+                } else {
+                  const head = BigInt(exactDigits.slice(0, targetLen));
+                  const firstDrop = exactDigits.charCodeAt(targetLen) - 48;
+                  let roundUp = false;
+                  if (firstDrop > 5) roundUp = true;
+                  else if (firstDrop === 5) {
+                    const hasNonZeroTail = /[1-9]/.test(exactDigits.slice(targetLen + 1));
+                    roundUp = hasNonZeroTail || ((head & 1n) === 1n);
+                  }
+                  const next = roundUp ? (head + 1n) : head;
+                  const nextStr = next.toString();
+                  if (nextStr.length > targetLen) {
+                    exp10 += 1;
+                    roundedDigits = nextStr.slice(0, targetLen);
+                  } else {
+                    roundedDigits = nextStr.padStart(targetLen, "0");
+                  }
+                }
+                const expSign = exp10 >= 0 ? "+" : "-";
+                const expAbs = String(Math.abs(exp10)).padStart(2, "0");
+                const mantissa = fracDigits > 0 ? `${roundedDigits[0]}.${roundedDigits.slice(1)}` : roundedDigits[0];
+                return `${mantissa}e${expSign}${expAbs}`;
+              };
+              if (lowerSpec === "f") {
+                body = formatExactFixed(abs, prec);
+              } else if (lowerSpec === "e") {
+                body = formatExactExp(abs, prec);
+              } else {
+                const sig = Math.max(1, prec);
+                let exp10 = 0;
+                if (abs !== 0) {
+                  const probe = formatExactExp(abs, sig - 1);
+                  const expIdx = probe.indexOf("e");
+                  exp10 = expIdx >= 0 ? Number.parseInt(probe.slice(expIdx + 1), 10) : 0;
+                }
+                if (exp10 < -4 || exp10 >= sig) {
+                  body = formatExactExp(abs, sig - 1);
+                } else {
+                  const fracDigits = Math.max(0, sig - 1 - exp10);
+                  body = formatExactFixed(abs, fracDigits);
+                }
                 if (!flagAlt && body.includes(".")) {
                   body = body.replace(/(\.\d*?[1-9])0+(e|$)/i, "$1$2").replace(/\.0+(e|$)/i, "$1");
                 }
               }
               body = body.replace(/e([+-])(\d)$/i, "e$10$2");
               if (isUpper) body = body.toUpperCase();
-              if (flagAlt && lowerSpec === "f" && !body.includes(".")) body += ".";
+              if (flagAlt && lowerSpec === "f" && !body.includes(".") && !/[eE]/.test(body)) body += ".";
               if (flagAlt && (lowerSpec === "e" || lowerSpec === "g") && !body.includes(".")) {
                 body = body.replace(/([eE]|$)/, ".$1");
               }
             }
-            appendOutput(padFormatted(prefix, body));
+            appendOutput(padFormatted(prefix, body, Number.isFinite(num)));
           } else {
             throw new Error(`Unsupported format specifier '%${spec}'.`);
           }

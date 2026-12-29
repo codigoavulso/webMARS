@@ -199,7 +199,10 @@
         isConnected: () => true,
         open() {
           shell.open();
-          if (latestSnapshot) consume(latestSnapshot);
+          const current = typeof ctx.engine?.getSnapshot === "function"
+            ? ctx.engine.getSnapshot({ includeDataRows: false, shareMemoryWords: true })
+            : latestSnapshot;
+          if (current) consume(current);
         },
         close: shell.close,
         onSnapshot(snapshot, delivery = {}) {

@@ -5,15 +5,18 @@
   function createCloudProjectSync({
     workspace, documents, client, isAuthenticated, getUser, getLocalProjects, isLocallyDeleted,
     getSessionEpoch = () => 0, getLocalProject,
-    upsertProjectInLibrary, importCloudProjectRecord, resolveCloudProjectConflict,
+    upsertProjectInLibrary, removeProjectFromLibrary, importCloudProjectRecord, resolveCloudProjectConflict,
     refreshTree, postMarsMessage, translateText, describeCloudError
   }) {
     const { normalizeProjectData, normalizeProjectRootKey } = workspace;
     const {
       serializeProjectForCloud, deserializeProjectFromCloudDocument, chooseLatestRemoteProjectByName,
-      clearCloudProjectSyncDocuments, setCloudProjectSyncDocument, getCloudProjectVersionToken,
-      buildProjectCloudSyncSummary
+      clearCloudProjectSyncDocuments, pruneCloudProjectSyncDocuments, setCloudProjectSyncDocument, getCloudProjectVersionToken,
+      getCloudProjectSyncStamp, buildProjectCloudSyncSummary, describeDocuments
     } = documents;
+    const readSyncStamp = (rootPath) => (typeof getCloudProjectSyncStamp === "function"
+      ? getCloudProjectSyncStamp(rootPath)
+      : getCloudProjectVersionToken(rootPath));
     const { listCloudProjects, loadCloudProject, cloudProjectPath, cloudRequestJson } = client;
     let pendingRefresh = null;
     let refreshOwner = null;
@@ -94,8 +97,8 @@
       refreshOwner = owner;
       refreshEpoch = epoch;
       const refresh = (async () => {
-        const localProjects = isAuthenticated() ? getLocalProjects() : [];
-        if (!localProjects.length) {
+        const initialLocalProjects = isAuthenticated() ? getLocalProjects() : [];
+        if (!initialLocalProjects.length) {
           clearCloudProjectSyncDocuments();
           if (options.render !== false) refreshTree();
           return { ok: true, count: 0 };
@@ -105,28 +108,97 @@
           postMarsMessage("Syncing Cloud projects...");
         }
 
+        const preRefreshTokens = new Map();
+        if (typeof describeDocuments === "function") {
+          for (const entry of describeDocuments()) {
+            preRefreshTokens.set(entry.rootKey, readSyncStamp(entry.rootPath));
+          }
+        }
+
         const remoteProjects = await listCloudProjects();
         if (!isCurrentSession()) return { ok: false, count: 0 };
         const remoteByName = chooseLatestRemoteProjectByName(remoteProjects);
-        clearCloudProjectSyncDocuments();
 
-        for (const entry of localProjects) {
-          const localProject = normalizeProjectData(entry);
-          if (!localProject) continue;
-          const remoteMeta = remoteByName.get(normalizeProjectRootKey(localProject.rootPath));
-          if (!remoteMeta?.id) continue;
-          try {
-            const projectRecord = remoteMeta.project
-              ? remoteMeta
-              : await loadCloudProject(remoteMeta.id);
-            if (!isCurrentSession()) return { ok: false, count: 0 };
-            const normalizedRemote = deserializeProjectFromCloudDocument(projectRecord?.project, remoteMeta.name || localProject.rootPath);
-            setCloudProjectSyncDocument(localProject.rootPath, normalizedRemote, projectRecord?.etag);
-          } catch {
-            if (!isCurrentSession()) return { ok: false, count: 0 };
-            setCloudProjectSyncDocument(localProject.rootPath, null);
+        // Re-read local projects and current document keys after awaiting listCloudProjects()
+        // so concurrent creates, pushes (even without an ETag), renames, or deletes are never wiped.
+        const currentLocalProjects = isAuthenticated() ? getLocalProjects() : [];
+        const currentDocKeys = new Set();
+        if (typeof describeDocuments === "function") {
+          for (const entry of describeDocuments()) {
+            currentDocKeys.add(entry.rootKey);
           }
         }
+        const targets = [];
+        const activeRootKeys = new Set();
+        const currentLocalKeys = new Set();
+        for (const entry of currentLocalProjects) {
+          const localProject = normalizeProjectData(entry);
+          if (!localProject) continue;
+          const key = normalizeProjectRootKey(localProject.rootPath);
+          currentLocalKeys.add(key);
+          const remoteMeta = remoteByName.get(key);
+          const currentToken = readSyncStamp(localProject.rootPath);
+          const modifiedDuringList = preRefreshTokens.has(key)
+            ? currentToken !== preRefreshTokens.get(key)
+            : currentDocKeys.has(key);
+          if (modifiedDuringList) {
+            activeRootKeys.add(key);
+            continue;
+          }
+          if (!remoteMeta?.id) {
+            setCloudProjectSyncDocument(localProject.rootPath, null);
+            continue;
+          }
+          activeRootKeys.add(key);
+          targets.push({ localProject, remoteMeta, expectedToken: currentToken });
+        }
+
+        // Preserve any document written concurrently during listCloudProjects().
+        if (typeof describeDocuments === "function") {
+          for (const entry of describeDocuments()) {
+            const key = entry.rootKey;
+            const currentToken = readSyncStamp(entry.rootPath);
+            const wroteConcurrently = !preRefreshTokens.has(key) || currentToken !== preRefreshTokens.get(key);
+            if (wroteConcurrently && currentLocalKeys.has(key)) {
+              activeRootKeys.add(key);
+            }
+          }
+        }
+
+        if (typeof pruneCloudProjectSyncDocuments === "function") {
+          pruneCloudProjectSyncDocuments(activeRootKeys);
+        } else if (typeof describeDocuments === "function") {
+          for (const entry of describeDocuments()) {
+            if (!activeRootKeys.has(entry.rootKey)) {
+              setCloudProjectSyncDocument(entry.rootPath, null);
+            }
+          }
+        }
+
+        const SYNC_CONCURRENCY = 4;
+        let nextIndex = 0;
+        const worker = async () => {
+          while (nextIndex < targets.length) {
+            if (!isCurrentSession()) return;
+            const { localProject, remoteMeta, expectedToken } = targets[nextIndex++];
+            try {
+              const projectRecord = remoteMeta.project
+                ? remoteMeta
+                : await loadCloudProject(remoteMeta.id);
+              if (!isCurrentSession()) return;
+              if (readSyncStamp(localProject.rootPath) !== expectedToken) continue;
+              const normalizedRemote = deserializeProjectFromCloudDocument(projectRecord?.project, remoteMeta.name || localProject.rootPath);
+              setCloudProjectSyncDocument(localProject.rootPath, normalizedRemote, projectRecord?.etag);
+            } catch {
+              if (!isCurrentSession()) return;
+              if (readSyncStamp(localProject.rootPath) !== expectedToken) continue;
+              setCloudProjectSyncDocument(localProject.rootPath, null);
+            }
+          }
+        };
+        const workerCount = Math.min(SYNC_CONCURRENCY, targets.length);
+        await Promise.all(Array.from({ length: workerCount }, worker));
+        if (!isCurrentSession()) return { ok: false, count: 0 };
 
         if (options.render !== false) refreshTree();
         if (shouldPostStatus) {
@@ -240,7 +312,14 @@
           });
           if (getLocalProject?.(rootPath)) throw Object.assign(new Error("Project already exists."), { status: 409 });
           if (!upsertProjectInLibrary(copy, { makeActive: false })) throw new Error(translateText("The cloud project could not be saved locally."));
-          result = await writeProject(copy, "/projects", { method: "POST" }, epoch);
+          try {
+            result = await writeProject(copy, "/projects", { method: "POST" }, epoch);
+          } catch (error) {
+            if (typeof removeProjectFromLibrary === "function") {
+              try { removeProjectFromLibrary(rootPath); } catch { /* preserve original error */ }
+            }
+            throw error;
+          }
           const latest = latestLocalProject(reviewed);
           const latestCopy = latestLocalProject(copy);
           if (!latest || !latestCopy || localRevision(latest) !== localRevision(reviewed)
@@ -318,13 +397,12 @@
 
         const remoteKey = normalizeProjectRootKey(localProject.rootPath);
         const remoteMeta = remoteByName.get(remoteKey);
-        if (!remoteMeta) {
-          await saveProjectToCloud(localProject, null, { epoch });
-          uploaded += 1;
-          continue;
-        }
-
         try {
+          if (!remoteMeta) {
+            await saveProjectToCloud(localProject, null, { epoch });
+            uploaded += 1;
+            continue;
+          }
           const result = await saveProjectToCloud(localProject, remoteByName, { epoch });
           if (result.unchanged) skipped += 1;
           else if (result.direction === "pull") downloaded += 1;

@@ -441,3 +441,10 @@ test("the Cloud Save command uploads the active project", async () => {
     "Cloud > Save Project must not call the local-only workspace save command"
   );
 });
+
+test("cloud conflict choice 'both' rolls back the local copy if POST fails", async () => {
+  const source = await readFile(new URL("../assets/js/app-modules/19-cloud-project-sync.js", import.meta.url), "utf8");
+  assert.match(source, /catch\s*\(error\)\s*\{\s*if\s*\(typeof removeProjectFromLibrary === "function"\)\s*\{\s*try\s*\{\s*removeProjectFromLibrary\(rootPath\);/);
+  const runtimeSource = await readFile(runtimePath, "utf8");
+  assert.match(runtimeSource, /upsertProjectInLibrary,\s*removeProjectFromLibrary,\s*importCloudProjectRecord/);
+});

@@ -23,6 +23,7 @@ const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // helpers that also take non-prose arguments, such as a dialog's prefill value.
 const translatingCalls = {
   translateText: "all",
+  localizeSyscallText: "all",
   postMarsMessage: "all",
   postRunSystemLine: "all",
   postRunRaw: "all",

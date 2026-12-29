@@ -380,6 +380,7 @@
       let hits = 0;
       let misses = 0;
       let lastSnapshot = null;
+      let lastRuntimeRevision = null;
       let highlightBlock = -1;
       let highlightKind = "empty";
       let logLines = [];
@@ -501,7 +502,7 @@
         controls.blocksView.innerHTML = cache.blocks.map((block, index) => {
           let dotClass = "empty";
           if (index === highlightBlock) dotClass = highlightKind;
-          const text = block.valid ? `#${index}  tag=${toHex32(block.tag)}  last=${block.lastUsed}` : `#${index}  <empty>`;
+          const text = block.valid ? `#${index}  tag=${toHex32(block.tag)}  last=${block.lastUsed}` : `#${index}  &lt;empty&gt;`;
           return `<div class="cache-block-row"><span class="cache-dot ${dotClass}"></span><span>${text}</span></div>`;
         }).join("");
       }
@@ -517,7 +518,7 @@
       }
 
       function processResolvedAccess(access, targetStep, shouldRender = true, retainHistory = true) {
-        if (!cache || !controls.enabled.checked) return;
+        if (!cache) return;
         if (!access) return;
 
         const delta = retainHistory
@@ -554,14 +555,16 @@
 
         activeHistoryDelta = delta;
         try {
-          appendLog(t("({count}) {kind} {address} -> {result} (set {setIndex}, block {blockIndex})", {
-            count: accesses,
-            kind: access.write ? t("write") : t("read"),
-            address: toHex32(access.address),
-            result: result.hit ? t("HIT") : t("MISS"),
-            setIndex: result.setIndex,
-            blockIndex: result.blockIndex
-          }));
+          if (controls.enabled.checked) {
+            appendLog(t("({count}) {kind} {address} -> {result} (set {setIndex}, block {blockIndex})", {
+              count: accesses,
+              kind: access.write ? t("write") : t("read"),
+              address: toHex32(access.address),
+              result: result.hit ? t("HIT") : t("MISS"),
+              setIndex: result.setIndex,
+              blockIndex: result.blockIndex
+            }));
+          }
         } finally {
           activeHistoryDelta = null;
         }
@@ -633,9 +636,17 @@
           const previous = lastSnapshot;
           lastSnapshot = snapshot;
           if (!connected || !snapshot) return;
+          const previousRevision = lastRuntimeRevision;
+          const nextRevision = Number.isFinite(snapshot?.runtimeRevision) ? (snapshot.runtimeRevision >>> 0) : null;
+          if (nextRevision !== null) lastRuntimeRevision = nextRevision;
 
           const nextStep = getSnapshotStep(snapshot);
           const previousStep = getSnapshotStep(previous);
+          if (previous && previousRevision !== null && nextRevision !== null && nextRevision !== previousRevision) {
+            rebuildCache();
+            history.sync(snapshot);
+            return;
+          }
           if (!previous) {
             history.sync(snapshot);
             return;

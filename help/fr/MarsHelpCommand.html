@@ -14,7 +14,8 @@
   <table>
     <tr><th>Profil</th><th>Objectif</th></tr>
     <tr><td><code>C0-S0</code> à <code>C0-S4</code></td><td>Sous-ensembles d'enseignement cumulatifs, progressant des expressions et du flux de contrôle aux fonctions, tableaux, pointeurs, structures, typedefs, contrats et bibliothèques.</td></tr>
-    <tr><td><code>C1-NATIVE</code></td><td>Le profil par défaut le plus performant : adressé par octet <code>char</code>/<code>char *</code>, chaînes natives, <code>argc/argv</code>, les pointeurs de fonction et <code>void *</code>.</td></tr>
+    <tr><td><code>C1-NATIVE</code></td><td>Profil complet d'extensions pédagogiques : <code>char</code>/<code>char *</code> adressables par octet, chaînes natives, <code>argc/argv</code>, pointeurs de fonction et <code>void *</code>.</td></tr>
+    <tr><td><code>C99</code></td><td>Profil par défaut : étend <code>C1-NATIVE</code> avec des fonctionnalités C99 supplémentaires (dont <code>&lt;stdarg.h&gt;</code>, fonctions variadiques et déclarations/expressions étendues).</td></tr>
   </table>
   <p>Si une source nécessite un profil plus élevé, la compilation en émet un <code>MC_SUBSET_MISMATCH</code> diagnostic plutôt qu’une cascade d’erreurs secondaires.</p>
 
@@ -22,7 +23,7 @@
   <ol class="steps">
     <li>Sélectionnez le profil souhaité et les options de sortie dans <b>Paramètres → Mini-C préférences</b>.</li>
     <li>Ouvrir un ou plusieurs <code>.c</code> fichiers dans le même projet.</li>
-    <li>Sélectionnez <b>Exécuter → Compiler C0</b> ou appuyez sur <kbd>F4</kbd>.</li>
+    <li>Sélectionnez <b>Exécuter → Compiler</b> ou appuyez sur <kbd>F4</kbd>.</li>
     <li>Examinez les diagnostics et l'assembly MIPS généré. Assemblez et exécutez le programme généré normalement.</li>
   </ol>
 
@@ -30,7 +31,7 @@
   <ul>
     <li>Utilisation des arguments <code>$a0</code>–<code>$a3</code>, les arguments supplémentaires utilisent la pile et les valeurs de retour utilisent <code>$v0</code> (et <code>$v1</code> le cas échéant).</li>
     <li>Les registres enregistrés par l'appelé et les trames de pile suivent les attentes de MIPS o32.</li>
-    <li><code>main(void)</code> et, dans C1-NATIVE, <code>main(int argc, char **argv)</code> sont pris en charge.</li>
+    <li><code>main(void)</code> et, dans C1-NATIVE/C99, <code>main(int argc, char **argv)</code> sont pris en charge.</li>
     <li>Pour les arguments du programme webMARS, <code>argv[0]</code> est le premier jeton fourni par l'utilisateur ; il n'y a pas d'entrée automatique du nom de l'exécutable.</li>
   </ul>
 

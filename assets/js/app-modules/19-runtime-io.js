@@ -107,6 +107,12 @@
           ticket.value = result?.ok ? String(result.value ?? "") : null;
           ticket.cancelled = !result?.ok;
           onInputReady();
+        }).catch(() => {
+          if (popupDialogState.input !== ticket) return;
+          ticket.ready = true;
+          ticket.value = null;
+          ticket.cancelled = true;
+          onInputReady();
         });
         return { wait: true, message: translateText("[input] Waiting for popup input: {label}", { label: label || translateText("input") }) };
       }
@@ -138,6 +144,11 @@
           if (popupDialogState.confirm !== ticket) return;
           ticket.ready = true;
           ticket.value = result?.ok ? parseConfirmChoice(result.value) : 2;
+          onInputReady();
+        }).catch(() => {
+          if (popupDialogState.confirm !== ticket) return;
+          ticket.ready = true;
+          ticket.value = 2;
           onInputReady();
         });
         return { wait: true, message: translateText("[input] Waiting for popup confirmation: {message}", { message }) };
@@ -177,6 +188,11 @@
         }, {
           windowIdPrefix: "window-popup-message"
         }, ticket.controller.signal).then(() => {
+          if (popupDialogState.message !== ticket) return;
+          ticket.ready = true;
+          ticket.value = true;
+          onInputReady();
+        }).catch(() => {
           if (popupDialogState.message !== ticket) return;
           ticket.ready = true;
           ticket.value = true;

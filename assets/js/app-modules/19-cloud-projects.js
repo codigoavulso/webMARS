@@ -22,11 +22,18 @@
     function serializeProjectForCloud(project) {
       const normalized = normalizeProjectData(project);
       if (!normalized) return null;
+      const compactFiles = normalized.files.map((file) => {
+        if (typeof file.savedSource === "string" && file.savedSource === String(file.source ?? "")) {
+          const { savedSource, ...rest } = file;
+          return rest;
+        }
+        return file;
+      });
       return {
         kind: CLOUD_PROJECT_DOCUMENT_KIND,
         version: CLOUD_PROJECT_DOCUMENT_VERSION,
         savedAt: new Date().toISOString(),
-        project: normalized
+        project: { ...normalized, files: compactFiles }
       };
     }
 
@@ -90,17 +97,40 @@
 
     // The document and the ETag describe the same remote revision.
     const records = new Map();
+    const recordStamps = new Map();
+    let nextRecordStamp = 0;
+
+    function bumpRecordStamp(key) {
+      nextRecordStamp += 1;
+      recordStamps.set(key, nextRecordStamp);
+    }
 
     function clearCloudProjectSyncDocuments() {
+      for (const key of records.keys()) bumpRecordStamp(key);
       records.clear();
+    }
+
+    function pruneCloudProjectSyncDocuments(activeRootKeys) {
+      const keep = activeRootKeys instanceof Set ? activeRootKeys : new Set(activeRootKeys || []);
+      for (const key of records.keys()) {
+        if (!keep.has(key)) {
+          bumpRecordStamp(key);
+          records.delete(key);
+        }
+      }
     }
 
     function setCloudProjectSyncDocument(rootPath, project, versionToken = "") {
       const key = normalizeProjectRootKey(rootPath);
       if (!key) return;
       const normalized = project && normalizeProjectData(project);
+      bumpRecordStamp(key);
       if (normalized) records.set(key, { project: normalized, versionToken: String(versionToken || "").trim() });
       else records.delete(key);
+    }
+
+    function getCloudProjectSyncStamp(rootPath) {
+      return recordStamps.get(normalizeProjectRootKey(rootPath)) || 0;
     }
 
     function getCloudProjectVersionToken(rootPath) {
@@ -129,42 +159,69 @@
       const remoteFiles = normalizeProjectFiles(remoteProject?.files);
       const localFolders = normalizeProjectFolderPaths(localProject?.folderPaths, localFiles);
       const remoteFolders = new Set(normalizeProjectFolderPaths(remoteProject?.folderPaths, remoteFiles));
-      const localPaths = new Set(localFiles.map((file) => normalizeProjectPath(file.path, "untitled.s")));
-      const remoteByPath = new Map(remoteFiles.map((file) => [
-        normalizeProjectPath(file.path, "untitled.s"),
-        String(file.source ?? "")
-      ]));
-      const remoteOnlyPaths = remoteFiles
-        .map((file) => normalizeProjectPath(file.path, "untitled.s"))
-        .filter((path) => !localPaths.has(path));
+      const localPaths = new Set();
+      const remoteByPath = new Map();
+      for (let i = 0; i < remoteFiles.length; i += 1) {
+        const rf = remoteFiles[i];
+        remoteByPath.set(normalizeProjectPath(rf.path, "untitled.s"), String(rf.source ?? ""));
+      }
       const fileTones = new Map();
+      const folderTotals = new Map();
+      const folderSynced = new Map();
+      const folderHasRemoteOnly = new Set();
       let syncedFiles = 0;
 
-      localFiles.forEach((file) => {
+      const markAncestorFolders = (filePath, cb) => {
+        let slash = filePath.lastIndexOf("/");
+        while (slash > 0) {
+          const folder = filePath.slice(0, slash);
+          cb(folder);
+          slash = folder.lastIndexOf("/");
+        }
+      };
+
+      for (let i = 0; i < localFiles.length; i += 1) {
+        const file = localFiles[i];
         const path = normalizeProjectPath(file.path, "untitled.s");
+        localPaths.add(path);
         const remoteSource = remoteByPath.get(path);
         const synced = typeof remoteSource === "string" && remoteSource === String(file.source ?? "");
         if (synced) syncedFiles += 1;
         fileTones.set(path, synced ? "green" : "red");
+        markAncestorFolders(path, (folder) => {
+          folderTotals.set(folder, (folderTotals.get(folder) || 0) + 1);
+          if (synced) folderSynced.set(folder, (folderSynced.get(folder) || 0) + 1);
+        });
+      }
+
+      let remoteOnlyCount = 0;
+      remoteByPath.forEach((_src, path) => {
+        if (localPaths.has(path)) return;
+        remoteOnlyCount += 1;
+        markAncestorFolders(path, (folder) => folderHasRemoteOnly.add(folder));
       });
 
       const folderTones = new Map();
-      localFolders.forEach((folderPath) => {
-        const localDescendants = localFiles.filter((file) => isPathInsideFolder(file.path, folderPath));
-        const syncedDescendants = localDescendants.filter((file) => fileTones.get(normalizeProjectPath(file.path, "untitled.s")) === "green").length;
-        const hasRemoteOnly = remoteOnlyPaths.some((path) => isPathInsideFolder(path, folderPath));
-        if (!localDescendants.length) {
+      let localOnlyFolderCount = 0;
+      for (let i = 0; i < localFolders.length; i += 1) {
+        const folderPath = localFolders[i];
+        if (!remoteFolders.has(folderPath)) localOnlyFolderCount += 1;
+        const total = folderTotals.get(folderPath) || 0;
+        const hasRemoteOnly = folderHasRemoteOnly.has(folderPath);
+        if (total === 0) {
           folderTones.set(folderPath, remoteFolders.has(folderPath) && !hasRemoteOnly ? "green" : "red");
-          return;
+        } else {
+          folderTones.set(folderPath, classifyCloudSyncTone(folderSynced.get(folderPath) || 0, total, hasRemoteOnly));
         }
-        folderTones.set(folderPath, classifyCloudSyncTone(syncedDescendants, localDescendants.length, hasRemoteOnly));
-      });
+      }
 
-      const remoteOnlyFolders = Array.from(remoteFolders).filter((folderPath) => !localFolders.includes(folderPath));
-      const localOnlyFolders = localFolders.filter((folderPath) => !remoteFolders.has(folderPath));
+      let remoteOnlyFolderCount = 0;
+      remoteFolders.forEach((folderPath) => {
+        if (!localFolders.includes(folderPath)) remoteOnlyFolderCount += 1;
+      });
       return {
         projectTone: remoteProject
-          ? classifyCloudSyncTone(syncedFiles, localFiles.length, remoteOnlyPaths.length > 0 || remoteOnlyFolders.length > 0 || localOnlyFolders.length > 0)
+          ? classifyCloudSyncTone(syncedFiles, localFiles.length, remoteOnlyCount > 0 || remoteOnlyFolderCount > 0 || localOnlyFolderCount > 0)
           : "red",
         fileTones,
         folderTones
@@ -175,8 +232,8 @@
       get size() { return records.size; },
       parseTimestampValue, serializeProjectForCloud,
       deserializeProjectFromCloudDocument, chooseLatestRemoteProjectByName,
-      clearCloudProjectSyncDocuments, setCloudProjectSyncDocument,
-      getCloudProjectVersionToken, getCloudProjectSyncDocument,
+      clearCloudProjectSyncDocuments, pruneCloudProjectSyncDocuments, setCloudProjectSyncDocument,
+      getCloudProjectVersionToken, getCloudProjectSyncStamp, getCloudProjectSyncDocument,
       buildProjectCloudSyncSummary, describeDocuments
     });
   }

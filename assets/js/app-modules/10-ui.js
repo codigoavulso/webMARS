@@ -550,10 +550,8 @@ function createWindowManager(refs) {
     lastFocusedElement = target;
   }, true);
   const layoutConfig = getLayoutConfig();
-  const NATIVE_Z_BASE = 80;
-  const TOOL_Z_BASE = 920;
-  const NATIVE_Z_MAX = TOOL_Z_BASE - 12;
-  const TOOL_Z_MAX = 1150;
+  const WINDOW_Z_BASE = 80;
+  const WINDOW_Z_MAX = 1900;
   const DIALOG_Z_BASE = 2000;
   const DIALOG_Z_MAX = 2200;
   const SNAP_DISTANCE_PX = 8;
@@ -597,9 +595,9 @@ function createWindowManager(refs) {
     "window-messages": { left: 0, top: 0.75, width: 0.75, height: 0.25 },
     "window-registers": { left: 0.75, top: 0, width: 0.25, height: 1 }
   };
-  let nativeZCounter = NATIVE_Z_BASE;
-  let toolZCounter = TOOL_Z_BASE;
+  let windowZCounter = WINDOW_Z_BASE;
   let dialogZCounter = DIALOG_Z_BASE;
+  let activeWindowId = null;
   let dragging = null;
   let resizing = null;
   let sharedDragging = null;
@@ -1028,14 +1026,13 @@ function createWindowManager(refs) {
       entry.element.style.top = px(Number(saved.top) || 0);
       entry.element.style.width = px(Number(saved.width) || readWindowMetrics(entry).width);
       entry.element.style.height = px(Number(saved.height) || readWindowMetrics(entry).height);
-      entry.element.style.zIndex = `${Number(saved.zIndex) || nextZ(entry.kind)}`;
+      entry.element.style.zIndex = `${Number(saved.zIndex) || nextZ(entry.kind, entry)}`;
 
       clampWindow(entry, true, false);
       updateNormalizedBounds(entry);
       syncWindowControlLabels(entry);
     });
-    rebalance("native");
-    rebalance("tool");
+    rebalance("window");
     return true;
   }
 
@@ -1096,8 +1093,17 @@ function createWindowManager(refs) {
     return true;
   }
 
+  const PERSISTENT_DIALOG_IDS = new Set([
+    "window-user-chat",
+    "window-usage-statistics",
+    "window-browser-storage",
+    "window-help-about",
+    "window-project-manager"
+  ]);
+
   function isDialogEntry(entry) {
-    return entry?.element?.classList?.contains("dialog-window") === true;
+    return entry?.element?.classList?.contains("dialog-window") === true
+      && !PERSISTENT_DIALOG_IDS.has(entry.id);
   }
 
   function rebalanceDialogs() {
@@ -1112,55 +1118,99 @@ function createWindowManager(refs) {
     dialogZCounter = z;
   }
 
-  function rebalance(kind) {
+  function rebalance() {
     const ordered = [...windows.values()]
-      .filter((entry) => entry.kind === kind && (kind !== "tool" || !isDialogEntry(entry)))
+      .filter((entry) => !isDialogEntry(entry))
       .sort((a, b) => (Number.parseInt(a.element.style.zIndex || "0", 10) - Number.parseInt(b.element.style.zIndex || "0", 10)));
 
-    if (kind === "tool") {
-      let z = TOOL_Z_BASE;
-      ordered.forEach((entry) => {
-        entry.element.style.zIndex = `${z}`;
-        z += 1;
-      });
-      toolZCounter = z;
-      return;
-    }
-
-    let z = NATIVE_Z_BASE;
+    let z = WINDOW_Z_BASE;
     ordered.forEach((entry) => {
       entry.element.style.zIndex = `${z}`;
       z += 1;
     });
-    nativeZCounter = z;
+    windowZCounter = z;
   }
 
-  function nextZ(kind, entry = null) {
+  function nextZ(_kind, entry = null) {
     if (isDialogEntry(entry)) {
       dialogZCounter += 1;
       if (dialogZCounter >= DIALOG_Z_MAX) rebalanceDialogs();
       return dialogZCounter;
     }
-    if (kind === "tool") {
-      toolZCounter += 1;
-      if (toolZCounter >= TOOL_Z_MAX) rebalance("tool");
-      return toolZCounter;
+    windowZCounter += 1;
+    if (windowZCounter >= WINDOW_Z_MAX) rebalance("window");
+    return windowZCounter;
+  }
+
+  function setActiveWindowVisual(entry) {
+    if (!entry || isDialogEntry(entry)) return;
+    if (activeWindowId && activeWindowId !== entry.id) {
+      const previous = windows.get(activeWindowId);
+      previous?.element?.classList?.remove("window-active");
     }
-    nativeZCounter += 1;
-    if (nativeZCounter >= NATIVE_Z_MAX) rebalance("native");
-    return nativeZCounter;
+    activeWindowId = entry.id;
+    entry.element.classList.add("window-active");
+  }
+
+  function promoteTopVisibleWindow(excludeId = "") {
+    let topEntry = null;
+    let topZ = -Infinity;
+    windows.forEach((candidate) => {
+      if (candidate.id === excludeId || isDialogEntry(candidate)) return;
+      if (candidate.minimized || candidate.element.classList.contains("window-hidden")) return;
+      const z = Number.parseInt(candidate.element.style.zIndex || "0", 10) || 0;
+      if (z >= topZ) {
+        topZ = z;
+        topEntry = candidate;
+      }
+    });
+    if (topEntry) {
+      setActiveWindowVisual(topEntry);
+      return topEntry;
+    }
+    if (activeWindowId) {
+      windows.get(activeWindowId)?.element?.classList?.remove("window-active");
+      activeWindowId = null;
+    }
+    return null;
+  }
+
+  function lowestVisibleToolZ() {
+    let minZ = Infinity;
+    windows.forEach((candidate) => {
+      if (candidate.kind !== "tool" || isDialogEntry(candidate)) return;
+      if (candidate.minimized || candidate.element.classList.contains("window-hidden")) return;
+      const z = Number.parseInt(candidate.element.style.zIndex || "0", 10) || 0;
+      if (z > 0 && z < minZ) minZ = z;
+    });
+    return minZ;
   }
 
   function focus(windowId, options = {}) {
     const resolvedId = resolveWindowId(windowId);
     const entry = windows.get(resolvedId);
     if (!entry) return;
+    if (entry.element.classList.contains("window-hidden")) return;
     if (entry.minimized && !options.skipRestore && !isStackedMode()) {
       entry.minimized = false;
       entry.element.classList.remove("window-minimized");
     }
     syncWindowControlLabels(entry);
-    entry.element.style.zIndex = `${nextZ(entry.kind, entry)}`;
+    if (options.keepBelowTools === true && entry.kind === "native") {
+      const toolFloor = lowestVisibleToolZ();
+      if (Number.isFinite(toolFloor)) {
+        const currentZ = Number.parseInt(entry.element.style.zIndex || "0", 10) || WINDOW_Z_BASE;
+        if (currentZ >= toolFloor) {
+          entry.element.style.zIndex = `${Math.max(WINDOW_Z_BASE, toolFloor - 1)}`;
+        }
+      } else {
+        entry.element.style.zIndex = `${nextZ(entry.kind, entry)}`;
+        if (!entry.minimized) setActiveWindowVisual(entry);
+      }
+    } else {
+      entry.element.style.zIndex = `${nextZ(entry.kind, entry)}`;
+      if (!entry.minimized) setActiveWindowVisual(entry);
+    }
     // Stacked mode has no z-order to bring forward, so focusing a window means
     // making it the visible panel. Focus that nobody asked for skips that part:
     // see focusForExecution.
@@ -1173,14 +1223,10 @@ function createWindowManager(refs) {
   // at it.
   //
   // On the desktop every window is on screen at once, so bringing the text and
-  // data segments forward is a helpful nudge and costs nothing. Stacked mode
-  // shows one panel at a time, and there the same call replaces whatever the
-  // user had chosen: stepping through a program while reading the Pipeline Lab
-  // would throw them back to the data segment on every press. A window opened
-  // by the user still takes focus -- that request is explicit, and `show`
-  // handles it.
+  // data segments forward is a helpful nudge and costs nothing — while never
+  // burying open floating tool windows behind the main window.
   function focusForExecution(windowId) {
-    focus(windowId, { keepStackedPanel: isStackedMode() });
+    focus(windowId, { keepStackedPanel: isStackedMode(), keepBelowTools: true });
   }
 
   // A pointer event inside an iframe never reaches this document, so a window
@@ -1205,6 +1251,7 @@ function createWindowManager(refs) {
       if (!frameDocument || frameDocument.marsFocusBound) return;
       frameDocument.marsFocusBound = true;
       frameDocument.addEventListener("pointerdown", raise, true);
+      frameDocument.addEventListener("focusin", raise, true);
     }
 
     // Help and about build their frames after registration, and every
@@ -1306,7 +1353,9 @@ function createWindowManager(refs) {
       if (isHiddenEntry(entry) || entry.minimized || entry.maximized) return;
       clearStackedToolZoom(entry);
       if (entry.desktopMinWidth > 0) entry.element.style.minWidth = `${Math.round(entry.desktopMinWidth)}px`;
+      else entry.element.style.removeProperty("min-width");
       if (entry.desktopMinHeight > 0) entry.element.style.minHeight = `${Math.round(entry.desktopMinHeight)}px`;
+      else entry.element.style.removeProperty("min-height");
       if (entry.element.classList.contains("dialog-window")) {
         if (applyToolDesktopPreferredBounds(entry)) {
           clampWindow(entry, true, false);
@@ -1445,10 +1494,12 @@ function createWindowManager(refs) {
       const top = Math.max(0, Number.isFinite(metrics.top) ? metrics.top : readWindowMetrics(entry).top);
       return { left: 0, top, width, height };
     }
+    const effectiveMinWidth = desktopRect.width > 0 ? Math.min(minWidth, desktopRect.width) : minWidth;
+    const effectiveMinHeight = desktopRect.height > 0 ? Math.min(minHeight, desktopRect.height) : minHeight;
     let width = Number.isFinite(metrics.width) ? metrics.width : readWindowMetrics(entry).width;
     let height = Number.isFinite(metrics.height) ? metrics.height : readWindowMetrics(entry).height;
-    width = Math.max(minWidth, Math.min(desktopRect.width, width));
-    height = Math.max(minHeight, Math.min(desktopRect.height, height));
+    width = Math.max(effectiveMinWidth, Math.min(desktopRect.width, width));
+    height = Math.max(effectiveMinHeight, Math.min(desktopRect.height, height));
 
     let left = Number.isFinite(metrics.left) ? metrics.left : readWindowMetrics(entry).left;
     let top = Number.isFinite(metrics.top) ? metrics.top : readWindowMetrics(entry).top;
@@ -1716,7 +1767,9 @@ function createWindowManager(refs) {
       clearStackedToolZoom(entry);
       if (entry.kind !== "tool") return;
       if (entry.desktopMinWidth > 0) entry.element.style.minWidth = `${Math.round(entry.desktopMinWidth)}px`;
+      else entry.element.style.removeProperty("min-width");
       if (entry.desktopMinHeight > 0) entry.element.style.minHeight = `${Math.round(entry.desktopMinHeight)}px`;
+      else entry.element.style.removeProperty("min-height");
     });
     desktop.style.height = "";
     refreshSharedSplitters();
@@ -2197,10 +2250,6 @@ function createWindowManager(refs) {
     activeEntry.element.classList.remove("window-dragging");
     try {
       if (state.moved) {
-        if (!isStackedMode() && !state.lastAltKey) {
-          const snapped = applySnapToMetrics(activeEntry, readWindowMetrics(activeEntry), "move");
-          setWindowMetrics(activeEntry, snapped, true);
-        }
         clampWindow(activeEntry, true, true);
       }
     } finally {
@@ -2229,15 +2278,24 @@ function createWindowManager(refs) {
       height: start.height
     };
 
+    const desktopRect = getDesktopRect();
+    const { minWidth, minHeight } = getMinSize(resizing.entry);
+    const effMinW = desktopRect.width > 0 ? Math.min(minWidth, desktopRect.width) : minWidth;
+    const effMinH = desktopRect.height > 0 ? Math.min(minHeight, desktopRect.height) : minHeight;
+
     if (directions.includes("e")) next.width = start.width + dx;
     if (directions.includes("s")) next.height = start.height + dy;
     if (directions.includes("w")) {
-      next.left = start.left + dx;
-      next.width = start.width - dx;
+      const rightEdge = start.left + start.width;
+      const maxWidth = Math.max(effMinW, rightEdge);
+      next.width = Math.max(effMinW, Math.min(maxWidth, start.width - dx));
+      next.left = rightEdge - next.width;
     }
     if (directions.includes("n")) {
-      next.top = start.top + dy;
-      next.height = start.height - dy;
+      const bottomEdge = start.top + start.height;
+      const maxHeight = Math.max(effMinH, bottomEdge);
+      next.height = Math.max(effMinH, Math.min(maxHeight, start.height - dy));
+      next.top = bottomEdge - next.height;
     }
 
     if (next.height !== start.height && resizing.entry.element.classList.contains("interaction-dialog")) {
@@ -2421,6 +2479,10 @@ function createWindowManager(refs) {
     }
     entry.element.classList.add("window-minimized");
     entry.element.classList.remove("window-maximized");
+    if (activeWindowId === entry.id) {
+      entry.element.classList.remove("window-active");
+      promoteTopVisibleWindow(entry.id);
+    }
     syncWindowControlLabels(entry);
     scheduleSharedSplitterRefresh();
     if (!isStackedMode()) scheduleDesktopLayoutSave(100);
@@ -2513,6 +2575,19 @@ function createWindowManager(refs) {
     if (!bar) return;
     bar.style.touchAction = "none";
 
+    bar.addEventListener("lostpointercapture", () => {
+      if (dragging?.entry === entry) stopDragging();
+    });
+
+    bar.addEventListener("dblclick", (event) => {
+      if (event.button !== 0) return;
+      if (event.target instanceof HTMLElement && event.target.closest("button")) return;
+      if (!entry.element.querySelector('[data-win-action="max"]')) return;
+      if (isStackedMode() && isStackedFlowEntry(entry)) return;
+      event.preventDefault();
+      toggleMaximize(entry.id);
+    });
+
     bar.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
       if (event.target instanceof HTMLElement && event.target.closest("button")) return;
@@ -2551,6 +2626,9 @@ function createWindowManager(refs) {
       const handle = document.createElement("div");
       handle.className = `window-resize-handle resize-${direction}`;
       handle.dataset.resizeDirection = direction;
+      handle.addEventListener("lostpointercapture", () => {
+        if (resizing?.entry === entry) stopResizing();
+      });
       handle.addEventListener("pointerdown", (event) => {
         if (event.button !== 0 || entry.maximized || entry.minimized) return;
         if (isStackedMode() && isStackedFlowEntry(entry)) return;
@@ -2589,10 +2667,16 @@ function createWindowManager(refs) {
   function createSharedSplitter(orientation, first, second, metrics) {
     const splitter = document.createElement("div");
     splitter.className = `desktop-shared-splitter ${orientation === "vertical" ? "splitter-vertical" : "splitter-horizontal"}`;
+    const firstZ = Number.parseInt(first?.element?.style?.zIndex || "0", 10) || WINDOW_Z_BASE;
+    const secondZ = Number.parseInt(second?.element?.style?.zIndex || "0", 10) || WINDOW_Z_BASE;
+    splitter.style.zIndex = `${Math.max(WINDOW_Z_BASE, Math.min(WINDOW_Z_MAX - 1, Math.max(firstZ, secondZ) + 1))}`;
     splitter.style.left = px(metrics.left);
     splitter.style.top = px(metrics.top);
     splitter.style.width = px(metrics.width);
     splitter.style.height = px(metrics.height);
+    splitter.addEventListener("lostpointercapture", () => {
+      if (sharedDragging?.captureTarget === splitter) stopSharedSplitterDragging();
+    });
     splitter.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
       if (isStackedMode() && orientation === "horizontal" && (first.minimized || second.minimized)) return;
@@ -2679,7 +2763,14 @@ function createWindowManager(refs) {
         const action = button.dataset.winAction;
         if (action === "min") toggleMinimize(entry.id);
         if (action === "max") toggleMaximize(entry.id);
-        if (action === "close") hide(entry.id);
+        if (action === "close") {
+          hide(entry.id);
+          try {
+            entry.element.dispatchEvent(new CustomEvent("webmars:window-closed", { detail: { id: entry.id } }));
+          } catch {
+            // Ignore CustomEvent failures in minimal test harnesses.
+          }
+        }
       });
     });
   }
@@ -2778,19 +2869,21 @@ function createWindowManager(refs) {
       entry.desktopPreferredBounds = { left, top, width, height };
     }
 
-    win.style.zIndex = `${nextZ(kind)}`;
+    win.style.zIndex = `${nextZ(kind, entry)}`;
     bindDragging(entry);
     createResizeHandles(entry);
     bindControls(entry);
 
-    win.addEventListener("pointerdown", () => focus(win.id, { skipRestore: true }));
+    win.addEventListener("pointerdown", () => focus(win.id, { skipRestore: true }), true);
+    win.addEventListener("focusin", () => focus(win.id, { skipRestore: true }), true);
     bindFrameFocus(entry);
     win.addEventListener("pointerup", () => {
+      if (entry.minimized) return;
       if (isStackedMode() && isStackedFlowEntry(entry)) {
         layoutStackedWindows(true);
         return;
       }
-      clampWindow(entry, true, true);
+      if (dragging || resizing || sharedDragging) clampWindow(entry, true, true);
     });
 
     if (typeof ResizeObserver === "function") {
@@ -2804,6 +2897,7 @@ function createWindowManager(refs) {
         });
       });
       observer.observe(win);
+      entry.resizeObserver = observer;
     }
 
     const pendingState = pendingSessionWindowState.get(entry.id);
@@ -2847,10 +2941,15 @@ function createWindowManager(refs) {
       window.cancelAnimationFrame(entry.resizeFrame);
       entry.resizeFrame = null;
     }
+    if (entry.resizeObserver) {
+      entry.resizeObserver.disconnect();
+      entry.resizeObserver = null;
+    }
 
     pendingSessionWindowState.delete(entry.id);
     pendingSavedLayoutState.delete(entry.id);
     windows.delete(entry.id);
+    if (activeWindowId === entry.id) promoteTopVisibleWindow(entry.id);
     if (entry.element instanceof HTMLElement) entry.element.remove();
 
     scheduleSharedSplitterRefresh();
@@ -2899,6 +2998,10 @@ function createWindowManager(refs) {
     restoreMobilePanelAfterDialog(entry);
     if (!isStackedMode() && entry.element.classList.contains("dialog-window")) mobileDialogReturnPanels.delete(entry.id);
     entry.element.classList.add("window-hidden");
+    if (activeWindowId === entry.id) {
+      entry.element.classList.remove("window-active");
+      promoteTopVisibleWindow(entry.id);
+    }
     if (wasActiveStackedPanel) {
       if (mobileActivePanelId === entry.id) {
         const nextPanel = getMobilePanelEntries()[0];
@@ -3063,7 +3166,8 @@ function createWindowManager(refs) {
     }
 
     if (Number.isFinite(saved.zIndex)) {
-      entry.element.style.zIndex = `${saved.zIndex | 0}`;
+      const clampedZ = Math.max(WINDOW_Z_BASE, Math.min(WINDOW_Z_MAX - 1, saved.zIndex | 0));
+      entry.element.style.zIndex = `${clampedZ}`;
     }
 
     clampWindow(entry, true, false);
@@ -3364,8 +3468,38 @@ function createWindowManager(refs) {
     if (!isStackedMode()) scheduleDesktopLayoutSave(260);
   });
 
+  function cascadeToolWindows() {
+    if (isStackedMode()) return 0;
+    const desktopRect = getDesktopRect();
+    const visibleTools = [...windows.values()].filter((entry) => (
+      entry.kind === "tool"
+      && !isDialogEntry(entry)
+      && !entry.element.classList.contains("window-hidden")
+      && !entry.minimized
+    ));
+    const stepX = 28;
+    const stepY = 26;
+    visibleTools.forEach((entry, index) => {
+      if (entry.maximized) toggleMaximize(entry.id);
+      const metrics = readWindowMetrics(entry);
+      const maxLeft = Math.max(0, desktopRect.width - metrics.width);
+      const maxTop = Math.max(0, desktopRect.height - metrics.height);
+      const left = Math.min(maxLeft, 24 + ((index * stepX) % Math.max(stepX, maxLeft || stepX)));
+      const top = Math.min(maxTop, 24 + ((index * stepY) % Math.max(stepY, maxTop || stepY)));
+      setWindowMetrics(entry, { left, top, width: metrics.width, height: metrics.height }, true);
+      entry.element.style.zIndex = `${nextZ(entry.kind, entry)}`;
+    });
+    if (visibleTools.length) {
+      setActiveWindowVisual(visibleTools[visibleTools.length - 1]);
+      scheduleSharedSplitterRefresh();
+      scheduleDesktopLayoutSave(100);
+    }
+    return visibleTools.length;
+  }
+
   return {
     focus,
+    bringToFront: focus,
     focusForExecution,
     pulse,
     registerWindow,
@@ -3373,6 +3507,10 @@ function createWindowManager(refs) {
     show,
     reveal,
     hide,
+    cascadeToolWindows,
+    getActiveWindowId() {
+      return activeWindowId;
+    },
     fitDialog(windowId) {
       const entry = windows.get(windowId);
       if (entry && !isStackedMode() && !isHiddenEntry(entry)) clampDialogPosition(entry);
@@ -4107,13 +4245,33 @@ function createDialogSystem(windowManager, desktop, options = {}) {
       });
     },
     close() {
-      closeAsCancel();
-      queue.length = 0;
+      const pending = queue.splice(0, queue.length);
+      if (active) {
+        const current = active;
+        active = null;
+        if (typeof current.cancelHandler === "function") {
+          try { current.cancelHandler(); } catch {}
+        }
+        try { current.resolve(current.finalResult ?? { ok: false, value: null }); } catch {}
+      }
+      pending.forEach((item) => {
+        try { item.resolve(item.finalResult ?? { ok: false, value: null }); } catch {}
+      });
       windowManager.hide(win.id);
     },
     destroy() {
-      queue.length = 0;
-      closeAsCancel();
+      const pending = queue.splice(0, queue.length);
+      if (active) {
+        const current = active;
+        active = null;
+        if (typeof current.cancelHandler === "function") {
+          try { current.cancelHandler(); } catch {}
+        }
+        try { current.resolve(current.finalResult ?? { ok: false, value: null }); } catch {}
+      }
+      pending.forEach((item) => {
+        try { item.resolve(item.finalResult ?? { ok: false, value: null }); } catch {}
+      });
       windowManager.hide(win.id);
       if (typeof windowManager.unregisterWindow === "function") {
         windowManager.unregisterWindow(win.id);
@@ -4213,7 +4371,7 @@ function createModeController(refs, windowManager) {
   };
 }
 function escapeHtml(value) {
-  return value
+  return String(value ?? "")
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
@@ -4388,6 +4546,7 @@ function scrollElementWithinContainer(target, container, options = {}) {
       window.addEventListener("pointermove", onPointerMove, { passive: false });
       window.addEventListener("pointerup", stopDrag);
       window.addEventListener("pointercancel", stopDrag);
+      splitter.addEventListener("lostpointercapture", stopDrag, { once: true });
       splitter.setPointerCapture?.(event.pointerId);
       event.preventDefault();
     });

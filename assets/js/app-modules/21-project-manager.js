@@ -291,15 +291,40 @@
       #${MANAGER_ID} .pm-filter-wrap { position:relative; display:none; }
       #${MANAGER_ID} .pm-filter-wrap[data-visible="true"] { display:block; }
       #${MANAGER_ID} .pm-filter-actions { display:flex; justify-content:flex-end; gap:6px; width:100%; margin-top:2px; }
-      #${MANAGER_ID} .pm-locations { grid-column:1; grid-row:2; padding:8px 6px; border-right:1px solid var(--line-soft); overflow:auto; }
+      #${MANAGER_ID} .pm-locations { grid-column:1; grid-row:2; padding:8px 6px; border-right:1px solid var(--line-soft); overflow:auto; contain:layout style paint; }
       #${MANAGER_ID} .pm-location { width:100%; display:flex; align-items:center; gap:6px; border:0; border-radius:3px; padding:8px 7px; font:inherit; font-size:12px; color:var(--text); background:transparent; text-align:left; cursor:pointer; }
       #${MANAGER_ID} .pm-location > span:nth-child(2) { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       #${MANAGER_ID} .pm-location:hover { background:var(--surface-hover); }
       #${MANAGER_ID} .pm-location[aria-current="true"] { background:var(--accent); color:var(--text-on-accent); font-weight:600; }
       #${MANAGER_ID} .pm-location-count { margin-left:auto; opacity:.7; font-size:11px; }
       #${MANAGER_ID} .pm-list { grid-column:2; grid-row:2; min-width:0; overflow:auto; }
-      #${MANAGER_ID} .pm-remote-host { grid-column:2; grid-row:2; height:100%; min-width:0; min-height:0; overflow:hidden; }
-      #${MANAGER_ID} .pm-file-area { grid-column:2/-1; grid-row:2; min-width:0; min-height:0; overflow:hidden; }
+      #${MANAGER_ID} .pm-remote-host { grid-column:2; grid-row:2; height:100%; min-width:0; min-height:0; overflow:hidden; contain:layout style paint; }
+      #${MANAGER_ID} .pm-file-area { grid-column:2/-1; grid-row:2; min-width:0; min-height:0; overflow:hidden; contain:layout style paint; }
+      #${MANAGER_ID} .pm-quota { display:inline-flex; align-items:center; gap:6px; font-size:11px; color:var(--text-muted); margin-left:4px; white-space:nowrap; }
+      #${MANAGER_ID} .pm-quota[hidden] { display:none; }
+      #${MANAGER_ID} .pm-quota-bar { appearance:none; border:1px solid color-mix(in srgb, var(--text) 18%, transparent); inline-size:86px; block-size:8px; border-radius:999px; overflow:clip; background:color-mix(in srgb, var(--text) 11%, var(--surface-muted)); --pm-quota-fill:var(--accent); }
+      #${MANAGER_ID} .pm-quota[data-level="warn"] .pm-quota-bar { --pm-quota-fill:var(--warning, #d97706); }
+      #${MANAGER_ID} .pm-quota[data-level="danger"] .pm-quota-bar { --pm-quota-fill:var(--error, #dc2626); }
+      #${MANAGER_ID} .pm-quota-bar::-webkit-progress-bar { background:transparent; }
+      #${MANAGER_ID} .pm-quota-bar::-webkit-progress-value { background:var(--pm-quota-fill); border-radius:999px; transition:inline-size 0.25s ease; }
+      #${MANAGER_ID} .pm-quota-bar::-moz-progress-bar { background:var(--pm-quota-fill); border-radius:999px; }
+      @media (prefers-reduced-motion: reduce) { #${MANAGER_ID} .pm-quota-bar::-webkit-progress-value { transition:none; } }
+      #${MANAGER_ID} .pm-dropzone { position:absolute; inset:6px; z-index:40; display:flex; align-items:center; justify-content:center; padding:18px; border:2px dashed var(--accent); border-radius:8px; background:color-mix(in srgb, var(--surface-raised) 92%, var(--accent) 8%); color:var(--text-heading, var(--text)); font-weight:600; font-size:14px; text-align:center; pointer-events:none; }
+      #${MANAGER_ID} .pm-dropzone[hidden] { display:none; }
+      #${MANAGER_ID} .pm-inspector-head { display:flex; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap; }
+      #${MANAGER_ID} .pm-inspector-head strong { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      #${MANAGER_ID} .pm-inspector-meta { font-size:11px; color:var(--text-muted); white-space:nowrap; }
+      #${MANAGER_ID} .pm-inspector-btn { min-height:22px; padding:1px 8px; font-size:11px; }
+      #${MANAGER_ID} .pm-state-overlay { grid-column:2; grid-row:2; align-self:center; justify-self:center; z-index:8; display:flex; flex-direction:column; align-items:center; gap:10px; max-width:340px; padding:20px 24px; text-align:center; color:var(--text-muted); font-size:13px; background:var(--surface-raised); border:1px solid var(--line-soft); border-radius:8px; box-shadow:0 6px 20px rgba(0,0,0,.12); }
+      #${MANAGER_ID} .pm-state-overlay[hidden] { display:none; }
+      #${MANAGER_ID} .pm-state-overlay .pm-state-actions { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; }
+      #${MANAGER_ID} .pm-state-overlay button { min-height:28px; padding:4px 14px; font-size:12px; cursor:pointer; }
+      #${MANAGER_ID} .pm-spinner { width:20px; height:20px; border:2px solid color-mix(in srgb, var(--text) 18%, transparent); border-top-color:var(--accent); border-radius:50%; animation:pm-spin 0.8s linear infinite; }
+      @keyframes pm-spin { to { transform:rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) { #${MANAGER_ID} .pm-spinner { animation:none; opacity:0.65; } }
+      #${MANAGER_ID} .pm-content { position:relative; }
+      #${MANAGER_ID}:has(.pm-state-overlay:not([hidden])) .fm-empty { visibility:hidden; }
+      @container (max-width:520px) { #${MANAGER_ID} .pm-state-overlay { grid-column:1; grid-row:3; } }
       #${MANAGER_ID} .pm-file-area > .project-tree-host { height:100%; min-height:0; }
       #${MANAGER_ID} [hidden] { display:none !important; }
       #${MANAGER_ID} .pm-list table { width:100%; border-collapse:collapse; table-layout:fixed; }
@@ -369,7 +394,7 @@
     const win = document.createElement("section");
     win.id = MANAGER_ID;
     win.className = "project-manager-embedded";
-    win.innerHTML = `<div class="window-titlebar"><span class="window-title"></span><div class="window-controls"><button class="win-btn" data-win-action="min" type="button">_</button><button class="win-btn" data-win-action="max" type="button">[]</button><button class="win-btn win-btn-close" data-win-action="close" type="button">x</button></div></div><div class="window-content pm-content"><div class="pm-toolbar"><strong class="pm-heading"></strong><input class="pm-search" type="search" maxlength="120" autocomplete="off"><input class="pm-file-input" type="file" accept=".json,.webmars,.p" hidden></div><nav class="pm-locations" aria-label="Project locations"></nav><div class="pm-list"><table><thead><tr><th>Name</th><th>Location</th><th>Files</th><th>Modified</th></tr></thead><tbody></tbody></table><div class="pm-empty" hidden></div><div class="pm-error" hidden></div></div><aside class="pm-inspector" aria-live="polite"></aside><div class="pm-status"><span class="pm-status-text"></span><div class="pm-status-actions"><div class="pm-filter-wrap"><button class="pm-filter-toggle" type="button" aria-expanded="false"></button><div class="pm-filters" hidden><select class="pm-kind" aria-label="Kind"></select><select class="pm-language" aria-label="Language"><option value="">All</option><option value="en">en</option><option value="pt">pt</option><option value="es">es</option><option value="fr">fr</option></select><select class="pm-difficulty" aria-label="Difficulty"></select><select class="pm-sort" aria-label="Sort by"></select><div class="pm-filter-actions"><button class="pm-filter-clear" type="button"></button><button class="pm-filter-apply" type="button"></button></div></div></div><button class="pm-refresh" type="button"></button><button class="pm-import" type="button"></button><button class="pm-export" type="button"></button><button class="pm-new" type="button"></button><span class="pm-page"></span></div></div></div>`;
+    win.innerHTML = `<div class="window-titlebar"><span class="window-title"></span><div class="window-controls"><button class="win-btn" data-win-action="min" type="button">_</button><button class="win-btn" data-win-action="max" type="button">[]</button><button class="win-btn win-btn-close" data-win-action="close" type="button">x</button></div></div><div class="window-content pm-content"><div class="pm-toolbar"><strong class="pm-heading"></strong><input class="pm-search" type="search" maxlength="120" autocomplete="off"><input class="pm-file-input" type="file" accept=".json,.webmars,.p" hidden></div><nav class="pm-locations" aria-label="Project locations"></nav><div class="pm-list"><table><thead><tr><th>Name</th><th>Location</th><th>Files</th><th>Modified</th></tr></thead><tbody></tbody></table><div class="pm-empty" hidden></div><div class="pm-error" hidden></div></div><div class="pm-state-overlay" hidden></div><aside class="pm-inspector" aria-live="polite"></aside><div class="pm-dropzone" hidden></div><div class="pm-status"><span class="pm-status-text"></span><div class="pm-status-actions"><div class="pm-filter-wrap"><button class="pm-filter-toggle" type="button" aria-expanded="false"></button><div class="pm-filters" hidden><select class="pm-kind" aria-label="Kind"></select><select class="pm-language" aria-label="Language"><option value="">All</option><option value="en">en</option><option value="pt">pt</option><option value="es">es</option><option value="fr">fr</option></select><select class="pm-difficulty" aria-label="Difficulty"></select><select class="pm-sort" aria-label="Sort by"></select><div class="pm-filter-actions"><button class="pm-filter-clear" type="button"></button><button class="pm-filter-apply" type="button"></button></div></div></div><button class="pm-refresh" type="button"></button><button class="pm-duplicate" type="button" hidden></button><button class="pm-empty-trash" type="button" hidden></button><button class="pm-import" type="button"></button><button class="pm-export" type="button"></button><button class="pm-new" type="button"></button><span class="pm-quota" hidden><progress class="pm-quota-bar" max="100" value="0" aria-label="Storage usage"></progress><span class="pm-quota-text"></span></span><span class="pm-page"></span></div></div></div>`;
     panel.append(win);
     const fileArea = document.createElement("div");
     fileArea.className = "pm-file-area";
@@ -489,8 +514,19 @@
           remoteView.render(); return;
         }
         if (node.type === "file") {
-          qs(".pm-inspector").hidden = false;
-          qs(".pm-inspector").innerHTML = `<strong>${esc(node.path)}</strong><pre>${esc(node.source)}</pre>`;
+          const inspector = qs(".pm-inspector");
+          inspector.hidden = false;
+          const meta = `${node.lineCount} ${t("lines")} · ${formatBytesCompact(node.bytes)}`;
+          inspector.innerHTML = `<div class="pm-inspector-head"><strong>${esc(node.path)}</strong><span class="pm-inspector-meta">${esc(meta)}</span><button type="button" class="fm-btn pm-inspector-btn pm-inspector-copy">${esc(t("Copy"))}</button><button type="button" class="fm-btn pm-inspector-btn pm-inspector-close" aria-label="${esc(t("Close"))}">\u00d7</button></div><pre>${esc(node.source)}</pre>`;
+          inspector.querySelector?.(".pm-inspector-close")?.addEventListener("click", () => { inspector.hidden = true; });
+          inspector.querySelector?.(".pm-inspector-copy")?.addEventListener("click", async (event) => {
+            const btn = event.currentTarget;
+            try {
+              await navigator.clipboard.writeText(node.source);
+              btn.textContent = t("Copied!");
+              setTimeout(() => { btn.textContent = t("Copy"); }, 1200);
+            } catch { /* ignore clipboard denial */ }
+          });
           return;
         }
         if (expanded.has(node.key)) { expanded.delete(node.key); remoteView.render(); return; }
@@ -516,8 +552,22 @@
         }
         const metadata = documents.get(node.key)?.metadata;
         if (metadata) {
-          const inspector = qs(".pm-inspector"); inspector.hidden = false;
-          inspector.innerHTML = `<strong>${esc(metadata.title || node.name)}</strong><p>${esc(t("Author"))}: ${esc(metadata.author?.username || "—")} · ${esc(t("Language"))}: ${esc(metadata.language || "—")} · ${esc(metadata.license || "")} · r${esc(metadata.revision || metadata.latestRevision || "")}</p><p>${esc(metadata.description || "")}</p>${metadata.instructions ? `<pre>${esc(metadata.instructions)}</pre>` : ""}`;
+          const inspector = qs(".pm-inspector");
+          inspector.hidden = false;
+          const meta = `${t("Author")}: ${metadata.author?.username || "—"} · ${t("Language")}: ${metadata.language || "—"} · r${metadata.revision || metadata.latestRevision || ""}`;
+          const codeText = metadata.instructions || "";
+          inspector.innerHTML = `<div class="pm-inspector-head"><strong>${esc(metadata.title || node.name)}</strong><span class="pm-inspector-meta">${esc(meta)}</span>${codeText ? `<button type="button" class="fm-btn pm-inspector-btn pm-inspector-copy">${esc(t("Copy"))}</button>` : ""}<button type="button" class="fm-btn pm-inspector-btn pm-inspector-close" aria-label="${esc(t("Close"))}">\u00d7</button></div>${metadata.description ? `<p>${esc(metadata.description)}</p>` : ""}${codeText ? `<pre>${esc(codeText)}</pre>` : ""}`;
+          inspector.querySelector?.(".pm-inspector-close")?.addEventListener("click", () => { inspector.hidden = true; });
+          if (codeText) {
+            inspector.querySelector?.(".pm-inspector-copy")?.addEventListener("click", async (event) => {
+              const btn = event.currentTarget;
+              try {
+                await navigator.clipboard.writeText(codeText);
+                btn.textContent = t("Copied!");
+                setTimeout(() => { btn.textContent = t("Copy"); }, 1200);
+              } catch { /* ignore clipboard denial */ }
+            });
+          }
         }
         state.error = "";
         expanded.add(node.key); remoteView.render();
@@ -545,6 +595,8 @@
         if (id === "details") { await browseFiles(selectedNode); return; }
         if (id === "download") { await exportSelected(); return; }
         if (id === "restore") { await restore(item); return; }
+        if (id === "delete-permanent") { await deleteTrashItem(item); return; }
+        if (id === "duplicate") { await duplicateSelected(); return; }
         if (["rename", "delete", "edit", "archive", "revision", "copy-latest", "copy-pinned"].includes(id)) {
           const changed = await root.WebMarsProjectManagerBridge?.action?.(id, item);
           if (changed && request === state.request) await load();
@@ -582,9 +634,14 @@
       qs(".pm-new").hidden = !local;
       qs(".pm-import").hidden = !local;
       qs(".pm-export").hidden = !local;
+      qs(".pm-duplicate").hidden = !local;
+      qs(".pm-empty-trash").hidden = state.location !== "trash";
       remoteConfig.rootLabel = t(labelForLocation(state.location));
       remoteConfig.actions = state.location === "trash"
-        ? [{ id: "restore", label: "Restore", icon: "back" }]
+        ? [
+            { id: "restore", label: "Restore", icon: "back" },
+            { id: "delete-permanent", label: "Delete permanently", icon: "trash", danger: true }
+          ]
         : [{ id: "open", label: state.location === "cloud" ? "Open" : "Open as Local Copy", icon: "file" }, { id: "details", label: "Project files", icon: "folder" }, { id: "download", label: "Download", icon: "download" }];
       if (state.location === "cloud") remoteConfig.actions.push({ id: "rename", label: "Rename", icon: "rename" }, { id: "delete", label: "Delete", icon: "trash", danger: true });
       if (state.location === "mine") remoteConfig.actions.push(
@@ -663,7 +720,137 @@
       renderLocations();
       remoteView.render();
       mountStatusActions();
+      renderStateOverlay();
       qs(".pm-export").disabled = !state.selected || state.loading;
+      qs(".pm-duplicate").disabled = !state.selected || state.loading || state.location !== "local";
+      qs(".pm-empty-trash").disabled = state.loading || state.location !== "trash" || state.items.length === 0;
+      renderQuotaMeter();
+    }
+
+    function renderStateOverlay() {
+      const overlay = qs(".pm-state-overlay");
+      if (!overlay) return;
+      if (state.location === "local") {
+        overlay.hidden = true;
+        return;
+      }
+      if (state.loading && state.items.length === 0) {
+        overlay.hidden = false;
+        overlay.innerHTML = `<div class="pm-spinner" aria-hidden="true"></div><span>${esc(t("Loading..."))}</span>`;
+        return;
+      }
+      if (state.authRequired) {
+        overlay.hidden = false;
+        overlay.innerHTML = `<span>${esc(t("Sign in to Cloud to view and sync your projects."))}</span><div class="pm-state-actions"><button type="button" class="fm-btn pm-overlay-login">${esc(t("Cloud Login"))}</button></div>`;
+        overlay.querySelector(".pm-overlay-login")?.addEventListener("click", async () => {
+          await root.WebMarsProjectManagerBridge?.login?.();
+          void load();
+        });
+        return;
+      }
+      if (state.error) {
+        overlay.hidden = false;
+        overlay.innerHTML = `<span>${esc(state.error)}</span><div class="pm-state-actions"><button type="button" class="fm-btn pm-overlay-retry">${esc(t("Try again"))}</button></div>`;
+        overlay.querySelector(".pm-overlay-retry")?.addEventListener("click", () => void load());
+        return;
+      }
+      overlay.hidden = true;
+    }
+
+    function formatBytesCompact(bytes) {
+      const value = Math.max(0, Number(bytes) || 0);
+      if (value < 1024) return `${value} B`;
+      if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+      return `${(value / (1024 * 1024)).toFixed(2)} MB`;
+    }
+
+    function renderQuotaMeter() {
+      const meter = qs(".pm-quota");
+      if (!meter) return;
+      const showQuota = state.location === "local" || state.location === "trash";
+      meter.hidden = !showQuota;
+      if (!showQuota) return;
+      const info = root.WebMarsProjectManagerBridge?.getLocalStorageQuota?.();
+      if (!info || !(info.maxBytes > 0)) {
+        meter.hidden = true;
+        return;
+      }
+      const bar = meter.querySelector(".pm-quota-bar");
+      const text = meter.querySelector(".pm-quota-text");
+      bar.setAttribute("aria-label", t("Storage usage"));
+      if (state.location === "trash") {
+        const trashPct = Math.min(100, Math.round((info.trashBytes / info.maxBytes) * 100));
+        bar.value = info.trashBytes > 0 ? Math.max(2, trashPct) : 0;
+        meter.dataset.level = trashPct >= 95 ? "danger" : (trashPct >= 80 ? "warn" : "ok");
+        text.textContent = `${t("Recycle bin")}: ${formatBytesCompact(info.trashBytes)}`;
+        meter.title = `${t("Recycle bin")}: ${formatBytesCompact(info.trashBytes)} / ${formatBytesCompact(info.maxBytes)}`;
+        return;
+      }
+      const pct = Math.min(100, Math.round((info.usedBytes / info.maxBytes) * 100));
+      bar.value = info.usedBytes > 0 ? Math.max(2, pct) : 0;
+      meter.dataset.level = pct >= 95 ? "danger" : (pct >= 80 ? "warn" : "ok");
+      text.textContent = `${formatBytesCompact(info.usedBytes)} / ${formatBytesCompact(info.maxBytes)}`;
+      meter.title = `${t("Storage usage")}: ${pct}% (${formatBytesCompact(info.usedBytes)} / ${formatBytesCompact(info.maxBytes)})`;
+    }
+
+    async function confirmDestructiveAction(title, message, confirmLabel) {
+      const bridgeConfirm = root.WebMarsProjectManagerBridge?.confirmAction;
+      if (typeof bridgeConfirm === "function") {
+        return Boolean(await bridgeConfirm(title, message, { confirmLabel, cancelLabel: "Cancel" }));
+      }
+      return typeof root.confirm === "function" ? root.confirm(message) : false;
+    }
+
+    async function deleteTrashItem(item) {
+      if (!item || item.location !== "trash") return;
+      const ok = await confirmDestructiveAction(
+        t("Delete permanently"),
+        t("Permanently delete '{name}' from the recycle bin? This cannot be undone.", { name: item.name }),
+        "Delete"
+      );
+      if (!ok) return;
+      const request = state.request;
+      if (!await root.WebMarsProjectManagerBridge?.hydrateLocalTrash?.()) return;
+      if (!root.WebMarsProjectManagerBridge?.deleteTrashLocal?.(item.id)) {
+        if (request === state.request && state.location === "trash") {
+          state.error = t("Failed to delete project.");
+          renderList();
+        }
+        return;
+      }
+      if (request === state.request && state.location === "trash") void load();
+    }
+
+    async function emptyTrash() {
+      if (state.location !== "trash" || !state.items.length) return;
+      const ok = await confirmDestructiveAction(
+        t("Empty recycle bin"),
+        t("Permanently delete all {count} project(s) in the recycle bin? This cannot be undone.", { count: state.items.length }),
+        "Delete"
+      );
+      if (!ok) return;
+      const request = state.request;
+      if (!root.WebMarsProjectManagerBridge?.emptyTrashLocal?.()) {
+        if (request === state.request && state.location === "trash") {
+          state.error = t("Failed to delete project.");
+          renderList();
+        }
+        return;
+      }
+      if (request === state.request && state.location === "trash") void load();
+    }
+
+    async function duplicateSelected() {
+      const item = state.selected;
+      if (!item || item.location !== "local" || !item.source) return;
+      const library = (await readLocalProjectsAsync()).map((entry) => entry.source);
+      const copy = prepareLocalCopy(item.source, library);
+      if (!root.WebMarsProjectManagerBridge?.duplicateLocal?.(copy)) {
+        state.error = t("Failed to save to browser storage.");
+        renderList();
+        return;
+      }
+      void load();
     }
 
     async function loadCloud(offset = 0) {
@@ -863,6 +1050,9 @@
     qs(".pm-search").placeholder = t("Search");
     qs(".pm-search").setAttribute("aria-label", t("Search"));
     qs(".pm-refresh").textContent = t("Refresh");
+    qs(".pm-duplicate").textContent = t("Duplicate");
+    qs(".pm-empty-trash").textContent = t("Empty recycle bin");
+    qs(".pm-dropzone").textContent = t("Drop project or source files here to import");
     qs(".pm-import").textContent = t("Open from Disk...");
     qs(".pm-export").textContent = t("Download");
     qs(".pm-new").textContent = t("New Project");
@@ -879,15 +1069,23 @@
     qs(".pm-kind").setAttribute("aria-label", t("Kind"));
     qs(".pm-language").setAttribute("aria-label", t("Language"));
     qs(".pm-difficulty").setAttribute("aria-label", t("Difficulty"));
-    qs(".pm-sort").setAttribute("aria-label", t("Updated"));
+    qs(".pm-sort").setAttribute("aria-label", t("Sort by"));
+    qs(".pm-quota-bar")?.setAttribute("aria-label", t("Storage usage"));
     renderList(); renderInspector();
     }
     refreshTranslations();
     root.WebMarsI18n?.subscribe?.(refreshTranslations);
     qs(".pm-refresh").addEventListener("click", () => void load());
+    qs(".pm-duplicate").addEventListener("click", () => void duplicateSelected());
+    qs(".pm-empty-trash").addEventListener("click", () => void emptyTrash());
     qs(".pm-import").addEventListener("click", () => qs(".pm-file-input").click());
     qs(".pm-export").addEventListener("click", exportSelected);
-    qs(".pm-file-input").addEventListener("change", () => { void importFile(qs(".pm-file-input").files?.[0]); });
+    qs(".pm-file-input").addEventListener("change", () => {
+      const input = qs(".pm-file-input");
+      const file = input.files?.[0];
+      input.value = "";
+      void importFile(file);
+    });
     qs(".pm-new").addEventListener("click", () => notify("new", { location: state.location }));
     qs(".pm-filter-toggle").addEventListener("click", () => {
       const open = filtersNode.hidden;
@@ -930,6 +1128,38 @@
         ? state.items.find((item) => String(item.path || "").toLocaleLowerCase() === path) || null
         : null;
       qs(".pm-export").disabled = !state.selected;
+      qs(".pm-duplicate").disabled = !state.selected || state.loading;
+    });
+    let dragDepth = 0;
+    const dropzone = qs(".pm-dropzone");
+    const hasDraggedFiles = (event) => Array.from(event.dataTransfer?.types || []).includes("Files");
+    win.addEventListener("dragenter", (event) => {
+      if (!hasDraggedFiles(event)) return;
+      event.preventDefault();
+      dragDepth += 1;
+      dropzone.hidden = false;
+    });
+    win.addEventListener("dragover", (event) => {
+      if (!hasDraggedFiles(event)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    });
+    win.addEventListener("dragleave", (event) => {
+      if (!hasDraggedFiles(event)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) dropzone.hidden = true;
+    });
+    win.addEventListener("drop", (event) => {
+      if (!hasDraggedFiles(event)) return;
+      event.preventDefault();
+      dragDepth = 0;
+      dropzone.hidden = true;
+      const dropped = Array.from(event.dataTransfer?.files || []);
+      if (!dropped.length) return;
+      const projectFiles = dropped.filter((f) => /\.(?:webmars\.json|json|p)$/i.test(f.name));
+      const sourceFiles = dropped.filter((f) => /\.(?:s|asm|mips|c|c0|h|h0|txt)$/i.test(f.name));
+      if (projectFiles.length) void importFile(projectFiles[0]);
+      else if (sourceFiles.length) void root.WebMarsProjectManagerBridge?.importSourceFiles?.(sourceFiles);
     });
     root.addEventListener("webmars:cloud-session-changed", () => {
       if (["cloud", "mine"].includes(state.location)) void load();

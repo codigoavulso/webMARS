@@ -21,7 +21,7 @@
   ]);
   const REGISTER_ALU_OPS = new Set([
     "add", "addu", "sub", "subu", "and", "or", "xor", "nor", "slt",
-    "sltu", "movn", "movz"
+    "sltu", "movn", "movz", "mul", "clz", "clo"
   ]);
   const SHIFT_IMMEDIATE_OPS = new Set(["sll", "srl", "sra", "rotr"]);
   const SHIFT_VARIABLE_OPS = new Set(["sllv", "srlv", "srav", "rotrv"]);
@@ -215,10 +215,22 @@
     if (row.history.every((entry) => entry === outcome)) row.prediction = !row.prediction;
   }
 
+  const REGISTER_NUMBER_TO_NAME = [
+    "$zero", "$at", "$v0", "$v1", "$a0", "$a1", "$a2", "$a3",
+    "$t0", "$t1", "$t2", "$t3", "$t4", "$t5", "$t6", "$t7",
+    "$s0", "$s1", "$s2", "$s3", "$s4", "$s5", "$s6", "$s7",
+    "$t8", "$t9", "$k0", "$k1", "$gp", "$sp", "$fp", "$ra"
+  ];
+
   function normalizeRegister(value) {
     const token = String(value || "").trim().toLowerCase();
     if (!token.startsWith("$")) return "";
-    if (token === "$0" || token === "$zero") return "$zero";
+    if (token === "$s8") return "$fp";
+    const numMatch = /^\$(\d+)$/.exec(token);
+    if (numMatch) {
+      const idx = Number(numMatch[1]);
+      if (idx >= 0 && idx < REGISTER_NUMBER_TO_NAME.length) return REGISTER_NUMBER_TO_NAME[idx];
+    }
     return token;
   }
 
@@ -684,6 +696,7 @@
     reset() {
       this.history = [];
       this.trace = [];
+      this.dirtyTimelineRows = new Set();
       this.nextUid = 0;
       // Only a replay has values. The static stream executes nothing, so
       // seeding it with the state the recording started from would put numbers
@@ -773,10 +786,13 @@
     isDone() {
       if (!this.program.length) return true;
       const drained = ["IF", "ID", "EX", "MEM"].every((stage) => !this.state.stages[stage]);
+      const traceCapped = this.trace.length >= MAX_TRACE_ROWS;
       // Following a recording, the run ends where the recording ends, even
       // though instructions further down the program were never reached.
-      if (this.followsExecution()) return this.state.traceCursor >= this.execution.entries.length && drained;
-      if (this.state.nextIndex < this.program.length) return false;
+      if (this.followsExecution()) {
+        return (traceCapped || this.state.traceCursor >= this.execution.entries.length) && drained;
+      }
+      if (!traceCapped && this.state.nextIndex < this.program.length) return false;
       return drained;
     }
 
@@ -1029,14 +1045,19 @@
           ID: hazard ? cloneSlot(previous.ID) : cloneSlot(previous.IF),
           IF: hazard ? cloneSlot(previous.IF) : fetched
         };
+        const flushedUids = [];
         flushStages.forEach((stage) => {
           const target = stage === "ID" ? "EX" : "ID";
           if (nextStages[target] && !nextStages[target].bubble) {
             const flushed = this.traceRowFor(nextStages[target].uid);
-            if (flushed) flushed.flushed = true;
+            if (flushed) {
+              flushed.flushed = true;
+              flushedUids.push(flushed.uid);
+            }
           }
           nextStages[target] = bubble("control");
         });
+        historyEntry.flushedUids = flushedUids;
         if (nextStages.MEM && !nextStages.MEM.bubble) {
           memCyclesLeft = nextStages.MEM.usesMemory ? config.memoryLatency : 1;
         } else {
@@ -1088,7 +1109,13 @@
         // easily: 2400 cycles of a four-instruction loop cost 62 MB before this,
         // and a few thousand more exhausted the heap outright.
         historyEntry.timelineChanges.push({ index: slot.index, cycle: cycleKey });
-        timeline[slot.index] = Object.freeze({ ...timeline[slot.index], [cycleKey]: label });
+        let row = timeline[slot.index];
+        if (Object.isFrozen(row)) {
+          row = { ...row };
+          timeline[slot.index] = row;
+        }
+        row[cycleKey] = label;
+        (this.dirtyTimelineRows ||= new Set()).add(slot.index);
       });
       historyEntry.touched = touched;
 
@@ -1176,11 +1203,15 @@
       const timeline = this.state.timeline;
       for (let index = previous.timelineChanges.length - 1; index >= 0; index -= 1) {
         const change = previous.timelineChanges[index];
-        // Rebuild the row without the key this cycle added. Rows stay frozen so
-        // an untouched one is still shared between consecutive snapshots.
-        const row = { ...timeline[change.index] };
-        delete row[change.cycle];
-        timeline[change.index] = Object.freeze(row);
+        let row = timeline[change.index];
+        if (row) {
+          if (Object.isFrozen(row)) {
+            row = { ...row };
+            timeline[change.index] = row;
+          }
+          delete row[change.cycle];
+          (this.dirtyTimelineRows ||= new Set()).add(change.index);
+        }
       }
       this.trace.length = previous.traceLength;
       (previous.touched || []).forEach((uid) => {
@@ -1189,6 +1220,10 @@
           delete row.stages[previous.cycle];
           delete row.flushed;
         }
+      });
+      (previous.flushedUids || []).forEach((uid) => {
+        const row = this.traceRowFor(uid);
+        if (row) delete row.flushed;
       });
       this.nextUid = this.trace.length ? this.trace[this.trace.length - 1].uid + 1 : 0;
       this.state.events.length = previous.eventCount;
@@ -1514,7 +1549,16 @@
             }
           : null,
         events: this.state.events.slice(),
-        timeline: Object.freeze(this.state.timeline.slice()),
+        timeline: (() => {
+          if (this.dirtyTimelineRows && this.dirtyTimelineRows.size) {
+            this.dirtyTimelineRows.forEach((index) => {
+              const row = this.state.timeline[index];
+              if (row && !Object.isFrozen(row)) Object.freeze(row);
+            });
+            this.dirtyTimelineRows.clear();
+          }
+          return Object.freeze(this.state.timeline.slice());
+        })(),
         trace: this.trace,
         program: this.program.slice(),
         programHash: this.programHash,
@@ -2355,6 +2399,7 @@
 
       let simulator = coreApi.createSimulator([], { source: "execution" });
       let latestSnapshot = null;
+      let lastRuntimeRevision = null;
       let loadedSignature = "";
       let selectedUid = null;
       let activeView = "learn";
@@ -3106,6 +3151,9 @@
           return;
         }
         const signature = programSignature(snapshot.textRows);
+        const previousRevision = lastRuntimeRevision;
+        const nextRevision = Number.isFinite(snapshot.runtimeRevision) ? (snapshot.runtimeRevision >>> 0) : null;
+        if (nextRevision !== null) lastRuntimeRevision = nextRevision;
         if (force || signature !== loadedSignature) {
           // A new program invalidates a recording made against the old one:
           // the addresses may still resolve while meaning something else.
@@ -3124,7 +3172,7 @@
           // Between assemblies the baseline keeps following the runtime, so a
           // recording that starts after a reset begins from the right values.
           executionBaseline = readRegisterMap(snapshot) || executionBaseline;
-        } else if (Number(snapshot.steps) === 0) {
+        } else if (Number(snapshot.steps) === 0 || (previousRevision !== null && nextRevision !== null && nextRevision !== previousRevision)) {
           // The runtime was reset. Keeping the old recording would splice two
           // separate runs into one instruction stream, and the pipeline would
           // be asked to explain a jump from the last instruction of one run to
@@ -3521,7 +3569,7 @@
         isConnected: () => true,
         open() {
           shell.open();
-          const current = (!latestSnapshot || latestSnapshot.assembled !== true) && typeof ctx.engine?.getSnapshot === "function"
+          const current = typeof ctx.engine?.getSnapshot === "function"
             ? ctx.engine.getSnapshot()
             : latestSnapshot;
           if (current) loadSnapshot(current);

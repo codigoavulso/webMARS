@@ -421,7 +421,7 @@
     target[key] = Math.min(maximum, (target[key] || 0) + amount);
   }
   function countMap(name, key, amount = 1, maximum = MAX_COUNT) {
-    const map = session.totals[name] ||= {};
+    const map = session.totals[name] || (session.totals[name] = {});
     add(map, key, amount, maximum);
   }
   if (resumed) add(session.totals, "reloads");
@@ -435,7 +435,10 @@
   let startupFailed = scope.__webMarsStartupFailed === true;
   let documentReady = false;
   let lastInput = null;
-  const monotonic = () => scope.performance?.now?.() ?? Date.now();
+  const monoStartFallback = Date.now();
+  const monotonic = () => (scope.performance && typeof scope.performance.now === "function")
+    ? scope.performance.now()
+    : (Date.now() - monoStartFallback);
   let hourlyDeadline = monotonic() + session.hour_remaining_ms;
   const visible = () => document.visibilityState === "visible";
   const focused = () => document.hasFocus?.() === true;
@@ -527,7 +530,7 @@
     let request;
     try {
       request = scope.fetch(endpoint, { method: "POST", credentials: "omit", mode: "cors", redirect: "error",
-        referrerPolicy: "no-referrer", cache: "no-store", keepalive: true,
+        referrerPolicy: "no-referrer", cache: "no-store", keepalive: report.phase === "close",
         headers: { "Content-Type": "application/json" }, body });
     } catch { request = Promise.reject(new Error("Network error")); }
     Promise.resolve(request).then(response => {
@@ -537,7 +540,15 @@
       if (response?.status !== 204 && typeof response?.body?.getReader === "function") {
         return readBoundedResponseText(response).then(text => {
           entry.response = String(text).slice(0, 2048);
-          if (response.status !== 200 || payload.v !== 5) return;
+          if (payload.v !== 5) {
+            if (response.status === 400 || response.status === 413 || response.status === 422) {
+              settleReports(reports, true);
+              entry.rejected_reports = reports.length;
+              entry.error = "Reports rejected";
+            }
+            return;
+          }
+          if (response.status !== 200) return;
           const result = parseBounded(text, MAX_RESPONSE_BYTES);
           if (!Array.isArray(result?.accepted) || !Array.isArray(result?.rejected)) {
             entry.error = "Invalid delivery acknowledgement"; return;
@@ -676,51 +687,58 @@
     for (const phase of STARTUP_PHASES) {
       const duration = entries[phase];
       if (duration === null || duration < 0 || duration > MAX_DURATION_MS) continue;
-      const phases = diag.phases ||= {};
-      recordSimpleMeasure(phases[phase] ||= {}, duration);
+      const phases = diag.phases || (diag.phases = {});
+      recordSimpleMeasure(phases[phase] || (phases[phase] = {}), duration);
     }
   }
   function recordStartup(ok) {
     if (startupMeasured || surface !== "app") return;
     startupMeasured = true;
     const trace = scope.__webMarsStartupTrace;
-    const hidden = trace?.hidden_ever === true || document.visibilityState !== "visible";
+    const hidden = (trace && trace.hidden_ever === true) || document.visibilityState !== "visible";
     const failureAt = scope.__webMarsStartupFailureAtMs;
-    const measured = !ok && Number.isFinite(failureAt) ? failureAt : monotonic();
+    const marks = trace && trace.marks;
+    const readyMark = marks && Number.isFinite(marks.usable_ms)
+      ? marks.usable_ms
+      : (marks && Number.isFinite(marks.runtime_ready_ms) ? marks.runtime_ready_ms : null);
+    const measured = !ok
+      ? (Number.isFinite(failureAt) ? failureAt : monotonic())
+      : (readyMark !== null ? readyMark : monotonic());
     const milliseconds = Math.max(0, Math.min(MAX_DURATION_MS, Math.round(measured)));
     const browser = browserBucket();
-    const stats = session.totals.startup ||= {};
+    const stats = session.totals.startup || (session.totals.startup = {});
     add(stats, "count");
     if (!ok) {
       add(stats, "failed");
     } else if (!hidden) {
-      add(stats.bands ||= {}, STARTUP_BANDS[Math.min(8, Math.floor(milliseconds / 1000))]);
+      const bands = stats.bands || (stats.bands = {});
+      add(bands, STARTUP_BANDS[Math.min(8, Math.floor(milliseconds / 1000))]);
       add(stats, "total_ms", milliseconds, MAX_DURATION_MS);
       stats.max_ms = Math.max(stats.max_ms || 0, milliseconds);
     }
-    const diag = session.totals.startup_diag ||= {};
-    add(diag.cache ||= {}, startupCacheBucket());
-    add(diag.nav ||= {}, startupNavBucket());
-    add(diag.conn ||= {}, startupConnBucket());
-    add(diag.browsers ||= {}, browser);
+    const diag = session.totals.startup_diag || (session.totals.startup_diag = {});
+    add(diag.cache || (diag.cache = {}), startupCacheBucket());
+    add(diag.nav || (diag.nav = {}), startupNavBucket());
+    add(diag.conn || (diag.conn = {}), startupConnBucket());
+    add(diag.browsers || (diag.browsers = {}), browser);
     if (ok) {
       if (hidden) add(diag, "ok_hidden");
       else {
-        recordSimpleMeasure(diag.ok_visible ||= {}, milliseconds);
+        recordSimpleMeasure(diag.ok_visible || (diag.ok_visible = {}), milliseconds);
         recordStartupPhases(diag, trace, milliseconds);
       }
     } else {
-      recordSimpleMeasure(diag.failed ||= {}, milliseconds, hidden);
-      const failure = trace?.failure || {};
-      const stage = STARTUP_STAGE_SET.has(failure.stage) ? failure.stage : (STARTUP_STAGE_SET.has(trace?.stage) ? trace.stage : "unknown");
+      recordSimpleMeasure(diag.failed || (diag.failed = {}), milliseconds, hidden);
+      const failure = (trace && trace.failure) || {};
+      const stage = STARTUP_STAGE_SET.has(failure.stage) ? failure.stage : (STARTUP_STAGE_SET.has(trace && trace.stage) ? trace.stage : "unknown");
       const reason = STARTUP_REASON_SET.has(failure.reason) ? failure.reason : "unknown";
       const asset = STARTUP_ASSET_SET.has(failure.asset) ? failure.asset : "unknown";
       const pair = `${stage}:${reason}`;
-      add(diag.fail_stages ||= {}, stage);
-      add(diag.fail_reasons ||= {}, reason);
-      add(diag.fail_assets ||= {}, asset);
-      add(diag.fail_browsers ||= {}, browser);
-      if (STARTUP_FAIL_PAIR_SET.has(pair)) add(diag.fail_pairs ||= {}, pair);
+      add(diag.fail_stages || (diag.fail_stages = {}), stage);
+      add(diag.fail_reasons || (diag.fail_reasons = {}), reason);
+      add(diag.fail_assets || (diag.fail_assets = {}), asset);
+      add(diag.fail_browsers || (diag.fail_browsers = {}), browser);
+      if (STARTUP_FAIL_PAIR_SET.has(pair)) add(diag.fail_pairs || (diag.fail_pairs = {}), pair);
     }
     save();
   }
@@ -768,7 +786,7 @@
       if (!OPERATION_ERRORS.has(detail)) return false;
       countMap("errors", detail);
     } else if (ACTIONS.has(event)) {
-      if (AUTH_EVENTS.has(event) && !["password", "google", "facebook"].includes(detail)) return false;
+      if (AUTH_EVENTS.has(event) && !["password", "google", "github", "microsoft", "discord", "apple", "facebook"].includes(detail)) return false;
       countMap("actions", event);
     } else return false;
     save();
@@ -776,7 +794,8 @@
   }
   function trackOperationTime(detail, milliseconds) {
     if (documentClosed || !OPERATION_TIMES.has(detail) || !integer(milliseconds, MAX_DURATION_MS)) return false;
-    const stats = (session.totals.operations ||= {})[detail] ||= {};
+    const ops = session.totals.operations || (session.totals.operations = {});
+    const stats = ops[detail] || (ops[detail] = {});
     add(stats, "count");
     add(stats, "total_ms", milliseconds, MAX_DURATION_MS);
     stats.max_ms = Math.max(stats.max_ms || 0, milliseconds);
@@ -860,13 +879,19 @@
       meta: metadata(), totals: cleanTotals(session.totals) })
   });
 
+  let lastInputSampleAt = 0;
   function input(event) {
     if (event.isTrusted !== true || documentClosed) return;
-    sample();
-    lastInput = monotonic();
+    const at = monotonic();
+    lastInput = at;
     if (!session.trusted_input) {
       session.trusted_input = true;
       save();
+    }
+    // Avoid synchronous multi-window layout hit-testing and sessionStorage writes on every keystroke.
+    if (at - lastInputSampleAt >= 2000) {
+      lastInputSampleAt = at;
+      sample();
     }
   }
   scope.addEventListener("pointerdown", input, { capture: true, passive: true });
@@ -885,20 +910,38 @@
     if (typeof event.detail?.ok !== "boolean") return;
     scriptsReady = event.detail.ok;
     if (event.detail.ok) markReady();
-    else startupFailure();
+    else startupFailure(event, true);
   });
-  function startupFailure(event) {
+  function isBenignStartupError(event) {
+    const message = String(event?.message || event?.reason?.message || event?.reason || "");
+    const name = String(event?.reason?.name || event?.error?.name || "");
+    return /ResizeObserver loop/i.test(message) || name === "AbortError";
+  }
+  function startupFailure(event, explicit = false) {
     if (surface !== "app" || documentReady) return;
-    if (isExtensionStartupEvent(event)) return;
+    if (isExtensionStartupEvent(event) || isBenignStartupError(event)) return;
     startupFailed = true;
     scriptsReady = false;
-    scope.__webMarsStartupFailed = true;
+    // Only explicit startup failures (bundle/module load or startup timeout)
+    // may poison window.__webMarsStartupFailed and abort startWebMars().
+    if (explicit) scope.__webMarsStartupFailed = true;
     if (!Number.isFinite(scope.__webMarsStartupFailureAtMs)) scope.__webMarsStartupFailureAtMs = monotonic();
     recordStartup(false);
+    // Persist a close-phase failure snapshot to the localStorage outbox so crashes
+    // before pagehide still recover on the next visit, while keeping network delivery
+    // strictly close-only (sent once on pagehide with the same seq key).
+    if (session.seq < MAX_MS) {
+      const now = Math.max(session.started_ms, Date.now());
+      persistReport({
+        v: 4, session: session.id, seq: session.seq + 1, phase: "close",
+        started_ms: session.started_ms, sent_ms: now, ready: false,
+        meta: metadata(), totals: cleanTotals(session.totals)
+      });
+    }
   }
-  scope.addEventListener("webmars:startup-failed", startupFailure);
-  scope.addEventListener("error", startupFailure);
-  scope.addEventListener("unhandledrejection", startupFailure);
+  scope.addEventListener("webmars:startup-failed", event => startupFailure(event, true));
+  scope.addEventListener("error", event => startupFailure(event, false));
+  scope.addEventListener("unhandledrejection", event => startupFailure(event, false));
   scope.addEventListener("pagehide", closeVisit);
   scope.addEventListener("pageshow", event => {
     if (event.persisted === true) newVisit();

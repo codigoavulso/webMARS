@@ -45,7 +45,7 @@
       .sv-advanced summary { list-style:none; cursor:pointer; display:inline-flex; align-items:center; gap:4px; padding:4px 9px; border:1px solid var(--line); border-radius:4px; background:var(--surface); color:var(--text); font-size:12px; font-weight:600; user-select:none; }
       .sv-advanced summary::-webkit-details-marker { display:none; }
       .sv-advanced summary::after { content:"▾"; font-size:10px; opacity:.75; margin-left:2px; }
-      .sv-advanced[open] summary { border-color:var(--accent); background:var(--accent-soft); color:var(--accent); }
+      .sv-advanced[open] summary { border-color:var(--accent); background:var(--accent-soft); color:var(--accent-strong); }
       .sv-advanced[open] summary::after { content:"▴"; }
       .sv-advanced .sv-exec-group {
         position:absolute; top:calc(100% + 6px); left:0; z-index:30;
@@ -72,7 +72,7 @@
       .sv-exec .tool-btn:disabled { opacity:.45; }
       .sv-exec-state { margin-left:auto; font:11px Consolas, "Courier New", monospace; color:var(--text-muted); padding:2px 8px; border-radius:10px; background:var(--surface); border:1px solid var(--line-soft); }
       .sv-exec-state:empty { display:none; }
-      .sv-exec-state.is-armed { color:var(--accent); border-color:var(--accent); background:var(--accent-soft); font-weight:700; }
+      .sv-exec-state.is-armed { color:var(--accent-strong); border-color:var(--accent); background:var(--accent-soft); font-weight:700; }
       .sv-exec-state.is-stopped { color:var(--warn); border-color:var(--warn); font-weight:700; }
 
       .sv-main { display:flex; flex:1; flex-direction:column; gap:6px; min-height:0; }
@@ -81,7 +81,7 @@
       .sv-mode-switch { display:inline-flex; border:1px solid var(--line); border-radius:6px; overflow:hidden; background:var(--surface); }
       .sv-mode-switch .tool-btn { border:0; border-right:1px solid var(--line); border-radius:0; min-height:28px; padding:4px 14px; font-weight:600; }
       .sv-mode-switch .tool-btn:last-child { border-right:0; }
-      .sv-mode-switch .tool-btn[aria-pressed="true"] { background:var(--accent-soft); color:var(--accent); font-weight:700; }
+      .sv-mode-switch .tool-btn[aria-pressed="true"] { background:var(--accent-soft); color:var(--accent-strong); font-weight:700; }
       .sv-legend-inline { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-left:auto; font:11px Consolas, "Courier New", monospace; color:var(--text-muted); }
       .sv-legend-inline[hidden] { display:none; }
       .sv-legend-chip { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
@@ -138,7 +138,7 @@
       .sv-meta-grid dd.sv-wrap { white-space:normal; word-break:break-word; }
       .sv-args-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:4px 10px; font:10.5px Consolas, "Courier New", monospace; background:var(--surface); padding:6px 8px; border:1px solid var(--line-soft); border-radius:4px; }
       .sv-args-grid span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-      .sv-args-grid b { color:var(--accent); font-weight:700; }
+      .sv-args-grid b { color:var(--accent-strong); font-weight:700; }
       .sv-bits-box { display:flex; flex-direction:column; gap:2px; font:10.5px Consolas, "Courier New", monospace; color:var(--text-muted); background:var(--surface); padding:5px 8px; border:1px solid var(--line-soft); border-radius:4px; }
       .sv-word-note { margin:0; padding-left:16px; font:11px "Segoe UI", Tahoma, sans-serif; color:var(--text-muted); display:flex; flex-direction:column; gap:3px; }
       .sv-legend-card { display:flex; flex-direction:column; gap:8px; font:11.5px "Segoe UI", Tahoma, sans-serif; color:var(--text-muted); }
@@ -181,7 +181,7 @@
       .sv-log-head .sv-filter { display:flex; gap:3px; margin-left:auto; }
       .sv-log-head .sv-filter .tool-btn { margin-left:0; padding:2px 8px; border-radius:4px; font-size:11px; }
       .sv-log-head .tool-btn { margin-left:4px; padding:2px 8px; border-radius:4px; font-size:11px; }
-      .sv-log-head .tool-btn[aria-pressed="true"] { border-color:var(--accent); background:var(--accent-soft); color:var(--accent); font-weight:700; }
+      .sv-log-head .tool-btn[aria-pressed="true"] { border-color:var(--accent); background:var(--accent-soft); color:var(--accent-strong); font-weight:700; }
       .sv-log { flex:1; min-height:0; overflow:auto; border:1px solid var(--line-soft); border-radius:4px; background:var(--surface); font:10.5px Consolas, "Courier New", monospace; padding:4px; display:flex; flex-direction:column; gap:2px; }
       .sv-log-row { display:flex; gap:6px; padding:2px 6px; border-left:3px solid transparent; border-radius:2px; cursor:default; line-height:1.35; }
       button.sv-log-row { width:100%; border:0; border-left:3px solid transparent; background:transparent; color:inherit; text-align:start; cursor:pointer; font:inherit; }
@@ -859,6 +859,7 @@
       let trackedFp = null;
       let trackedRa = null;
       let trackedV0 = null;
+      let trackedArgs = null;
       let trackedPc = null;
       let pendingTransfer = null;
       let observerCallTarget = null;
@@ -1077,6 +1078,7 @@
         trackedFp = readRegister(REG_FP) >>> 0;
         trackedRa = readRegister(REG_RA) >>> 0;
         trackedV0 = readRegister(2) | 0;
+        trackedArgs = [readRegister(4) | 0, readRegister(5) | 0, readRegister(6) | 0, readRegister(7) | 0];
         trackedPc = (latestSnapshot?.pc ?? ctx.engine?.pc ?? 0) >>> 0;
         pendingTransfer = null;
         observerCallTarget = null;
@@ -1115,6 +1117,7 @@
           trackedFp,
           trackedRa,
           trackedV0: typeof trackedV0 === "undefined" ? null : trackedV0,
+          trackedArgs: typeof trackedArgs !== "undefined" && Array.isArray(trackedArgs) ? trackedArgs.slice() : null,
           trackedPc,
           pendingTransfer,
           deepestSp,
@@ -1147,6 +1150,9 @@
         trackedFp = delta.trackedFp;
         trackedRa = delta.trackedRa;
         if (typeof trackedV0 !== "undefined" && typeof delta.trackedV0 !== "undefined") trackedV0 = delta.trackedV0;
+        if (typeof trackedArgs !== "undefined" && typeof delta.trackedArgs !== "undefined") {
+          trackedArgs = Array.isArray(delta.trackedArgs) ? delta.trackedArgs.slice() : null;
+        }
         trackedPc = delta.trackedPc;
         pendingTransfer = delta.pendingTransfer;
         deepestSp = delta.deepestSp;
@@ -1317,6 +1323,17 @@
         else if (!Number.isFinite(trackedRa)) trackedRa = readRegister(REG_RA) >>> 0;
         if (v0Change) trackedV0 = v0Change.after | 0;
         else if (typeof trackedV0 !== "undefined" && !Number.isFinite(trackedV0)) trackedV0 = readRegister(2) | 0;
+        if (typeof trackedArgs !== "undefined") {
+          if (!Array.isArray(trackedArgs)) {
+            trackedArgs = typeof readRegister === "function"
+              ? [readRegister(4) | 0, readRegister(5) | 0, readRegister(6) | 0, readRegister(7) | 0]
+              : [0, 0, 0, 0];
+          }
+          for (let argIdx = 0; argIdx < 4; argIdx += 1) {
+            const argChange = findRegisterChange(event.registerChanges, 4 + argIdx);
+            if (argChange) trackedArgs[argIdx] = argChange.after | 0;
+          }
+        }
         trackedPc = event.pcAfter >>> 0;
 
         const sp = currentSp();
@@ -1530,9 +1547,11 @@
           }
           const returnAddress = transfer.returnAddress >>> 0;
           const caller = frames.length ? frames[frames.length - 1] : null;
-          const capturedArgs = typeof readRegister === "function"
-            ? [readRegister(4) | 0, readRegister(5) | 0, readRegister(6) | 0, readRegister(7) | 0]
-            : null;
+          const capturedArgs = (typeof trackedArgs !== "undefined" && Array.isArray(trackedArgs))
+            ? trackedArgs.slice()
+            : (typeof readRegister === "function"
+              ? [readRegister(4) | 0, readRegister(5) | 0, readRegister(6) | 0, readRegister(7) | 0]
+              : null);
           frameSeq += 1;
           frames.push({
             id: frameSeq,
@@ -1614,12 +1633,12 @@
         }
       }
 
-      function ensureSnapshot() {
-        if (!latestSnapshot && typeof ctx.engine?.getSnapshot === "function") {
+      function ensureSnapshot(force = false) {
+        if ((force || !latestSnapshot) && typeof ctx.engine?.getSnapshot === "function") {
           const snap = ctx.engine.getSnapshot({ includeDataRows: false, shareMemoryWords: true });
           if (snap) {
             latestSnapshot = snap;
-            syncLabels(snap, true);
+            syncLabels(snap, force || !Number.isFinite(lastRuntimeRevision) || (snap.runtimeRevision >>> 0) !== lastRuntimeRevision);
             if (Number.isFinite(snap.runtimeRevision)) {
               lastRuntimeRevision = snap.runtimeRevision >>> 0;
             }
@@ -4253,6 +4272,7 @@
           followCheck.checked = false;
           selectedAddress = wordAddress(Number(slot.dataset.address));
           inspectorMode = "word";
+          setDisplayMode("memory");
           showView("memory");
           centerView(selectedAddress);
           detailCanvas.focus({ preventScroll: true });
@@ -4511,6 +4531,8 @@
 
       closeButton.addEventListener("click", () => {
         hideTooltip();
+        cancelArmedStop();
+        removeObservers();
         shell.close();
       });
 
@@ -4577,11 +4599,17 @@
       applyLayoutClasses();
       scheduleRender();
 
+      window.addEventListener("webmars:theme-changed", () => {
+        scheduleRender();
+      });
+
       return {
+        root: shell.root,
         isConnected: () => connected,
         open() {
           shell.open();
-          ensureSnapshot();
+          if (connected) installObservers();
+          ensureSnapshot(true);
           // The shell re-applies the static translations, so the labels this tool
           // writes itself have to be restored afterwards.
           updateConnectLabel();
@@ -4591,7 +4619,12 @@
           applyLayoutClasses();
           scheduleRender();
         },
-        close: shell.close,
+        close() {
+          hideTooltip();
+          cancelArmedStop();
+          removeObservers();
+          shell.close();
+        },
         onSnapshot(snapshot) {
           if (!snapshot) return;
           latestSnapshot = snapshot;
@@ -4604,7 +4637,8 @@
             trackedSp = readRegister(REG_SP) >>> 0;
             trackedFp = readRegister(REG_FP) >>> 0;
             trackedRa = readRegister(REG_RA) >>> 0;
-        trackedV0 = readRegister(2) | 0;
+            trackedV0 = readRegister(2) | 0;
+            trackedArgs = [readRegister(4) | 0, readRegister(5) | 0, readRegister(6) | 0, readRegister(7) | 0];
             trackedPc = (snapshot.pc ?? ctx.engine?.pc ?? 0) >>> 0;
           } else if (lastRuntimeRevision !== revision) {
             lastRuntimeRevision = revision;
@@ -4618,7 +4652,8 @@
             trackedSp = readRegister(REG_SP) >>> 0;
             trackedFp = readRegister(REG_FP) >>> 0;
             trackedRa = readRegister(REG_RA) >>> 0;
-        trackedV0 = readRegister(2) | 0;
+            trackedV0 = readRegister(2) | 0;
+            trackedArgs = [readRegister(4) | 0, readRegister(5) | 0, readRegister(6) | 0, readRegister(7) | 0];
             trackedPc = (snapshot.pc ?? ctx.engine?.pc ?? 0) >>> 0;
           }
           if (viewTopAddress == null) centerView(currentSp());

@@ -110,18 +110,22 @@
     return hex.slice(0, 32).match(/.{1,4}/g).join(" ");
   }
 
-  async function generateUserKeyPair() {
+  async function generateUserKeyPair(options = {}) {
     const subtle = getSubtleCrypto();
     if (!subtle) throw new Error("Web Crypto API is unavailable in this browser.");
+    const extractable = options?.extractable === true;
     const pair = await subtle.generateKey(
       { name: "ECDH", namedCurve: "P-256" },
-      true,
+      extractable,
       ["deriveBits"]
     );
     const publicJwk = canonicalPublicJwk(await subtle.exportKey("jwk", pair.publicKey));
-    const privateJwk = await subtle.exportKey("jwk", pair.privateKey);
     const fingerprint = await computeKeyFingerprint(publicJwk);
-    return { publicJwk, privateJwk, fingerprint };
+    if (extractable) {
+      const privateJwk = await subtle.exportKey("jwk", pair.privateKey);
+      return { publicJwk, privateKey: pair.privateKey, privateJwk, fingerprint };
+    }
+    return { publicJwk, privateKey: pair.privateKey, fingerprint };
   }
 
   async function importPrivateKey(privateJwk) {
@@ -133,6 +137,12 @@
       false,
       ["deriveBits"]
     );
+  }
+
+  async function resolvePrivateKey(keyPair) {
+    if (keyPair?.privateKey) return keyPair.privateKey;
+    if (keyPair?.privateJwk) return importPrivateKey(keyPair.privateJwk);
+    throw new Error("Missing encryption key.");
   }
 
   async function importPublicKey(publicJwk) {
@@ -162,11 +172,14 @@
     );
   }
 
-  async function derivePinAesKey(pin, saltBytes) {
+  async function derivePinAesKey(pin, saltBytes, iterations = PIN_PBKDF2_ITERATIONS) {
     const subtle = getSubtleCrypto();
+    const safeIterations = Number.isInteger(iterations) && iterations >= 10000 && iterations <= 1000000
+      ? iterations
+      : PIN_PBKDF2_ITERATIONS;
     const baseKey = await subtle.importKey("raw", encoder.encode(String(pin)), "PBKDF2", false, ["deriveKey"]);
     return subtle.deriveKey(
-      { name: "PBKDF2", salt: saltBytes, iterations: PIN_PBKDF2_ITERATIONS, hash: "SHA-256" },
+      { name: "PBKDF2", salt: saltBytes, iterations: safeIterations, hash: "SHA-256" },
       baseKey,
       { name: "AES-GCM", length: 256 },
       false,
@@ -211,7 +224,7 @@
 
     const salt = getRandomValues(new Uint8Array(16));
     const iv = getRandomValues(new Uint8Array(12));
-    const privKey = await importPrivateKey(senderKeyPair.privateJwk);
+    const privKey = await resolvePrivateKey(senderKeyPair);
     const pubKey = await importPublicKey(recipientPublicJwk);
     const aesKey = await deriveSharedAesKey(privKey, pubKey, senderId, recipientId, salt);
     const aad = encoder.encode(`webmars-dm-v${E2EE_VERSION}:${senderId}:${recipientId}:${pinLocked ? 1 : 0}`);
@@ -262,13 +275,16 @@
   }
 
   async function decryptMessageEnvelope({
-    envelope, myUserId, myKeyPair, senderId, recipientId
+    envelope, myUserId, myKeyPair, senderId, recipientId, expectedPeerPublicJwk = null
   }) {
     const data = typeof envelope === "string" ? JSON.parse(envelope) : envelope;
     if (!data || typeof data !== "object" || data.v !== E2EE_VERSION) {
       throw new Error("Unsupported encrypted message format.");
     }
     if (data.pinOnly === true) {
+      if (expectedPeerPublicJwk) {
+        throw new Error("Refusing PIN-only envelope in an encrypted conversation.");
+      }
       return {
         pinLocked: true,
         pinOnly: true,
@@ -280,10 +296,17 @@
     }
     const isSender = Number(myUserId) === Number(senderId);
     const peerPub = isSender ? data.recipientPub : data.senderPub;
-    if (!peerPub || !myKeyPair?.privateJwk) {
+    if (!peerPub || (!myKeyPair?.privateKey && !myKeyPair?.privateJwk)) {
       throw new Error("Missing encryption key.");
     }
-    const privKey = await importPrivateKey(myKeyPair.privateJwk);
+    if (expectedPeerPublicJwk) {
+      const expected = JSON.stringify(canonicalPublicJwk(expectedPeerPublicJwk));
+      const actual = JSON.stringify(canonicalPublicJwk(peerPub));
+      if (expected !== actual) {
+        throw new Error("Sender public key does not match the verified contact key.");
+      }
+    }
+    const privKey = await resolvePrivateKey(myKeyPair);
     const pubKey = await importPublicKey(peerPub);
     const salt = base64ToBytes(data.salt);
     const iv = base64ToBytes(data.iv);
@@ -315,7 +338,7 @@
     if (!isValidPin(pin)) throw new Error("PIN must be exactly 4 digits.");
     const pinSalt = base64ToBytes(pinMeta.salt);
     const pinIv = base64ToBytes(pinMeta.iv);
-    const pinKey = await derivePinAesKey(String(pin).trim(), pinSalt);
+    const pinKey = await derivePinAesKey(String(pin).trim(), pinSalt, pinMeta?.iter);
     const pinAad = encoder.encode(`webmars-pin-v1:${senderId}:${recipientId}`);
     const plainBuf = await getSubtleCrypto().decrypt(
       { name: "AES-GCM", iv: pinIv, additionalData: pinAad },
@@ -333,6 +356,13 @@
     if (typeof indexedDB === "undefined") return Promise.resolve(null);
     if (dbPromise) return dbPromise;
     dbPromise = new Promise((resolve) => {
+      let settled = false;
+      const finish = (db) => {
+        if (settled) return;
+        settled = true;
+        if (!db) dbPromise = null;
+        resolve(db);
+      };
       try {
         const req = indexedDB.open(E2EE_DB_NAME, 1);
         req.onupgradeneeded = () => {
@@ -340,42 +370,60 @@
           if (!db.objectStoreNames.contains(E2EE_KEYS_STORE)) db.createObjectStore(E2EE_KEYS_STORE);
           if (!db.objectStoreNames.contains(E2EE_PINS_STORE)) db.createObjectStore(E2EE_PINS_STORE);
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => resolve(null);
+        req.onsuccess = () => {
+          const db = req.result;
+          db.onversionchange = () => {
+            try { db.close(); } catch { /* ignore */ }
+            dbPromise = null;
+          };
+          finish(db);
+        };
+        req.onerror = () => finish(null);
+        req.onblocked = () => finish(null);
       } catch {
-        resolve(null);
+        finish(null);
       }
     });
     return dbPromise;
   }
 
-  async function idbGet(storeName, key) {
+  async function idbGet(storeName, key, options = {}) {
+    const strict = options?.strict === true;
     const db = await openE2eeDb();
     if (!db) return memoryStore.get(`${storeName}:${key}`) ?? null;
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       try {
         const tx = db.transaction(storeName, "readonly");
         const req = tx.objectStore(storeName).get(key);
         req.onsuccess = () => resolve(req.result ?? null);
-        req.onerror = () => resolve(null);
-      } catch {
-        resolve(null);
+        req.onerror = () => (strict ? reject(req.error || new Error("IndexedDB read failed.")) : resolve(null));
+      } catch (error) {
+        if (strict) reject(error);
+        else resolve(null);
       }
     });
   }
 
-  async function idbSet(storeName, key, value) {
-    memoryStore.set(`${storeName}:${key}`, value);
+  async function idbSet(storeName, key, value, options = {}) {
+    const strict = options?.strict === true;
     const db = await openE2eeDb();
-    if (!db) return;
-    await new Promise((resolve) => {
+    if (!db) {
+      if (strict) throw new Error("IndexedDB unavailable.");
+      memoryStore.set(`${storeName}:${key}`, value);
+      return;
+    }
+    await new Promise((resolve, reject) => {
       try {
         const tx = db.transaction(storeName, "readwrite");
         tx.objectStore(storeName).put(value, key);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
-      } catch {
-        resolve();
+        tx.oncomplete = () => {
+          memoryStore.set(`${storeName}:${key}`, value);
+          resolve();
+        };
+        tx.onerror = () => reject(tx.error || new Error("IndexedDB write failed."));
+        tx.onabort = () => reject(tx.error || new Error("IndexedDB transaction aborted."));
+      } catch (error) {
+        reject(error);
       }
     });
   }
@@ -574,7 +622,8 @@
     const ms = parseIsoMs(isoString);
     if (ms === null) return "";
     try {
-      return new Intl.DateTimeFormat(undefined, {
+      const locale = scope.WebMarsI18n?.getLanguage?.() || undefined;
+      return new Intl.DateTimeFormat(locale, {
         hour: "2-digit",
         minute: "2-digit"
       }).format(new Date(ms));
@@ -629,7 +678,8 @@
     if (key === todayKey) return t("Today");
     if (key === yestKey) return t("Yesterday");
     try {
-      return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" }).format(d);
+      const locale = scope.WebMarsI18n?.getLanguage?.() || undefined;
+      return new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" }).format(d);
     } catch {
       return key;
     }
@@ -814,11 +864,21 @@
     let pollTimer = null;
     let expiryTimer = null;
     let isSending = false;
-    let isLoadingThread = false;
     let requestEpoch = 0;
+    let threadRequestId = 0;
+    let threadRenderToken = 0;
+    let peerKeyRequestId = 0;
 
     let myKeyPair = null;
+    let ensureKeyPromise = null;
+    let ensureKeyEpoch = -1;
+    let ensureKeyOwnerId = 0;
     let peerPublicKey = null; // { publicKeyJwk, fingerprint }
+    let peerPublicKeyOwnerId = 0;
+    let peerKeyLoading = false;
+    let peerKeyError = false;
+    let peerKeyMismatch = false;
+    let confirmedNoPeerKeyForPeerId = 0;
     let pinLockOutgoing = false;
     const PIN_REVEAL_DURATION_MS = 60 * 1000;
     const unlockedMessageTexts = new Map(); // msgId -> { text, hideAtMs }
@@ -874,35 +934,151 @@
     async function ensureMyE2eeKey() {
       const me = typeof getCurrentUser === "function" ? getCurrentUser() : null;
       if (!me?.id || !getSubtleCrypto()) return null;
-      const storeKey = `user-${me.id}`;
-      let stored = await idbGet(E2EE_KEYS_STORE, storeKey);
-      if (!stored?.publicJwk || !stored?.privateJwk) {
-        stored = await generateUserKeyPair();
-        await idbSet(E2EE_KEYS_STORE, storeKey, stored);
+      const epoch = requestEpoch;
+      const ownerId = Number(me.id);
+      if (ensureKeyPromise && ensureKeyEpoch === epoch && ensureKeyOwnerId === ownerId) {
+        return ensureKeyPromise;
       }
-      myKeyPair = stored;
+      ensureKeyEpoch = epoch;
+      ensureKeyOwnerId = ownerId;
+      const task = (async () => {
+        const storeKey = `user-${ownerId}`;
+        let stored;
+        try {
+          stored = await idbGet(E2EE_KEYS_STORE, storeKey, { strict: true });
+        } catch {
+          // Do not overwrite an existing local/server key after a transient read failure.
+          setStatus(t("Could not save the encryption key locally. Messages were not enabled for this browser."), "error");
+          return null;
+        }
+        if (epoch !== requestEpoch) return null;
+        if (stored?.publicJwk && !stored?.privateKey && stored?.privateJwk) {
+          try {
+            const migratedKey = await importPrivateKey(stored.privateJwk);
+            const upgraded = {
+              publicJwk: canonicalPublicJwk(stored.publicJwk),
+              privateKey: migratedKey,
+              fingerprint: stored.fingerprint || await computeKeyFingerprint(stored.publicJwk)
+            };
+            if (epoch !== requestEpoch) return null;
+            await idbSet(E2EE_KEYS_STORE, storeKey, upgraded, { strict: true });
+            stored = upgraded;
+          } catch {
+            // Keep legacy record in place if browser refuses CryptoKey storage.
+          }
+        }
+        let persisted = true;
+        if (!stored?.publicJwk || (!stored?.privateKey && !stored?.privateJwk)) {
+          stored = await generateUserKeyPair();
+          if (epoch !== requestEpoch) return null;
+          try {
+            await idbSet(E2EE_KEYS_STORE, storeKey, stored, { strict: true });
+          } catch {
+            persisted = false;
+            setStatus(t("Could not save the encryption key locally. Messages were not enabled for this browser."), "error");
+          }
+        }
+        const current = typeof getCurrentUser === "function" ? getCurrentUser() : null;
+        if (epoch !== requestEpoch || Number(current?.id) !== ownerId) return null;
+        if (!persisted) return null;
+        myKeyPair = stored;
+        try {
+          await cloudRequestJson("/messages/keys/me", {
+            method: "PUT",
+            body: { publicKeyJwk: stored.publicJwk, fingerprint: stored.fingerprint }
+          });
+        } catch {
+          // Offline / server without key endpoint yet; keep local key.
+        }
+        if (epoch !== requestEpoch) return null;
+        updateIdentity();
+        return stored;
+      })();
+      ensureKeyPromise = task;
       try {
-        await cloudRequestJson("/messages/keys/me", {
-          method: "PUT",
-          body: { publicKeyJwk: stored.publicJwk, fingerprint: stored.fingerprint }
-        });
-      } catch {
-        // Offline / server without key endpoint yet; keep local key.
+        return await task;
+      } finally {
+        if (ensureKeyPromise === task) ensureKeyPromise = null;
       }
-      updateIdentity();
-      return stored;
     }
 
     async function fetchPeerKey(peerId) {
-      if (!peerId) {
-        peerPublicKey = null;
+      const reqId = ++peerKeyRequestId;
+      const epoch = requestEpoch;
+      const normalizedPeerId = Number(peerId) || 0;
+      peerPublicKey = null;
+      peerPublicKeyOwnerId = 0;
+      peerKeyLoading = normalizedPeerId > 0;
+      peerKeyError = false;
+      peerKeyMismatch = false;
+      confirmedNoPeerKeyForPeerId = 0;
+      if (!normalizedPeerId) {
+        peerKeyLoading = false;
         return null;
       }
+      updateE2eeHeader();
       try {
-        const payload = await cloudRequestJson(`/messages/keys/${encodeURIComponent(String(peerId))}`);
-        peerPublicKey = payload?.key?.publicKeyJwk ? payload.key : null;
+        const payload = await cloudRequestJson(`/messages/keys/${encodeURIComponent(String(normalizedPeerId))}`);
+        if (reqId !== peerKeyRequestId || epoch !== requestEpoch || Number(selectedPeer?.id) !== normalizedPeerId) {
+          return null;
+        }
+        const serverPeerKey = payload?.key?.publicKeyJwk ? payload.key : null;
+        peerPublicKey = serverPeerKey;
+        peerPublicKeyOwnerId = serverPeerKey ? normalizedPeerId : 0;
+        const me = typeof getCurrentUser === "function" ? getCurrentUser() : null;
+        if (me?.id) {
+          const pinStoreKey = `peer-key-${me.id}-${normalizedPeerId}`;
+          let existingPin = null;
+          try {
+            existingPin = await idbGet(E2EE_PINS_STORE, pinStoreKey, { strict: true });
+          } catch {
+            if (reqId !== peerKeyRequestId || epoch !== requestEpoch || Number(selectedPeer?.id) !== normalizedPeerId) {
+              return null;
+            }
+            peerKeyError = true;
+            peerKeyLoading = false;
+            updateE2eeHeader();
+            return null;
+          }
+          if (reqId !== peerKeyRequestId || epoch !== requestEpoch || Number(selectedPeer?.id) !== normalizedPeerId) {
+            return null;
+          }
+          if (serverPeerKey?.publicKeyJwk) {
+            if (!existingPin?.publicKeyJwk) {
+              try {
+                await idbSet(E2EE_PINS_STORE, pinStoreKey, {
+                  publicKeyJwk: canonicalPublicJwk(serverPeerKey.publicKeyJwk),
+                  fingerprint: serverPeerKey.fingerprint || await computeKeyFingerprint(serverPeerKey.publicKeyJwk),
+                  pinnedAt: Date.now()
+                });
+              } catch {
+                // In-memory pin still guards this session.
+              }
+            } else {
+              const expected = JSON.stringify(canonicalPublicJwk(existingPin.publicKeyJwk));
+              const actual = JSON.stringify(canonicalPublicJwk(serverPeerKey.publicKeyJwk));
+              if (expected !== actual) {
+                peerKeyMismatch = true;
+              }
+            }
+          } else if (existingPin?.publicKeyJwk) {
+            peerKeyMismatch = true;
+          } else {
+            confirmedNoPeerKeyForPeerId = normalizedPeerId;
+          }
+        }
       } catch {
+        if (reqId !== peerKeyRequestId || epoch !== requestEpoch || Number(selectedPeer?.id) !== normalizedPeerId) {
+          return null;
+        }
         peerPublicKey = null;
+        peerPublicKeyOwnerId = 0;
+        peerKeyError = true;
+        confirmedNoPeerKeyForPeerId = 0;
+      } finally {
+        if (reqId === peerKeyRequestId && epoch === requestEpoch) {
+          peerKeyLoading = false;
+        }
       }
       updateE2eeHeader();
       return peerPublicKey;
@@ -943,7 +1119,11 @@
       }
       pinSettingsBtn.hidden = false;
       e2eeBadgeBtn.hidden = false;
-      if (peerPublicKey && myKeyPair) {
+      if (peerKeyMismatch) {
+        e2eeBadgeBtn.dataset.state = "mismatch";
+        e2eeLabelEl.textContent = `${t("E2EE")} !`;
+        e2eeBadgeBtn.title = t("Encrypted message (could not decrypt with this device key).");
+      } else if (peerPublicKey && myKeyPair && !peerKeyError) {
         e2eeBadgeBtn.dataset.state = "active";
         e2eeLabelEl.textContent = t("E2EE");
         e2eeBadgeBtn.title = t("End-to-end encrypted (click for safety number)");
@@ -1075,47 +1255,88 @@
       if (!msg.encryptedBody) {
         return { text: String(msg.body || ""), e2ee: false, locked: false };
       }
+      const epoch = requestEpoch;
       const me = typeof getCurrentUser === "function" ? getCurrentUser() : null;
       const unlocked = unlockedMessageTexts.get(msg.id);
       if (unlocked) {
         if (Date.now() < unlocked.hideAtMs) {
           const remainingSec = Math.max(1, Math.ceil((unlocked.hideAtMs - Date.now()) / 1000));
-          return { text: unlocked.text, e2ee: true, locked: false, wasPinLocked: true, remainingSec };
+          const cached = decryptedCache.get(msg.id);
+          let isPinOnly = Boolean(cached?.pinOnly);
+          if (!cached && typeof msg.encryptedBody === "string") {
+            try { isPinOnly = JSON.parse(msg.encryptedBody)?.pinOnly === true; } catch {}
+          }
+          return { text: unlocked.text, e2ee: !isPinOnly, pinOnly: isPinOnly, locked: false, wasPinLocked: true, remainingSec };
         }
         relockMessage(msg.id, false);
       }
       if (decryptedCache.has(msg.id)) {
         const cached = decryptedCache.get(msg.id);
-        if (!cached.pinLocked) return { text: cached.text, e2ee: true, locked: false };
-        return { text: "", e2ee: true, locked: true, pinData: cached };
+        if (!cached.pinLocked) return { text: cached.text, e2ee: !cached.pinOnly, locked: false };
+        return { text: "", e2ee: !cached.pinOnly, locked: true, pinData: cached };
       }
       if (!myKeyPair || !me?.id) {
-        try {
-          const parsed = JSON.parse(msg.encryptedBody);
-          if (parsed?.pinOnly === true) {
-            const res = await decryptMessageEnvelope({
-              envelope: parsed, myUserId: me?.id || 0, myKeyPair: null, senderId: msg.senderId, recipientId: msg.recipientId
-            });
-            decryptedCache.set(msg.id, res);
-            return { text: "", e2ee: true, locked: true, pinData: res };
-          }
-        } catch {}
         return { text: t("Encrypted message (key unavailable on this device)."), e2ee: true, locked: false, undecryptable: true };
       }
       try {
+        const peerIdForAuth = Number(msg.senderId) === Number(me.id) ? Number(msg.recipientId) : Number(msg.senderId);
+        const pinStoreKey = `peer-key-${me.id}-${peerIdForAuth}`;
+        let pinnedRecord = null;
+        if (peerIdForAuth > 0) {
+          try {
+            pinnedRecord = await idbGet(E2EE_PINS_STORE, pinStoreKey, { strict: true });
+          } catch {
+            return { text: t("Encrypted message (could not decrypt with this device key)."), e2ee: true, locked: false, undecryptable: true };
+          }
+          if (epoch !== requestEpoch) {
+            return { text: "", e2ee: true, locked: false, undecryptable: true };
+          }
+        }
+        const activeServerPeerKey = (Number(selectedPeer?.id) === peerIdForAuth && peerPublicKeyOwnerId === peerIdForAuth && peerPublicKey?.publicKeyJwk && !peerKeyMismatch)
+          ? peerPublicKey.publicKeyJwk
+          : null;
+        const expectedPeerPublicJwk = pinnedRecord?.publicKeyJwk || activeServerPeerKey || null;
+        let parsedEnv = null;
+        try {
+          parsedEnv = typeof msg.encryptedBody === "string" ? JSON.parse(msg.encryptedBody) : msg.encryptedBody;
+        } catch {}
+        // Refuse to accept or cache pinOnly envelopes until we have confirmed
+        // the peer has neither a local pin nor a published E2EE key.
+        const keyConfirmedAbsent = peerIdForAuth > 0
+          && Number(confirmedNoPeerKeyForPeerId) === peerIdForAuth
+          && !peerKeyError
+          && !peerKeyMismatch;
+        if (parsedEnv?.pinOnly === true && !expectedPeerPublicJwk && !keyConfirmedAbsent) {
+          return { text: t("Encrypted message (could not decrypt with this device key)."), e2ee: true, locked: false, undecryptable: true };
+        }
         const res = await decryptMessageEnvelope({
           envelope: msg.encryptedBody,
           myUserId: me.id,
           myKeyPair,
           senderId: msg.senderId,
-          recipientId: msg.recipientId
+          recipientId: msg.recipientId,
+          expectedPeerPublicJwk
         });
+        if (epoch !== requestEpoch) {
+          return { text: "", e2ee: true, locked: false, undecryptable: true };
+        }
+        if (!pinnedRecord?.publicKeyJwk && expectedPeerPublicJwk && peerIdForAuth > 0) {
+          try {
+            await idbSet(E2EE_PINS_STORE, pinStoreKey, {
+              publicKeyJwk: canonicalPublicJwk(expectedPeerPublicJwk),
+              pinnedAt: Date.now()
+            });
+          } catch {}
+          if (epoch !== requestEpoch) {
+            return { text: "", e2ee: true, locked: false, undecryptable: true };
+          }
+        }
         decryptedCache.set(msg.id, res);
         if (!res.pinLocked) {
-          return { text: res.text, e2ee: true, locked: false };
+          return { text: res.text, e2ee: !res.pinOnly, locked: false };
         }
         // Always stay locked until the user explicitly enters the 4-digit PIN (never auto-reveal).
-        return { text: "", e2ee: true, locked: true, pinData: res };
+        return { text: "", e2ee: !res.pinOnly, pinOnly: Boolean(res.pinOnly), locked: true, pinData: res };
       } catch {
         return { text: t("Encrypted message (could not decrypt with this device key)."), e2ee: true, locked: false, undecryptable: true };
       }
@@ -1155,18 +1376,25 @@
       const wasNearBottom = options.forceScroll === true
         || (messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight) < 80;
 
-      const resolved = await Promise.all(threadMessages.map((msg) => resolveMessageView(msg)));
+      const renderToken = ++threadRenderToken;
+      const epoch = requestEpoch;
+      const renderPeerId = Number(selectedPeer.id);
+      const messagesSnapshot = threadMessages.slice();
+      const resolved = await Promise.all(messagesSnapshot.map((msg) => resolveMessageView(msg)));
+      if (renderToken !== threadRenderToken || epoch !== requestEpoch || Number(selectedPeer?.id) !== renderPeerId) {
+        return;
+      }
 
       let lastDayKey = "";
-      messagesEl.innerHTML = threadMessages.map((msg, idx) => {
+      messagesEl.innerHTML = messagesSnapshot.map((msg, idx) => {
         const dayKey = formatDayKey(msg.createdAt);
         const daySeparator = (dayKey && dayKey !== lastDayKey)
           ? `<div class="chat-day-sep"><span>${escapeHtml(formatDayLabel(msg.createdAt, t))}</span></div>`
           : "";
         if (dayKey) lastDayKey = dayKey;
-        const view = resolved[idx];
+        const view = resolved[idx] || { text: "", e2ee: false, locked: false };
         const isMine = Number(msg.senderId) === myId;
-        const isLatest = idx === threadMessages.length - 1;
+        const isLatest = idx === messagesSnapshot.length - 1;
         const retentionParts = formatRetentionSummary(msg, nowMs, t);
         const receipt = isMine ? (msg.readAt ? "✓✓" : "✓") : "";
         const receiptTitle = isMine ? (msg.readAt ? t("Read") : t("Sent")) : "";
@@ -1282,7 +1510,9 @@
     }
 
     async function handleUnlockMessagePin(msg) {
-      const pinData = decryptedCache.get(msg.id);
+      const epoch = requestEpoch;
+      const msgId = msg.id;
+      const pinData = decryptedCache.get(msgId);
       if (!pinData?.pinLocked) return;
       const result = await runDialogForm({
         title: t("Unlock with PIN"),
@@ -1303,7 +1533,7 @@
           }]
         }]
       }, { windowIdPrefix: "window-chat-pin-unlock" });
-      if (!result?.ok) return;
+      if (!result?.ok || epoch !== requestEpoch) return;
       const pin = String(result.value?.pin || "").trim();
       if (!isValidPin(pin)) {
         setStatus(t("PIN must be exactly 4 digits."), "error");
@@ -1311,20 +1541,26 @@
       }
       try {
         const plain = await unlockPinPayload({ ...pinData, pin });
-        revealPinMessageTemporarily(msg.id, plain);
+        if (epoch !== requestEpoch || !decryptedCache.has(msgId)) return;
+        revealPinMessageTemporarily(msgId, plain);
         setStatus("");
         await renderThread();
       } catch {
+        if (epoch !== requestEpoch) return;
         setStatus(t("Incorrect PIN."), "error");
       }
     }
 
     async function handleManageContactPin() {
       if (!selectedPeer) return;
-      const currentPin = await getContactPin(selectedPeer.id);
+      const epoch = requestEpoch;
+      const peerId = selectedPeer.id;
+      const peerName = selectedPeer.username;
+      const currentPin = await getContactPin(peerId);
+      if (epoch !== requestEpoch) return;
       const result = await runDialogForm({
         title: t("Contact PIN"),
-        message: t("Set a local 4-digit PIN for PIN-protected messages with @{name}. Changing the PIN only affects new messages.", { name: selectedPeer.username }),
+        message: t("Set a local 4-digit PIN for PIN-protected messages with @{name}. Changing the PIN only affects new messages.", { name: peerName }),
         confirmLabel: t("Save"),
         cancelLabel: t("Cancel"),
         width: "430px",
@@ -1342,27 +1578,37 @@
           }]
         }]
       }, { windowIdPrefix: "window-chat-pin-config" });
-      if (!result?.ok) return;
+      if (!result?.ok || epoch !== requestEpoch) return;
       const nextPin = String(result.value?.pin || "").trim();
       if (nextPin && !isValidPin(nextPin)) {
         setStatus(t("PIN must be exactly 4 digits."), "error");
         return;
       }
-      await setContactPin(selectedPeer.id, nextPin);
-      setStatus(nextPin ? t("PIN saved locally for this contact.") : t("PIN cleared for this contact."));
+      try {
+        await setContactPin(peerId, nextPin);
+        if (epoch !== requestEpoch) return;
+        setStatus(nextPin ? t("PIN saved locally for this contact.") : t("PIN cleared for this contact."));
+      } catch {
+        if (epoch !== requestEpoch) return;
+        setStatus(t("Could not save the encryption key locally. Messages were not enabled for this browser."), "error");
+      }
     }
 
     async function handleShowSafetyNumber() {
       if (!selectedPeer) return;
-      if (!myKeyPair || !peerPublicKey?.publicKeyJwk) {
+      const epoch = requestEpoch;
+      const peerId = Number(selectedPeer.id);
+      const peerName = selectedPeer.username;
+      if (!myKeyPair || !peerPublicKey?.publicKeyJwk || peerPublicKeyOwnerId !== peerId) {
         setStatus(t("Recipient has not opened Messages yet to publish an E2EE key."), "error");
         return;
       }
       const safety = await computeSafetyNumber(myKeyPair.publicJwk, peerPublicKey.publicKeyJwk);
+      if (epoch !== requestEpoch || Number(selectedPeer?.id) !== peerId) return;
       await runDialogForm({
         title: t("End-to-end encryption"),
         message: t("ECDH P-256 · HKDF-SHA-256 · AES-256-GCM. Compare this safety number with @{name} to verify your keys:\n{number}", {
-          name: selectedPeer.username,
+          name: peerName,
           number: safety
         }),
         hideConfirm: true,
@@ -1393,6 +1639,7 @@
     }
 
     async function handleDeleteMessage(msg) {
+      const epoch = requestEpoch;
       const me = typeof getCurrentUser === "function" ? getCurrentUser() : null;
       const isMine = Number(msg.senderId) === Number(me?.id);
       let forEveryone = false;
@@ -1415,7 +1662,7 @@
             }]
           }]
         }, { windowIdPrefix: "window-chat-delete" });
-        if (!result?.ok) return;
+        if (!result?.ok || epoch !== requestEpoch) return;
         forEveryone = result.value?.scope === "everyone";
       } else if (typeof runDialogConfirm === "function") {
         const confirmed = await runDialogConfirm({
@@ -1424,12 +1671,13 @@
           confirmLabel: t("Delete"),
           cancelLabel: t("Cancel")
         }, { windowIdPrefix: "window-chat-delete" });
-        if (!confirmed) return;
+        if (!confirmed || epoch !== requestEpoch) return;
       }
       try {
         await cloudRequestJson(`/messages/${encodeURIComponent(String(msg.id))}${forEveryone ? "?forEveryone=1" : ""}`, {
           method: "DELETE"
         });
+        if (epoch !== requestEpoch) return;
         threadMessages = threadMessages.filter((item) => Number(item.id) !== Number(msg.id));
         unlockedMessageTexts.delete(msg.id);
         decryptedCache.delete(msg.id);
@@ -1437,6 +1685,7 @@
         announceActionStatus?.(t("Message deleted."));
         void loadConversations({ silent: true });
       } catch (error) {
+        if (epoch !== requestEpoch) return;
         setStatus(String(error?.message || t("Could not delete the message.")), "error");
       }
     }
@@ -1456,12 +1705,12 @@
     }
 
     async function loadThread(peerId, options = {}) {
-      if (!peerId || isLoadingThread) return;
+      if (!peerId) return;
       const epoch = requestEpoch;
-      isLoadingThread = true;
+      const reqId = ++threadRequestId;
       try {
         const payload = await cloudRequestJson(`/messages/conversations/${encodeURIComponent(String(peerId))}`);
-        if (epoch !== requestEpoch || Number(selectedPeer?.id) !== Number(peerId)) return;
+        if (epoch !== requestEpoch || reqId !== threadRequestId || Number(selectedPeer?.id) !== Number(peerId)) return;
         if (payload?.peer) selectedPeer = { id: Number(payload.peer.id), username: String(payload.peer.username || "") };
         threadMessages = Array.isArray(payload?.messages) ? payload.messages : [];
         await renderThread({ forceScroll: options.forceScroll === true });
@@ -1469,24 +1718,35 @@
           void loadConversations({ silent: true });
         }
       } catch (error) {
-        if (epoch !== requestEpoch) return;
+        if (epoch !== requestEpoch || reqId !== threadRequestId) return;
         if (!options.silent) setStatus(String(error?.message || t("Could not load messages.")), "error");
-      } finally {
-        isLoadingThread = false;
       }
     }
 
     async function selectPeer(peer) {
       if (!peer || !Number(peer.id)) return;
+      const epoch = requestEpoch;
+      const peerId = Number(peer.id);
       relockAllMessages(false);
-      selectedPeer = { id: Number(peer.id), username: String(peer.username || "") };
+      selectedPeer = { id: peerId, username: String(peer.username || "") };
+      peerPublicKey = null;
+      peerPublicKeyOwnerId = 0;
+      peerKeyLoading = true;
+      peerKeyError = false;
+      peerKeyMismatch = false;
+      confirmedNoPeerKeyForPeerId = 0;
+      sendBtn.disabled = true;
       content.setAttribute("data-chat-pane", "thread");
       closePopovers();
       renderConversations();
       threadMessages = [];
-      await fetchPeerKey(selectedPeer.id);
+      await fetchPeerKey(peerId);
+      if (epoch !== requestEpoch || Number(selectedPeer?.id) !== peerId) return;
+      if (!isSending) sendBtn.disabled = false;
       await renderThread({ forceScroll: true });
-      await loadThread(selectedPeer.id, { forceScroll: true });
+      if (epoch !== requestEpoch || Number(selectedPeer?.id) !== peerId) return;
+      await loadThread(peerId, { forceScroll: true });
+      if (epoch !== requestEpoch || Number(selectedPeer?.id) !== peerId) return;
       composeInput.focus({ preventScroll: true });
     }
 
@@ -1497,10 +1757,12 @@
         setStatus(t("Enter a valid user ID or unique username."), "error");
         return;
       }
+      const epoch = requestEpoch;
       const me = typeof getCurrentUser === "function" ? getCurrentUser() : null;
       setStatus(t("Looking up user..."));
       try {
         const payload = await cloudRequestJson(`/messages/users/lookup?q=${encodeURIComponent(parsed.query)}`);
+        if (epoch !== requestEpoch) return;
         const found = payload?.user;
         if (!found || !Number(found.id)) {
           setStatus(t("User not found."), "error");
@@ -1514,6 +1776,7 @@
         setStatus("");
         await selectPeer(found);
       } catch (error) {
+        if (epoch !== requestEpoch) return;
         setStatus(String(error?.message || t("User not found.")), "error");
       }
     }
@@ -1538,45 +1801,134 @@
       }
       const draft = draftCheck.value;
       const me = typeof getCurrentUser === "function" ? getCurrentUser() : null;
-
-      let pinToUse = null;
-      if (pinLockOutgoing) {
-        pinToUse = await getContactPin(draft.peerId);
-        if (!isValidPin(pinToUse)) {
-          const pinRes = await runDialogForm({
-            title: t("Protect with 4-digit PIN"),
-            message: t("Choose a 4-digit PIN for this message (it will be saved locally for this contact)."),
-            confirmLabel: t("Send"),
-            cancelLabel: t("Cancel"),
-            width: "400px",
-            sections: [{
-              fields: [{
-                name: "pin",
-                label: t("4-digit PIN"),
-                type: "pin",
-                reveal: true,
-                inputMode: "numeric",
-                maxLength: 4,
-                pattern: "\\d{4}",
-                autocomplete: "off",
-                value: ""
-              }]
-            }]
-          }, { windowIdPrefix: "window-chat-pin-send" });
-          if (!pinRes?.ok) return;
-          pinToUse = String(pinRes.value?.pin || "").trim();
-          if (!isValidPin(pinToUse)) {
-            setStatus(t("PIN must be exactly 4 digits."), "error");
-            return;
-          }
-          await setContactPin(draft.peerId, pinToUse);
-        }
-      }
-
+      const initialEpoch = requestEpoch;
       isSending = true;
       sendBtn.disabled = true;
-      setStatus(t("Sending message..."));
       try {
+        let targetPeerId = draft.peerId ? Number(draft.peerId) : 0;
+        if (targetPeerId > 0 && peerKeyLoading) {
+          setStatus(t("Could not send the message."), "error");
+          return;
+        }
+        let targetPeerKey = (targetPeerId && peerPublicKeyOwnerId === targetPeerId && peerPublicKey?.publicKeyJwk && !peerKeyMismatch)
+          ? canonicalPublicJwk(peerPublicKey.publicKeyJwk)
+          : null;
+        let keyLookupFailed = targetPeerId > 0 && peerKeyError;
+        let keyMismatchDetected = targetPeerId > 0 && peerKeyMismatch;
+
+        // Resolve recipient before encrypting/PIN-locking so E2EE and PIN protection
+        // can never be silently bypassed when typing a recipient directly.
+        let resolvedPeer = null;
+        let resolvedPeerKeyPayload = null;
+        if (!targetPeerId && draft.recipient?.query) {
+          try {
+            const lookup = await cloudRequestJson(`/messages/users/lookup?q=${encodeURIComponent(draft.recipient.query)}`);
+            if (initialEpoch !== requestEpoch) return;
+            const found = lookup?.user;
+            if (!found || !Number(found.id)) {
+              setStatus(t("User not found."), "error");
+              return;
+            }
+            if (Number(found.id) === Number(me?.id)) {
+              setStatus(t("You cannot send a message to yourself."), "error");
+              return;
+            }
+            targetPeerId = Number(found.id);
+            resolvedPeer = { id: targetPeerId, username: String(found.username || "") };
+            try {
+              const keyPayload = await cloudRequestJson(`/messages/keys/${encodeURIComponent(String(targetPeerId))}`);
+              if (initialEpoch !== requestEpoch) return;
+              resolvedPeerKeyPayload = keyPayload?.key?.publicKeyJwk ? keyPayload.key : null;
+              targetPeerKey = resolvedPeerKeyPayload?.publicKeyJwk ? canonicalPublicJwk(resolvedPeerKeyPayload.publicKeyJwk) : null;
+            } catch {
+              if (initialEpoch !== requestEpoch) return;
+              resolvedPeerKeyPayload = null;
+              targetPeerKey = null;
+              keyLookupFailed = true;
+            }
+          } catch (error) {
+            if (initialEpoch !== requestEpoch) return;
+            setStatus(String(error?.message || t("User not found.")), "error");
+            return;
+          }
+        }
+
+        // Enforce TOFU pin on outgoing sends and refuse plaintext downgrade when
+        // key fetch failed or a pinned key exists for this contact.
+        if (me?.id && targetPeerId && draft.body) {
+          const pinStoreKey = `peer-key-${me.id}-${targetPeerId}`;
+          let existingPin = null;
+          try {
+            existingPin = await idbGet(E2EE_PINS_STORE, pinStoreKey, { strict: true });
+          } catch {
+            if (initialEpoch !== requestEpoch) return;
+            setStatus(t("Could not send the message."), "error");
+            return;
+          }
+          if (initialEpoch !== requestEpoch) return;
+          if (existingPin?.publicKeyJwk) {
+            if (!targetPeerKey || JSON.stringify(canonicalPublicJwk(existingPin.publicKeyJwk)) !== JSON.stringify(canonicalPublicJwk(targetPeerKey))) {
+              keyMismatchDetected = true;
+            }
+          }
+          if (keyMismatchDetected || keyLookupFailed) {
+            setStatus(t("Could not send the message."), "error");
+            return;
+          }
+        }
+
+        if (pinLockOutgoing && draft.attachment?.kind === "private") {
+          setStatus(t("PIN protection cannot encrypt private project attachments yet. Remove the attachment or disable PIN lock."), "error");
+          return;
+        }
+
+        let pinToUse = null;
+        let shouldPersistPin = false;
+        if (pinLockOutgoing) {
+          pinToUse = await getContactPin(targetPeerId);
+          if (initialEpoch !== requestEpoch) return;
+          if (!isValidPin(pinToUse)) {
+            const pinRes = await runDialogForm({
+              title: t("Protect with 4-digit PIN"),
+              message: t("Choose a 4-digit PIN for this message (it will be saved locally for this contact)."),
+              confirmLabel: t("Send"),
+              cancelLabel: t("Cancel"),
+              width: "400px",
+              sections: [{
+                fields: [{
+                  name: "pin",
+                  label: t("4-digit PIN"),
+                  type: "pin",
+                  reveal: true,
+                  inputMode: "numeric",
+                  maxLength: 4,
+                  pattern: "\\d{4}",
+                  autocomplete: "off",
+                  value: ""
+                }]
+              }]
+            }, { windowIdPrefix: "window-chat-pin-send" });
+            if (!pinRes?.ok || initialEpoch !== requestEpoch) return;
+            if (targetPeerId && selectedPeer && Number(selectedPeer.id) !== targetPeerId) {
+              setStatus(t("Conversation changed before sending. Please send again."), "error");
+              return;
+            }
+            pinToUse = String(pinRes.value?.pin || "").trim();
+            if (!isValidPin(pinToUse)) {
+              setStatus(t("PIN must be exactly 4 digits."), "error");
+              return;
+            }
+            shouldPersistPin = true;
+          }
+        }
+
+        if (initialEpoch !== requestEpoch) return;
+        if (targetPeerId && selectedPeer && Number(selectedPeer.id) !== targetPeerId) {
+          setStatus(t("Conversation changed before sending. Please send again."), "error");
+          return;
+        }
+
+        setStatus(t("Sending message..."));
         const bodyPayload = {
           body: draft.body,
           attachment: draft.attachment,
@@ -1584,54 +1936,97 @@
           deleteAfterReadMinutes: draft.deleteAfterReadMinutes,
           pinLocked: Boolean(pinToUse)
         };
-        if (draft.peerId) {
-          bodyPayload.recipientId = draft.peerId;
+        if (targetPeerId) {
+          bodyPayload.recipientId = targetPeerId;
         } else if (draft.recipient?.kind === "id") {
           bodyPayload.recipientId = draft.recipient.id;
         } else if (draft.recipient?.kind === "username") {
           bodyPayload.recipientUsername = draft.recipient.username;
         }
 
+        if (!myKeyPair && targetPeerKey && me?.id && targetPeerId && draft.body) {
+          await ensureMyE2eeKey();
+          if (initialEpoch !== requestEpoch) return;
+        }
+        if (targetPeerKey && draft.body && (!myKeyPair || !me?.id || !targetPeerId)) {
+          setStatus(t("Could not save the encryption key locally. Messages were not enabled for this browser."), "error");
+          return;
+        }
         // Encrypt client-side:
         // - Full E2EE (ECDH P-256 + HKDF-SHA-256 + AES-256-GCM) when recipient key exists (+ optional PIN layer).
         // - Standalone PIN encryption (PBKDF2-HMAC-SHA-256 + AES-256-GCM) when PIN is enabled before recipient opens Messages.
-        if (myKeyPair && peerPublicKey?.publicKeyJwk && me?.id && draft.peerId && draft.body) {
+        if (myKeyPair && targetPeerKey && me?.id && targetPeerId && draft.body) {
           const envelope = await encryptMessageEnvelope({
             senderId: me.id,
-            recipientId: draft.peerId,
+            recipientId: targetPeerId,
             senderKeyPair: myKeyPair,
-            recipientPublicJwk: peerPublicKey.publicKeyJwk,
+            recipientPublicJwk: targetPeerKey,
             plaintext: draft.body,
             pin: pinToUse
           });
           bodyPayload.encryptedBody = envelope;
           bodyPayload.body = "";
-        } else if (pinToUse && me?.id && draft.peerId && draft.body) {
+        } else if (pinToUse && me?.id && targetPeerId && draft.body) {
           const envelope = await encryptPinOnlyEnvelope({
             senderId: me.id,
-            recipientId: draft.peerId,
+            recipientId: targetPeerId,
             plaintext: draft.body,
             pin: pinToUse
           });
           bodyPayload.encryptedBody = envelope;
           bodyPayload.body = "";
+        } else if (pinLockOutgoing && draft.body) {
+          // Never send a PIN-protected message body in plaintext.
+          setStatus(t("PIN protection requires a valid recipient and Web Crypto support."), "error");
+          return;
         }
 
+        const targetPeerWasSelected = Boolean(selectedPeer);
+        const sendingPeerId = Number(targetPeerId) || 0;
         const response = await cloudRequestJson("/messages", {
           method: "POST",
           body: bodyPayload
         });
-        const sent = response?.message;
-        composeInput.value = "";
-        pendingAttachment = null;
-        renderAttachmentChip();
-        updateCharCounter();
+        if (initialEpoch !== requestEpoch) return;
+        if (shouldPersistPin && targetPeerId && isValidPin(pinToUse)) {
+          try {
+            await setContactPin(targetPeerId, pinToUse);
+          } catch {
+            // Do not fail a sent message if local PIN caching fails.
+          }
+          if (initialEpoch !== requestEpoch) return;
+        }
+        const stillSameThread = selectedPeer
+          ? Number(selectedPeer.id) === sendingPeerId
+          : !targetPeerWasSelected;
+        if (stillSameThread) {
+          composeInput.value = "";
+          pendingAttachment = null;
+          renderAttachmentChip();
+          updateCharCounter();
+        }
         setStatus(t("Message sent."));
         announceActionStatus?.(t("Message sent."));
-        if (sent) {
+        const sent = response?.message;
+        if (sent && stillSameThread) {
           // PIN-protected messages always remain locked for both sender and recipient until unlocked with the PIN.
-          if (!selectedPeer && response?.recipient) {
-            selectedPeer = { id: Number(response.recipient.id), username: String(response.recipient.username || "") };
+          if (!selectedPeer && (resolvedPeer || response?.recipient)) {
+            selectedPeer = resolvedPeer || { id: Number(response.recipient.id), username: String(response.recipient.username || "") };
+            if (resolvedPeer && resolvedPeerKeyPayload) {
+              peerPublicKey = resolvedPeerKeyPayload;
+              peerPublicKeyOwnerId = Number(selectedPeer.id);
+              confirmedNoPeerKeyForPeerId = 0;
+              peerKeyError = false;
+              peerKeyMismatch = false;
+              updateE2eeHeader();
+            } else if (resolvedPeer && !keyLookupFailed) {
+              peerPublicKey = null;
+              peerPublicKeyOwnerId = 0;
+              peerKeyError = false;
+              peerKeyMismatch = false;
+              confirmedNoPeerKeyForPeerId = Number(selectedPeer.id);
+              updateE2eeHeader();
+            }
             content.setAttribute("data-chat-pane", "thread");
           }
           threadMessages.push(sent);
@@ -1639,20 +2034,26 @@
         }
         void loadConversations({ silent: true });
       } catch (error) {
+        if (initialEpoch !== requestEpoch) return;
         setStatus(String(error?.message || t("Could not send the message.")), "error");
       } finally {
         isSending = false;
-        sendBtn.disabled = !selectedPeer && !recipientInput.value.trim();
+        if (initialEpoch === requestEpoch) {
+          sendBtn.disabled = !selectedPeer && !recipientInput.value.trim();
+        }
       }
     }
 
     async function handleAttachPublic() {
+      const epoch = requestEpoch;
       closePopovers();
       let publications = [];
       try {
         const payload = await publicLibrary.requestJson("/publications?limit=40", { authenticated: false });
+        if (epoch !== requestEpoch) return;
         publications = Array.isArray(payload?.publications) ? payload.publications : [];
       } catch {
+        if (epoch !== requestEpoch) return;
         // Users can still enter a publication slug or link manually.
       }
       const options = [
@@ -1674,7 +2075,7 @@
           ]
         }]
       }, { windowIdPrefix: "window-chat-attach-public" });
-      if (!result?.ok) return;
+      if (!result?.ok || epoch !== requestEpoch) return;
       const chosen = String(result.value?.slug || "").trim() || String(result.value?.pick || "").trim();
       if (!chosen) return;
       const parsedToken = chosen.replace(/^https?:\/\/[^/]+/i, "").replace(/^#?\/?p\//i, "").trim();
@@ -1702,6 +2103,7 @@
     }
 
     async function handleAttachExample() {
+      const epoch = requestEpoch;
       closePopovers();
       const entries = (typeof getExamples === "function" ? getExamples() : []) || [];
       if (!entries.length) {
@@ -1727,7 +2129,7 @@
           }]
         }]
       }, { windowIdPrefix: "window-chat-attach-example" });
-      if (!result?.ok) return;
+      if (!result?.ok || epoch !== requestEpoch) return;
       const exampleId = String(result.value?.exampleId || "").trim().toLowerCase();
       const entry = entries.find((item) => String(item.id || "").toLowerCase() === exampleId);
       const checked = validateAttachment({
@@ -1745,12 +2147,15 @@
     }
 
     async function handleAttachPrivate() {
+      const epoch = requestEpoch;
       closePopovers();
       setStatus(t("Loading private projects..."));
       let items = [];
       try {
         items = (await listPrivateProjects()) || [];
+        if (epoch !== requestEpoch) return;
       } catch (error) {
+        if (epoch !== requestEpoch) return;
         setStatus(String(error?.message || t("Could not load private projects.")), "error");
         return;
       }
@@ -1778,11 +2183,12 @@
           }]
         }]
       }, { windowIdPrefix: "window-chat-attach-private" });
-      if (!result?.ok) return;
+      if (!result?.ok || epoch !== requestEpoch) return;
       const picked = items[Number(result.value?.projectIndex)];
       if (!picked) return;
       try {
         const rawProject = await loadPrivateProject(picked);
+        if (epoch !== requestEpoch) return;
         const serialized = serializePrivateProject(rawProject);
         const files = Array.isArray(serialized?.files) ? serialized.files : [];
         const checked = validateAttachment({
@@ -1801,6 +2207,7 @@
         renderAttachmentChip();
         setStatus("");
       } catch (error) {
+        if (epoch !== requestEpoch) return;
         setStatus(String(error?.message || t("Could not attach the selected project.")), "error");
       }
     }
@@ -1873,12 +2280,22 @@
     refreshBtn.addEventListener("click", () => {
       void loadConversations();
       if (selectedPeer) {
-        void fetchPeerKey(selectedPeer.id).then(() => loadThread(selectedPeer.id));
+        const epoch = requestEpoch;
+        const peerId = Number(selectedPeer.id);
+        void fetchPeerKey(peerId).then(() => {
+          if (epoch !== requestEpoch || Number(selectedPeer?.id) !== peerId) return;
+          void loadThread(peerId);
+        });
       }
     });
     threadRefreshBtn.addEventListener("click", () => {
       if (selectedPeer) {
-        void fetchPeerKey(selectedPeer.id).then(() => loadThread(selectedPeer.id, { forceScroll: true }));
+        const epoch = requestEpoch;
+        const peerId = Number(selectedPeer.id);
+        void fetchPeerKey(peerId).then(() => {
+          if (epoch !== requestEpoch || Number(selectedPeer?.id) !== peerId) return;
+          void loadThread(peerId, { forceScroll: true });
+        });
       }
     });
     backBtn.addEventListener("click", () => {
@@ -1957,6 +2374,11 @@
       }
     });
 
+    win.addEventListener("webmars:window-closed", () => {
+      stopTimers();
+      closePopovers();
+      relockAllMessages(false);
+    });
     updateRetentionInputs();
     updatePinToggleUi();
     applyTranslations();
@@ -1966,10 +2388,16 @@
         updateIdentity();
         windowManager.show(win.id);
         startTimers();
-        void ensureMyE2eeKey();
+        const openEpoch = requestEpoch;
+        const keyReady = ensureMyE2eeKey();
         void loadConversations();
         if (selectedPeer) {
-          void fetchPeerKey(selectedPeer.id).then(() => loadThread(selectedPeer.id, { forceScroll: true }));
+          const peerId = selectedPeer.id;
+          void Promise.all([keyReady, fetchPeerKey(peerId)]).then(() => {
+            if (openEpoch === requestEpoch && Number(selectedPeer?.id) === Number(peerId)) {
+              return loadThread(peerId, { forceScroll: true });
+            }
+          });
         }
       },
       refreshTranslations: applyTranslations,
@@ -1983,6 +2411,11 @@
         pendingAttachment = null;
         myKeyPair = null;
         peerPublicKey = null;
+        peerPublicKeyOwnerId = 0;
+        peerKeyLoading = false;
+        peerKeyError = false;
+        peerKeyMismatch = false;
+        confirmedNoPeerKeyForPeerId = 0;
         pinLockOutgoing = false;
         relockAllMessages(false);
         decryptedCache.clear();
@@ -1994,7 +2427,8 @@
         updateCharCounter();
         renderConversations();
         void renderThread();
-        win.classList.add("window-hidden");
+        if (typeof windowManager !== "undefined" && typeof windowManager?.hide === "function") windowManager.hide(win.id);
+        else win.classList.add("window-hidden");
       }
     };
   }
@@ -2020,7 +2454,6 @@
     computeSafetyNumber,
     encryptMessageEnvelope,
     encryptPinOnlyEnvelope,
-    decryptMessageEnvelope,
     decryptMessageEnvelope,
     unlockPinPayload,
     createUserMessagingWindow

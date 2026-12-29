@@ -12,8 +12,8 @@
     style.id = STYLE_ID;
     style.textContent = `
       .shunt-tool { display:flex; flex-direction:column; gap:8px; height:100%; box-sizing:border-box; padding:8px; font:12px "Segoe UI", Tahoma, sans-serif; }
-      .shunt-canvas-wrap { border:1px solid var(--line); background:#d3d3d3; flex:1; overflow:hidden; }
-      .shunt-canvas { display:block; width:100%; height:100%; background:#d3d3d3; }
+      .shunt-canvas-wrap { border:1px solid var(--line); background:var(--surface-inset, var(--surface)); flex:1; overflow:hidden; }
+      .shunt-canvas { display:block; width:100%; height:100%; background:var(--surface-inset, var(--surface)); }
       .shunt-info { border:1px solid var(--line); background:var(--surface); padding:6px; font-family:Consolas, monospace; white-space:pre-wrap; min-height:90px; }
       .shunt-footer { display:flex; align-items:center; justify-content:space-between; gap:8px; }
       .shunt-footer .ctrl { flex:1; text-align:center; font-weight:700; color:var(--text); }
@@ -149,11 +149,16 @@
       function render() {
         const gameOn = readWordSafe(ADDR_GAME_ON) !== 0;
         const turns = readWordSafe(ADDR_NUM_TURNS);
-        g.fillStyle = "#d3d3d3";
+        const rootStyles = getComputedStyle(document.documentElement);
+        const bg = rootStyles.getPropertyValue("--surface-inset").trim()
+          || rootStyles.getPropertyValue("--surface").trim()
+          || "#d3d3d3";
+        const fg = rootStyles.getPropertyValue("--text").trim() || "#222";
+        g.fillStyle = bg;
         g.fillRect(0, 0, GRAPHIC_WIDTH, GRAPHIC_HEIGHT);
 
         if (!gameOn) {
-          g.fillStyle = "#222";
+          g.fillStyle = fg;
           g.font = "18px Segoe UI";
           g.fillText(t("ScavengerHunt not initialized by administrator program."), 42, 200);
           info.textContent = [
@@ -200,7 +205,7 @@
 
       function resetState() {
         locations = makeRandomLocations();
-        initializeMemoryForDemo();
+        if (connected) initializeMemoryForDemo();
         updatePlayers();
         render();
       }
@@ -209,12 +214,14 @@
       // pass cannot keep it in the current language on its own.
       function refreshToolText() {
         connectButton.textContent = connected ? t("Disconnect from MIPS") : t("Connect to MIPS");
+        render();
       }
 
       connectButton.addEventListener("click", () => {
         connected = !connected;
         refreshToolText();
         if (connected) {
+          if (readWordSafe(ADDR_GAME_ON) === 0) initializeMemoryForDemo();
           updatePlayers();
           render();
           ctx.messagesPane.postMars(t("[tool] ScavengerHunt connected."));
@@ -224,6 +231,7 @@
       resetButton.addEventListener("click", resetState);
       closeButton.addEventListener("click", shell.close);
 
+      window.addEventListener("webmars:theme-changed", render);
       resetState();
 
       subscribeLanguageChange(refreshToolText);

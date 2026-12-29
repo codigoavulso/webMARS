@@ -148,7 +148,7 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
         { label: "Backstep", command: "backstep", shortcut: "F8", enabled: () => refs.buttons?.backstep?.disabled !== true },
         { label: "Reset", command: "reset", shortcut: "F12", enabled: () => refs.buttons?.reset?.disabled !== true },
         { label: () => "Clear all breakpoints", command: "clearBreakpoints", shortcut: "Ctrl+K" },
-        { label: () => `Toggle all breakpoints`, command: "toggleAllBreakpoints", shortcut: "Ctrl+T" }
+        { label: "Toggle all breakpoints", command: "toggleAllBreakpoints", shortcut: "Ctrl+T" }
       ],
       Settings: [
         { label: "Show Labels Window (symbol table)", command: "toggleShowLabelsWindow", check: (st) => st.preferences.showLabelsWindow },
@@ -502,6 +502,19 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
         const anchor = refs.root.querySelector(".menu-item.active");
         hide();
         if (!(anchor instanceof HTMLElement)) return;
+        const direction = event.shiftKey ? -1 : 1;
+        const visibleMenuItems = menuItems.filter((item) => (
+          item instanceof HTMLElement
+          && !item.matches(":disabled,[hidden]")
+          && item.getClientRects().length > 0
+        ));
+        const menuIdx = visibleMenuItems.indexOf(anchor);
+        if (menuIdx >= 0 && menuIdx + direction >= 0 && menuIdx + direction < visibleMenuItems.length) {
+          const adjacentMenu = visibleMenuItems[menuIdx + direction];
+          setRovingMenuItem(adjacentMenu);
+          adjacentMenu.focus({ preventScroll: true });
+          return;
+        }
         const focusableSelector = 'a[href],area[href],button,input:not([type="hidden"]),select,textarea,iframe,[tabindex]';
         const focusable = Array.from(document.querySelectorAll(focusableSelector)).filter((element) => (
           element instanceof HTMLElement
@@ -512,7 +525,6 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
         ));
         const anchorIndex = focusable.indexOf(anchor);
         if (anchorIndex < 0 || !focusable.length) return;
-        const direction = event.shiftKey ? -1 : 1;
         const nextIndex = (anchorIndex + direction + focusable.length) % focusable.length;
         focusable[nextIndex]?.focus({ preventScroll: true });
         return;
@@ -548,7 +560,7 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
         const activeRow = rows[current];
         if (isNext && activeRow?.classList.contains("has-submenu")) {
           event.preventDefault();
-          activeRow.dispatchEvent(new PointerEvent("pointerenter", { bubbles: true }));
+          activeRow.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
           submenuPopup.querySelector(".menu-row:not(:disabled)")?.focus();
           return;
         }

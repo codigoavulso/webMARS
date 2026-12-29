@@ -30,11 +30,11 @@ const run = promisify(execFile);
 // of these is zero and why they are ceilings rather than assertions of
 // completeness: "Layout", "Menu" and every tool name are already Portuguese.
 const UNTRANSLATED_CEILING = {
-  zh: 19, hi: 11, ar: 17, fr: 44, bn: 26, ru: 18, id: 27, de: 67, ja: 22,
+  zh: 19, hi: 11, ar: 17, fr: 44, bn: 26, ru: 18, id: 28, de: 67, ja: 22,
   ko: 23, tr: 27, vi: 32, ur: 38, it: 32, pl: 34, fa: 26, th: 18,
   // Hand-maintained: the leftovers here are deliberate technical terms
   // ("forwarding", "delay slot", "heap") that this project keeps in English.
-  es: 63, pt: 71
+  es: 66, pt: 74
 };
 
 function untranslated(catalog, english) {

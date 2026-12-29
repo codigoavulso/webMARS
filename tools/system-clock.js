@@ -40,7 +40,7 @@
       .sc-regs td.sc-value { text-align:right; }
       .sc-log { flex:1; min-height:60px; overflow:auto; border:1px solid var(--line); background:var(--surface); font:11px Consolas, "Courier New", monospace; padding:3px; }
       .sc-log div { padding:1px 3px; }
-      .sc-log div.sc-irq { color:var(--accent); font-weight:700; }
+      .sc-log div.sc-irq { color:var(--accent-strong); font-weight:700; }
       .sc-note { font-size:10px; color:var(--text-faint); }
       .sc-warn { color:var(--warn); font-weight:700; }
       .sc-footer { margin-top:auto; display:flex; align-items:center; gap:8px; }
@@ -259,7 +259,11 @@
 
       function poke(name, value) {
         try {
-          ctx.engine?.writeWord?.(addressOf(name), value >>> 0);
+          if (typeof ctx.engine?.writeDeviceWord === "function") {
+            ctx.engine.writeDeviceWord(addressOf(name), value >>> 0);
+          } else {
+            ctx.engine?.writeWord?.(addressOf(name), value >>> 0);
+          }
         } catch {
           // A memory configuration without MMIO simply has no clock.
         }
@@ -536,7 +540,10 @@
         ctx.messagesPane.postMars(`${t("[tool] System Clock: the timer counts executed instructions (or real milliseconds) and, when the program sets control bit 1, raises the MARS timer interrupt so the handler at the exception address runs.")}\n`);
       });
 
-      closeButton.addEventListener("click", shell.close);
+      closeButton.addEventListener("click", () => {
+        removeObserver();
+        shell.close();
+      });
 
       subscribeLanguageChange(() => {
         shell.refreshTranslations?.();
@@ -560,14 +567,19 @@
       scheduleRender();
 
       return {
+        root: shell.root,
         isConnected: () => connected,
         open() {
           shell.open();
+          if (connected) installObserver();
           updateConnectLabel();
           applyLayoutClasses();
           scheduleRender();
         },
-        close: shell.close,
+        close() {
+          removeObserver();
+          shell.close();
+        },
         onSnapshot(snapshot) {
           if (!snapshot) return;
           latestSnapshot = snapshot;

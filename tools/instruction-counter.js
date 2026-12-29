@@ -21,7 +21,7 @@
       .icount-fill[data-ic-fill="r"] { background:linear-gradient(90deg, #42a5f5, #1e88e5); }
       .icount-fill[data-ic-fill="i"] { background:linear-gradient(90deg, #66bb6a, #43a047); }
       .icount-fill[data-ic-fill="j"] { background:linear-gradient(90deg, #ffa726, #fb8c00); }
-      .icount-bar span { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--text); font:700 11px Consolas, monospace; }
+      .icount-bar span { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--text); font:700 11px Consolas, monospace; text-shadow:0 0 3px var(--surface), 0 0 3px var(--surface); }
       .icount-footer { margin-top:auto; display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:4px; border-top:1px solid var(--line); }
       .icount-footer .ctrl { flex:1; text-align:center; font-size:11px; font-weight:600; color:var(--text-muted); }
       .icount-footer .tool-btn { min-width:96px; }
@@ -171,6 +171,15 @@
       return {
         open: shell.open,
         close: shell.close,
+        onSnapshot: (() => {
+          let lastRevision = null;
+          return (snapshot) => {
+            if (!snapshot) return;
+            const revision = snapshot.runtimeRevision >>> 0;
+            if (lastRevision !== null && lastRevision !== revision) resetCounters();
+            lastRevision = revision;
+          };
+        })(),
         ...ctx.createInstructionCounterEvents({ isConnected: () => connected, history, countInstruction, render })
       };
     }

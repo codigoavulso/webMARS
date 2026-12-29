@@ -699,7 +699,7 @@
       700,
       `<div class="window-content" style="display:flex;flex-direction:column;min-height:0;padding:0;overflow:hidden">
         <div class="mars-help-footer" style="flex:none;justify-content:space-between">
-          <span>webMARS · pt-PT</span>
+          <span id="mars-manual-lang">webMARS · Manual</span>
           <a class="tool-btn" id="mars-manual-detach" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:inherit">Open in new tab</a>
         </div>
         <iframe id="mars-manual-frame" title="${escape(translate("Open the Manual"))}" style="flex:1;width:100%;min-height:0;border:0"></iframe>
@@ -820,12 +820,26 @@
       });
     }
 
+    let activeMipsResizeObserver = null;
+
     function bindMipsDivider(layout, divider) {
       if (!(layout instanceof HTMLElement) || !(divider instanceof HTMLElement)) return;
       scheduleMipsSplit(layout);
+      if (activeMipsResizeObserver) {
+        activeMipsResizeObserver.disconnect();
+        activeMipsResizeObserver = null;
+      }
       if (typeof ResizeObserver === "function") {
-        const observer = new ResizeObserver(() => scheduleMipsSplit(layout));
+        const observer = new ResizeObserver(() => {
+          if (!layout.isConnected) {
+            observer.disconnect();
+            if (activeMipsResizeObserver === observer) activeMipsResizeObserver = null;
+            return;
+          }
+          scheduleMipsSplit(layout);
+        });
         observer.observe(layout);
+        activeMipsResizeObserver = observer;
       }
       divider.addEventListener("pointerdown", (event) => {
         event.preventDefault();
@@ -843,10 +857,12 @@
         const stop = () => {
           document.removeEventListener("pointermove", onPointerMove);
           document.removeEventListener("pointerup", stop);
+          document.removeEventListener("pointercancel", stop);
         };
 
         document.addEventListener("pointermove", onPointerMove);
         document.addEventListener("pointerup", stop, { once: true });
+        document.addEventListener("pointercancel", stop, { once: true });
       });
     }
 
@@ -1039,7 +1055,7 @@
     docTitleCloseButton?.addEventListener("click", cancelPendingDocumentOpen, { capture: true });
 
     window.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape") return;
+      if (event.defaultPrevented || event.key !== "Escape") return;
       if (!manualWin.classList.contains("window-hidden")) {
         windowManager.hide(manualWin.id);
         return;

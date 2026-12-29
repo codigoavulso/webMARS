@@ -20,7 +20,7 @@ function hasActiveRuntimeEventConsumer(instances) {
   return false;
 }
 
-function deliverToolSnapshotBatch(instances, snapshots, onError = () => {}, isEligible = null) {
+function deliverToolSnapshotBatch(instances, snapshots, onError = () => {}, isEligible = null, onDelivered = null) {
   const queue = Array.isArray(snapshots)
     ? (snapshots.length === 1 && snapshots[0] ? snapshots : snapshots.filter(Boolean))
     : (snapshots ? [snapshots] : []);
@@ -36,6 +36,7 @@ function deliverToolSnapshotBatch(instances, snapshots, onError = () => {}, isEl
           batchIndex: snapshotIndex,
           isLast: snapshotIndex === queue.length - 1
         });
+        if (typeof onDelivered === "function") onDelivered(toolId, snapshot);
       } catch (error) {
         try {
           onError(toolId, error);
@@ -69,6 +70,9 @@ function deliverToolRuntimeEventBatch(instances, events, onError = () => {}, eve
   instances.forEach((tool, toolId) => {
     if (!tool || tool.runtimeEventConsumer !== true || !isRuntimeToolActive(tool)) return;
     try {
+      if (typeof tool.ensureRevisionSynced === "function") {
+        tool.ensureRevisionSynced();
+      }
       if (typeof tool.onRuntimeEventBatch === "function") {
         tool.onRuntimeEventBatch(queue, {
           batchSize: queue.length,
@@ -453,6 +457,7 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
   });
   let loadPromise = null;
   let latestSnapshot = null;
+  const toolSyncedRevisions = new Map();
   let toolEntries = [...FALLBACK_TOOLS].sort((a, b) => a.label.localeCompare(b.label));
 
   function sortTools(entries) {
@@ -887,15 +892,44 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
             : (instance.open?.windowRoot instanceof HTMLElement
               ? instance.open.windowRoot
               : (instance.close?.windowRoot instanceof HTMLElement ? instance.close.windowRoot : null));
+          const wrappedClose = typeof instance.close === "function" ? instance.close : () => {};
+          if (windowRoot && typeof windowRoot.addEventListener === "function") {
+            let closingFromEvent = false;
+            windowRoot.addEventListener("webmars:window-closed", () => {
+              if (closingFromEvent) return;
+              closingFromEvent = true;
+              try {
+                wrappedClose();
+              } finally {
+                closingFromEvent = false;
+              }
+            });
+          }
           return {
             open: instance.open,
-            close: typeof instance.close === "function" ? instance.close : () => {},
+            close: wrappedClose,
             onSnapshot: typeof instance.onSnapshot === "function" ? instance.onSnapshot : () => {},
             snapshotConsumer: typeof instance.onSnapshot === "function",
             onRuntimeEvent: typeof instance.onRuntimeEvent === "function" ? instance.onRuntimeEvent : () => {},
             onRuntimeEventBatch: typeof instance.onRuntimeEventBatch === "function" ? instance.onRuntimeEventBatch : null,
             onRuntimeBatchEnd: typeof instance.onRuntimeBatchEnd === "function" ? instance.onRuntimeBatchEnd : null,
             onBackstep: typeof instance.onBackstep === "function" ? instance.onBackstep : null,
+            ensureRevisionSynced: typeof instance.onSnapshot === "function"
+              ? () => {
+                  const currentRevision = Number.isFinite(engine?.runtimeRevision)
+                    ? (engine.runtimeRevision >>> 0)
+                    : (Number.isFinite(latestSnapshot?.runtimeRevision) ? (latestSnapshot.runtimeRevision >>> 0) : null);
+                  if (currentRevision === null || toolSyncedRevisions.get(definition.id) === currentRevision) return;
+                  const syncSnapshot = captureSeedSnapshot();
+                  if (syncSnapshot) {
+                    latestSnapshot = syncSnapshot;
+                    instance.onSnapshot(syncSnapshot, { batched: false, batchSize: 1, batchIndex: 0, isLast: true });
+                    if (Number.isFinite(syncSnapshot.runtimeRevision)) {
+                      toolSyncedRevisions.set(definition.id, syncSnapshot.runtimeRevision >>> 0);
+                    }
+                  }
+                }
+              : null,
             runtimeEventConsumer: typeof instance.onRuntimeEvent === "function"
               || typeof instance.onRuntimeEventBatch === "function",
             isRuntimeActive: typeof instance.isConnected === "function"
@@ -942,7 +976,17 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
   }
 
   function deliverSnapshots(snapshots, targetInstances = instances, isEligible = null) {
-    deliverToolSnapshotBatch(targetInstances, snapshots, reportSnapshotFailure, isEligible);
+    deliverToolSnapshotBatch(
+      targetInstances,
+      snapshots,
+      reportSnapshotFailure,
+      isEligible,
+      (toolId, snapshot) => {
+        if (Number.isFinite(snapshot?.runtimeRevision)) {
+          toolSyncedRevisions.set(toolId, snapshot.runtimeRevision >>> 0);
+        }
+      }
+    );
   }
 
   function activeInstances(consumerKind = "any") {
@@ -977,7 +1021,7 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
       return toolEntries.map(({ id, label }) => ({ id, label }));
     },
     loadManifest: ensureLoaded,
-    async open(toolId) {
+    async open(toolId, options = {}) {
       await uiUsable;
       // Built-in tools can be opened while the optional manifest downloads.
       if (!toolEntries.some((entry) => entry.id === toolId)) await ensureLoaded();
@@ -996,7 +1040,7 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
         messagesPane.postMars(`${translateText("[warn] Tool '{toolId}' not found.", { toolId })}\n`);
         return;
       }
-      if (!alreadyCreated) {
+      if (!alreadyCreated || tool.snapshotConsumer === true) {
         const seedSnapshot = captureSeedSnapshot();
         if (seedSnapshot) {
           latestSnapshot = seedSnapshot;
@@ -1004,7 +1048,7 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
         }
       }
       tool.open();
-      window.WebMarsUsage?.track("tool_open", toolId);
+      if (options?.passive !== true) window.WebMarsUsage?.track("tool_open", toolId);
     },
     onSnapshot(snapshot, options = {}) {
       if (!snapshot) return;

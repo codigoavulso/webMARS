@@ -724,7 +724,13 @@
 
       function readByteSafe(address) {
         try {
-          return ctx.engine.readByte(address >>> 0, false) & 0xff;
+          const addr = address >>> 0;
+          if (typeof ctx.engine.readRawWord === "function") {
+            const aligned = (addr & ~3) >>> 0;
+            const shift = (addr & 3) * 8;
+            return (ctx.engine.readRawWord(aligned) >>> shift) & 0xff;
+          }
+          return ctx.engine.readByte(addr, false) & 0xff;
         } catch {
           return 0;
         }
@@ -732,7 +738,17 @@
 
       function writeByteSafe(address, value) {
         try {
-          ctx.engine.writeByte(address >>> 0, value & 0xff);
+          const addr = address >>> 0;
+          const byte = value & 0xff;
+          if (typeof ctx.engine.readRawWord === "function" && typeof ctx.engine.writeDeviceWord === "function") {
+            const aligned = (addr & ~3) >>> 0;
+            const shift = (addr & 3) * 8;
+            const current = ctx.engine.readRawWord(aligned) >>> 0;
+            const next = ((current & ~(0xff << shift)) | (byte << shift)) >>> 0;
+            ctx.engine.writeDeviceWord(aligned, next);
+            return true;
+          }
+          ctx.engine.writeByte(addr, byte);
           return true;
         } catch {
           return false;
@@ -1483,6 +1499,11 @@
           writeByteSafe(RECEIVER_DATA, byte & 0xff);
           writeByteSafe(RECEIVER_CONTROL, readyBitSet(RECEIVER_CONTROL));
         });
+        if ((readByteSafe(RECEIVER_CONTROL) & 0x2) !== 0
+          && typeof ctx.engine?.requestExternalInterrupt === "function") {
+          const cause = (globalThis.WebMarsExternalInterrupts?.keyboard ?? 0x40) | 0;
+          ctx.engine.requestExternalInterrupt(cause);
+        }
       }
 
       function syncDeviceRegisters() {
@@ -1523,6 +1544,8 @@
         }, 16);
       }
 
+      let attachedMmioBase = null;
+
       function detachMmioObserver() {
         try {
           detachMemoryObserver();
@@ -1530,12 +1553,14 @@
           // Ignore observer detach failures.
         }
         detachMemoryObserver = () => {};
+        attachedMmioBase = null;
       }
 
       function attachMmioObserver() {
         detachMmioObserver();
         if (!ctx.engine || typeof ctx.engine.registerMemoryObserver !== "function") return;
         const { RECEIVER_DATA, RECEIVER_CONTROL, TRANSMITTER_DATA, TRANSMITTER_CONTROL } = addresses();
+        attachedMmioBase = RECEIVER_DATA >>> 0;
         detachMemoryObserver = ctx.engine.registerMemoryObserver({
           start: RECEIVER_DATA,
           end: TRANSMITTER_DATA,
@@ -1568,6 +1593,11 @@
                 writeByteSafe(TRANSMITTER_DATA, 0);
                 writeByteSafe(TRANSMITTER_CONTROL, readyBitSet(TRANSMITTER_CONTROL));
               });
+              if ((readByteSafe(TRANSMITTER_CONTROL) & 0x2) !== 0
+                && typeof ctx.engine?.requestExternalInterrupt === "function") {
+                const cause = (globalThis.WebMarsExternalInterrupts?.display ?? 0x80) | 0;
+                ctx.engine.requestExternalInterrupt(cause);
+              }
               scheduleStatusUpdate();
             });
           }
@@ -1986,10 +2016,12 @@
       subscribeLanguageChange(refreshUiText);
       resetTerminalState();
       updateMetrics();
-      resetDevice();
+      if (connected) resetDevice();
       refreshUiText();
+      let lastRuntimeRevision = null;
 
       return {
+        root: shell.root,
         isConnected: () => connected,
         open() {
           shell.open();
@@ -2020,6 +2052,27 @@
             updateStatus();
             return;
           }
+          if ((addresses().RECEIVER_DATA >>> 0) !== attachedMmioBase) {
+            attachMmioObserver();
+          }
+          const revision = snapshot ? (snapshot.runtimeRevision >>> 0) : null;
+          if (lastRuntimeRevision !== null && revision !== null && lastRuntimeRevision !== revision) {
+            lastRuntimeRevision = revision;
+            mouseMotionCoalescer.reset();
+            activeMousePointers.clear();
+            observerWriteCount = 0;
+            observerReadCount = 0;
+            inputQueue.clear();
+            resetTerminalState();
+            history.clear(getSnapshotStep(snapshot));
+            history.sync(snapshot);
+            resetDevice();
+            dirtyAll = true;
+            scheduleRender();
+            updateStatus();
+            return;
+          }
+          if (revision !== null) lastRuntimeRevision = revision;
           const nextStep = getSnapshotStep(snapshot);
           const previousStep = getSnapshotStep(previous);
           if (previous == null) {

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import test from "node:test";
-import { loadScripts } from "./helpers/engines.mjs";
+import { loadScripts, projectRoot } from "./helpers/engines.mjs";
 
 const { WebMarsModules } = await loadScripts(["assets/js/app-modules/19-user-messaging.js"], { crypto: globalThis.crypto, TextEncoder, TextDecoder, btoa, atob });
 const api = WebMarsModules.userMessaging;
@@ -210,4 +212,29 @@ test("E2EE ECDH P-256 + HKDF-SHA-256 + AES-256-GCM and optional 4-digit PIN laye
   assert.equal(pinOnlyLocked.pinLocked, true);
   assert.equal(await api.unlockPinPayload({ ...pinOnlyLocked, pin: "4321" }), "Combinado por fora!");
   await assert.rejects(() => api.unlockPinPayload({ ...pinOnlyLocked, pin: "1111" }));
+});
+
+test("E2EE generates non-extractable CryptoKey by default and migrates legacy privateJwk", async () => {
+  const modern = await api.generateUserKeyPair();
+  assert.equal(modern.privateKey?.extractable, false);
+  assert.equal(modern.privateJwk, undefined);
+
+  const legacy = await api.generateUserKeyPair({ extractable: true });
+  assert.ok(legacy.privateJwk && typeof legacy.privateJwk === "object");
+
+  const env = await api.encryptMessageEnvelope({
+    senderId: 10,
+    recipientId: 20,
+    senderKeyPair: { publicJwk: legacy.publicJwk, privateJwk: legacy.privateJwk },
+    recipientPublicJwk: modern.publicJwk,
+    plaintext: "Legacy to non-extractable OK"
+  });
+  const dec = await api.decryptMessageEnvelope({
+    envelope: env, myUserId: 20, myKeyPair: modern, senderId: 10, recipientId: 20
+  });
+  assert.equal(dec.text, "Legacy to non-extractable OK");
+
+  const messagingSource = await readFile(resolve(projectRoot, "assets/js/app-modules/19-user-messaging.js"), "utf8");
+  assert.match(messagingSource, /req\.onblocked\s*=\s*\(\)\s*=>\s*finish\(null\)/);
+  assert.match(messagingSource, /if\s*\(!db\)\s*dbPromise\s*=\s*null;/);
 });

@@ -164,6 +164,15 @@ function computeOnlineSourceUsage(files) {
 
 function saveOnlineSourceFile(name, source) {
   const safeName = normalizeOnlineSourcePath(name);
+  if (!safeName) {
+    return {
+      ok: false,
+      reason: "invalid_path",
+      usageBytes: computeOnlineSourceUsage(loadOnlineSourceFolder()),
+      maxBytes: ONLINE_SOURCE_MAX_BYTES,
+      totalFiles: loadOnlineSourceFolder().length
+    };
+  }
   const nextEntry = {
     name: safeName,
     source: String(source ?? ""),
@@ -489,20 +498,21 @@ function createBrowserStorageManager(refs, windowManager) {
   }
 
   async function handleDelete() {
-    if (!state.selectedPath) return;
+    const targetPath = state.selectedPath;
+    if (!targetPath) return;
     const ok = await requestConfirmDialog(
       "Delete file?",
-      translateText("Delete '{name}' from browser storage?", { name: state.selectedPath }),
+      translateText("Delete '{name}' from browser storage?", { name: targetPath }),
       { confirmLabel: "Delete", cancelLabel: "Cancel" }
     );
     if (!ok) return;
-    const result = removeOnlineSourceFile(state.selectedPath);
+    const result = removeOnlineSourceFile(targetPath);
     if (!result.ok) {
       postMarsMessage("[error] Failed to delete browser storage file.");
       return;
     }
-    postMarsMessage("Deleted '{name}' from browser storage.", { name: state.selectedPath });
-    state.selectedPath = "";
+    postMarsMessage("Deleted '{name}' from browser storage.", { name: targetPath });
+    if (state.selectedPath === targetPath) state.selectedPath = "";
     render();
   }
 
@@ -543,6 +553,11 @@ function createBrowserStorageManager(refs, windowManager) {
 
   return {
     async openForLoad() {
+      if (typeof state.resolver === "function") {
+        const prev = state.resolver;
+        state.resolver = null;
+        prev(null);
+      }
       state.mode = "open";
       state.selectedPath = "";
       state.pendingSource = "";
@@ -555,6 +570,11 @@ function createBrowserStorageManager(refs, windowManager) {
       });
     },
     async openForSave(defaultPath, source) {
+      if (typeof state.resolver === "function") {
+        const prev = state.resolver;
+        state.resolver = null;
+        prev(null);
+      }
       state.mode = "save";
       state.selectedPath = normalizeOnlineSourcePath(defaultPath || "untitled.s");
       state.pendingSource = String(source ?? "");

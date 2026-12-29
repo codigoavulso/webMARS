@@ -17,6 +17,7 @@
     let fileCounter = 0;
     let suppressInput = false;
     let activeFileChangeHandler = typeof options.onActiveFileChange === "function" ? options.onActiveFileChange : null;
+    let closeFileRequestHandler = typeof options.onCloseFileRequest === "function" ? options.onCloseFileRequest : null;
     let filesChangeGuard = typeof options.onBeforeFilesChange === "function" ? options.onBeforeFilesChange : null;
     let getProjectFileNames = () => [];
     let lastActiveFileChangeKey = "";
@@ -258,7 +259,7 @@
     }
 
     function refreshCompletion() {
-      if (!completionLanguageEnabled() || editor.readOnly) return hideCompletion();
+      if (!completionLanguageEnabled() || editor.readOnly || document.activeElement !== editor) return hideCompletion();
       const context = completionLineContext();
       if (!context) return hideCompletion();
       const language = currentCompletionLanguage();
@@ -342,6 +343,7 @@
 
     function isDiscardableEmptyFile(file) {
       if (!file || typeof file !== "object") return false;
+      if (file.projectOwned !== false) return false;
       const source = String(file.source ?? "").trim();
       const savedSource = String(file.savedSource ?? "").trim();
       return source.length === 0 && savedSource.length === 0;
@@ -577,17 +579,42 @@
     function renderTabs() {
       if (!editorTabs) return;
       const { files, activeFileId } = ensureState();
+      editorTabs.setAttribute("role", "tablist");
       editorTabs.innerHTML = "";
       files.forEach((file) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = `subtab-btn editor-file-tab${file.id === activeFileId ? " active" : ""}${file.readOnly === true ? " readonly" : ""}`;
-        button.dataset.fileId = file.id;
-        button.title = file.readOnly === true ? `${file.name} (${translateText("Read-only")})` : file.name;
+        const isActive = file.id === activeFileId;
         const dirty = file.source !== file.savedSource;
         const prefix = file.readOnly === true ? "[RO] " : "";
-        button.textContent = dirty ? `*${prefix}${file.name}` : `${prefix}${file.name}`;
-        editorTabs.appendChild(button);
+        const label = dirty ? `*${prefix}${file.name}` : `${prefix}${file.name}`;
+        const title = file.readOnly === true ? `${file.name} (${translateText("Read-only")})` : file.name;
+        const closeLabel = translateText("Close '{name}'", { name: file.name });
+
+        const tab = document.createElement("div");
+        tab.setAttribute("role", "presentation");
+        tab.className = `subtab-btn editor-file-tab${isActive ? " active" : ""}${file.readOnly === true ? " readonly" : ""}${dirty ? " dirty" : ""}`;
+        tab.dataset.fileId = file.id;
+        tab.title = title;
+
+        const button = document.createElement("button");
+        button.type = "button";
+        button.setAttribute("role", "tab");
+        button.setAttribute("aria-selected", isActive ? "true" : "false");
+        button.className = "editor-file-tab-label";
+        button.dataset.fileId = file.id;
+        button.title = title;
+        button.textContent = label;
+
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "editor-file-tab-close";
+        closeBtn.dataset.closeFileId = file.id;
+        closeBtn.setAttribute("aria-label", closeLabel);
+        closeBtn.title = `${closeLabel} (Ctrl+W)`;
+        closeBtn.textContent = "\u00d7";
+
+        tab.appendChild(button);
+        tab.appendChild(closeBtn);
+        editorTabs.appendChild(tab);
       });
     }
 
@@ -845,9 +872,13 @@
 
     function moveEditorCaret(key, repetitions = 1, extend = false) {
       const source = String(editor.value || "");
-      const anchor = editor.selectionStart ?? 0;
-      const focus = editor.selectionEnd ?? anchor;
-      const origin = key === "ArrowLeft" || key === "ArrowUp" ? anchor : focus;
+      const start = editor.selectionStart ?? 0;
+      const end = editor.selectionEnd ?? start;
+      const isBackward = editor.selectionDirection === "backward";
+      const anchor = extend ? (isBackward ? end : start) : start;
+      const origin = extend
+        ? (isBackward ? start : end)
+        : (key === "ArrowLeft" || key === "ArrowUp" ? start : end);
       let target = origin;
       if (key === "ArrowLeft") target = Math.max(0, origin - repetitions);
       if (key === "ArrowRight") target = Math.min(source.length, origin + repetitions);
@@ -868,8 +899,12 @@
         const lineLength = (lineEnd < 0 ? source.length : lineEnd) - lineStart;
         target = lineStart + Math.min(column, lineLength);
       }
-      if (extend) editor.setSelectionRange(anchor, target);
-      else editor.setSelectionRange(target, target);
+      if (extend) {
+        if (target < anchor) editor.setSelectionRange(target, anchor, "backward");
+        else editor.setSelectionRange(anchor, target, "forward");
+      } else {
+        editor.setSelectionRange(target, target);
+      }
     }
 
     editor.addEventListener("input", () => {
@@ -916,6 +951,9 @@
     editor.addEventListener("mousedown", (event) => {
       if (event.ctrlKey || event.metaKey) {
         rectangularSelection = true;
+        syncEditorModes();
+      } else if (rectangularSelection && event.button === 0) {
+        rectangularSelection = false;
         syncEditorModes();
       }
     });
@@ -1066,15 +1104,61 @@
 
     getI18n()?.subscribe?.(() => {
       hideCompletion();
-      refreshCompletion();
+      renderTabs();
+      if (document.activeElement === editor) refreshCompletion();
     });
+
+    function requestCloseFile(fileId) {
+      if (!fileId) return;
+      if (typeof closeFileRequestHandler === "function") {
+        closeFileRequestHandler(fileId);
+        return;
+      }
+      const { files, activeFileId } = ensureState();
+      const idx = files.findIndex((file) => file.id === fileId);
+      if (idx < 0) return;
+      if (files.length <= 1) {
+        const replacement = createScratchFile();
+        applyFiles([replacement], replacement.id, true, { reason: "close" });
+        return;
+      }
+      const updated = files.filter((file) => file.id !== fileId);
+      const nextIndex = Math.max(0, Math.min(idx, updated.length - 1));
+      const wasActive = fileId === activeFileId;
+      applyFiles(updated, wasActive ? updated[nextIndex].id : activeFileId, wasActive, { reason: "close" });
+    }
 
     editorTabs?.addEventListener("click", (event) => {
       const target = event.target;
       if (!(target instanceof HTMLElement)) return;
+      const closeBtn = target.closest("[data-close-file-id]");
+      if (closeBtn instanceof HTMLElement) {
+        event.stopPropagation();
+        requestCloseFile(closeBtn.dataset.closeFileId || "");
+        return;
+      }
       const tab = target.closest("[data-file-id]");
       if (!(tab instanceof HTMLElement)) return;
       activateFile(tab.dataset.fileId || "");
+    });
+
+    editorTabs?.addEventListener("mousedown", (event) => {
+      if (event.button !== 1) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && target.closest("[data-file-id]")) {
+        event.preventDefault();
+      }
+    });
+
+    editorTabs?.addEventListener("auxclick", (event) => {
+      if (event.button !== 1) return;
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      const tab = target.closest("[data-file-id]");
+      if (!(tab instanceof HTMLElement)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      requestCloseFile(tab.dataset.fileId || "");
     });
 
     ensureState();
@@ -1160,6 +1244,16 @@
         applyFiles([replacement], replacement.id, true, { reason: "closeAll" });
         return { closedCount, replacement };
       },
+      closeOthers(keepFileId) {
+        const { files, activeFileId } = ensureState();
+        const keep = files.find((file) => file.id === keepFileId);
+        if (!keep) return null;
+        const closed = files.filter((file) => file.id !== keep.id);
+        if (!closed.length) return { closed: [], kept: keep };
+        const syncEditor = activeFileId !== keep.id;
+        applyFiles([keep], keep.id, syncEditor, { reason: "close" });
+        return { closed, kept: keep };
+      },
       markFileSaved(fileId) {
         const { files, activeFileId } = ensureState();
         const idx = files.findIndex((file) => file.id === (fileId ?? activeFileId));
@@ -1200,6 +1294,7 @@
         if (idx < 0) return false;
         const updatedFiles = [...files];
         const current = files[idx];
+        if (current.readOnly === true) return false;
         const undoStack = Array.isArray(current.undoStack) ? [...current.undoStack] : [current.source];
         if (undoStack.length <= 1) return false;
         const currentSource = undoStack.pop();
@@ -1215,6 +1310,7 @@
         if (idx < 0) return false;
         const updatedFiles = [...files];
         const current = files[idx];
+        if (current.readOnly === true) return false;
         const redoStack = Array.isArray(current.redoStack) ? [...current.redoStack] : [];
         if (!redoStack.length) return false;
         const source = redoStack.shift();
@@ -1256,6 +1352,9 @@
         if (activeFileChangeHandler && options.emitCurrent !== false) {
           notifyActiveFileChange(ensureState().active);
         }
+      },
+      setCloseFileRequestHandler(handler) {
+        closeFileRequestHandler = typeof handler === "function" ? handler : null;
       },
       setFilesChangeGuard(handler) {
         filesChangeGuard = typeof handler === "function" ? handler : null;
