@@ -1,0 +1,3 @@
+# Default Fuzix MIPS32 defconfig for webMARS System Mode
+CONFIG_FUZIX_FS_DMA=y
+CONFIG_FUZIX_TICK_CYCLES=2500

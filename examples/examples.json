@@ -566,7 +566,7 @@
         {
             "label": "MARS-OS TTY Operating System",
             "path": "mips.asm",
-            "category": "Devices and system",
+            "category": "Operating Systems",
             "languages": "*",
             "files": [
                 {
@@ -602,6 +602,14 @@
                     "shared": true
                 },
                 {
+                    "path": "mips_os_lua.asm",
+                    "shared": true
+                },
+                {
+                    "path": "mips_os_ide.asm",
+                    "shared": true
+                },
+                {
                     "path": "mips_os_desktop.asm",
                     "shared": true
                 },
@@ -611,6 +619,347 @@
                 }
             ],
             "id": "mips"
+        },
+        {
+            "label": "RetroBSD-Lite (2.11BSD MIPS32)",
+            "path": "retrobsd_lite.asm",
+            "category": "Operating Systems",
+            "languages": [
+                "en"
+            ],
+            "files": [
+                {
+                    "path": "retrobsd_lite.asm",
+                    "main": true
+                }
+            ],
+            "id": "retrobsd-lite"
+        },
+        {
+            "label": "FreeRTOS MIPS32 Kernel",
+            "path": "freertos/Makefile",
+            "category": "Operating Systems",
+            "languages": [
+                "en"
+            ],
+            "systemMode": true,
+            "buildSystem": "makefile",
+            "files": [
+                {
+                    "path": "freertos/Makefile",
+                    "main": true
+                },
+                {
+                    "path": "freertos/Kconfig"
+                },
+                {
+                    "path": "freertos/defconfig"
+                },
+                {
+                    "path": "freertos/kernel.ld"
+                },
+                {
+                    "path": "freertos/include/FreeRTOSConfig.h"
+                },
+                {
+                    "path": "freertos/include/FreeRTOS.h"
+                },
+                {
+                    "path": "freertos/port.s"
+                },
+                {
+                    "path": "freertos/heap_4.c"
+                },
+                {
+                    "path": "freertos/queue.c"
+                },
+                {
+                    "path": "freertos/tasks.c"
+                },
+                {
+                    "path": "freertos/main.c"
+                }
+            ],
+            "id": "freertos-mips32"
+        },
+        {
+            "label": "xv6-MIPS32 Unix Kernel",
+            "path": "xv6/Makefile",
+            "category": "Operating Systems",
+            "languages": [
+                "en"
+            ],
+            "systemMode": true,
+            "buildSystem": "makefile",
+            "files": [
+                {
+                    "path": "xv6/Makefile",
+                    "main": true
+                },
+                {
+                    "path": "xv6/Kconfig"
+                },
+                {
+                    "path": "xv6/defconfig"
+                },
+                {
+                    "path": "xv6/kernel.ld"
+                },
+                {
+                    "path": "xv6/kernel/xv6.h"
+                },
+                {
+                    "path": "xv6/entry.s"
+                },
+                {
+                    "path": "xv6/uart.c"
+                },
+                {
+                    "path": "xv6/bio.c"
+                },
+                {
+                    "path": "xv6/fs.c"
+                },
+                {
+                    "path": "xv6/proc.c"
+                },
+                {
+                    "path": "xv6/main.c"
+                }
+            ],
+            "id": "xv6-mips32"
+        },
+        {
+            "label": "Apache NuttX MIPS32 (NSH)",
+            "path": "nuttx/Makefile",
+            "category": "Operating Systems",
+            "languages": [
+                "en"
+            ],
+            "systemMode": true,
+            "buildSystem": "makefile",
+            "files": [
+                {
+                    "path": "nuttx/Makefile",
+                    "main": true
+                },
+                {
+                    "path": "nuttx/Kconfig"
+                },
+                {
+                    "path": "nuttx/defconfig"
+                },
+                {
+                    "path": "nuttx/kernel.ld"
+                },
+                {
+                    "path": "nuttx/include/nuttx.h"
+                },
+                {
+                    "path": "nuttx/arch_mips.s"
+                },
+                {
+                    "path": "nuttx/mm.c"
+                },
+                {
+                    "path": "nuttx/sched.c"
+                },
+                {
+                    "path": "nuttx/vfs.c"
+                },
+                {
+                    "path": "nuttx/nsh.c"
+                }
+            ],
+            "id": "nuttx-mips32"
+        },
+        {
+            "label": "Fuzix MIPS32 Kernel",
+            "path": "fuzix/Makefile",
+            "category": "Operating Systems",
+            "languages": [
+                "en"
+            ],
+            "systemMode": true,
+            "buildSystem": "makefile",
+            "files": [
+                {
+                    "path": "fuzix/Makefile",
+                    "main": true
+                },
+                {
+                    "path": "fuzix/Kconfig"
+                },
+                {
+                    "path": "fuzix/defconfig"
+                },
+                {
+                    "path": "fuzix/kernel.ld"
+                },
+                {
+                    "path": "fuzix/include/fuzix.h"
+                },
+                {
+                    "path": "fuzix/crt0.s"
+                },
+                {
+                    "path": "fuzix/blk.c"
+                },
+                {
+                    "path": "fuzix/filesys.c"
+                },
+                {
+                    "path": "fuzix/process.c"
+                },
+                {
+                    "path": "fuzix/main.c"
+                }
+            ],
+            "id": "fuzix-mips32"
+        },
+        {
+            "label": "RT-Thread MIPS32 (FinSH/msh)",
+            "path": "rtthread/Makefile",
+            "category": "Operating Systems",
+            "languages": [
+                "en"
+            ],
+            "systemMode": true,
+            "buildSystem": "makefile",
+            "files": [
+                {
+                    "path": "rtthread/Makefile",
+                    "main": true
+                },
+                {
+                    "path": "rtthread/Kconfig"
+                },
+                {
+                    "path": "rtthread/defconfig"
+                },
+                {
+                    "path": "rtthread/kernel.ld"
+                },
+                {
+                    "path": "rtthread/include/rtthread.h"
+                },
+                {
+                    "path": "rtthread/context_mips.s"
+                },
+                {
+                    "path": "rtthread/mem.c"
+                },
+                {
+                    "path": "rtthread/ipc.c"
+                },
+                {
+                    "path": "rtthread/thread.c"
+                },
+                {
+                    "path": "rtthread/finsh.c"
+                }
+            ],
+            "id": "rtthread-mips32"
+        },
+        {
+            "label": "Linux 0.01 MIPS32 (Minix FS)",
+            "path": "linux001/Makefile",
+            "category": "Operating Systems",
+            "languages": [
+                "en"
+            ],
+            "systemMode": true,
+            "buildSystem": "makefile",
+            "files": [
+                {
+                    "path": "linux001/Makefile",
+                    "main": true
+                },
+                {
+                    "path": "linux001/Kconfig"
+                },
+                {
+                    "path": "linux001/defconfig"
+                },
+                {
+                    "path": "linux001/kernel.ld"
+                },
+                {
+                    "path": "linux001/include/linux.h"
+                },
+                {
+                    "path": "linux001/boot.s"
+                },
+                {
+                    "path": "linux001/buffer.c"
+                },
+                {
+                    "path": "linux001/minix_fs.c"
+                },
+                {
+                    "path": "linux001/sched.c"
+                },
+                {
+                    "path": "linux001/main.c"
+                }
+            ],
+            "id": "linux001-mips32"
+        },
+        {
+            "label": "Oberon System MIPS32 (Tiled GUI)",
+            "path": "oberon/Makefile",
+            "category": "Operating Systems",
+            "languages": [
+                "en"
+            ],
+            "systemMode": true,
+            "buildSystem": "makefile",
+            "files": [
+                {
+                    "path": "oberon/Makefile",
+                    "main": true
+                },
+                {
+                    "path": "oberon/Kconfig"
+                },
+                {
+                    "path": "oberon/defconfig"
+                },
+                {
+                    "path": "oberon/kernel.ld"
+                },
+                {
+                    "path": "oberon/include/oberon.h"
+                },
+                {
+                    "path": "oberon/boot.s"
+                },
+                {
+                    "path": "oberon/display.c"
+                },
+                {
+                    "path": "oberon/input.c"
+                },
+                {
+                    "path": "oberon/files.c"
+                },
+                {
+                    "path": "oberon/kernel.c"
+                },
+                {
+                    "path": "oberon/texts.c"
+                },
+                {
+                    "path": "oberon/viewers.c"
+                },
+                {
+                    "path": "oberon/apps.c"
+                },
+                {
+                    "path": "oberon/main.c"
+                }
+            ],
+            "id": "oberon-system-mips32"
         }
     ]
 }

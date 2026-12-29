@@ -1,0 +1,16 @@
+# Apache NuttX MIPS32 Kernel Configuration
+config NUTTX_NSH
+  bool "Enable NuttShell (NSH) interactive console"
+  default y
+
+config NUTTX_FS_PROCFS
+  bool "Enable /proc and /dev virtual filesystem nodes"
+  default y
+
+config NUTTX_DEV_BLK0
+  bool "Enable /dev/blk0 Block Disk DMA driver"
+  default y
+
+config NUTTX_TICK_CYCLES
+  int "Instructions between COP0 system ticks"
+  default 2500

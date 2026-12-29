@@ -1,0 +1,4 @@
+# Default xv6-MIPS32 .config for webMARS System Mode
+CONFIG_XV6_FS_DMA=y
+CONFIG_XV6_TLB_MMU=y
+CONFIG_XV6_TICK_CYCLES=2500

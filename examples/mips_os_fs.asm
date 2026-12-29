@@ -10,6 +10,7 @@
 # ============================================================
 
 .eqv FS_MAX_FILES   16
+.eqv FS_MAX_DIRS    16
 .eqv FS_NAME_CAP    20
 .eqv FS_FILE_CAP    1024
 .eqv SORT_MAX_LINES 48
@@ -17,9 +18,29 @@
 
 .data
 .align 2
-fs_names:  .space 320          # FS_MAX_FILES * FS_NAME_CAP
-fs_sizes:  .space 64           # FS_MAX_FILES words
-fs_data:   .space 16384        # FS_MAX_FILES * FS_FILE_CAP
+fs_names:       .space 320     # FS_MAX_FILES * FS_NAME_CAP
+fs_sizes:       .space 64      # FS_MAX_FILES words
+fs_parents:     .space 64      # parent dir id per file slot (0 = /)
+fs_data:        .space 16384   # FS_MAX_FILES * FS_FILE_CAP
+fs_dir_names:   .space 320     # FS_MAX_DIRS * FS_NAME_CAP (slot 0 = "/")
+fs_dir_parents: .space 64      # parent dir id per dir slot (slot 0 = 0)
+fs_cwd:         .word 0        # current working directory id
+fs_path_buf:    .space 320     # up to 15 nested dirs * 20 bytes + NUL
+fs_dir_stack:   .space 64
+fs_dot:         .asciiz "."
+fs_dir_tag:     .asciiz "<DIR>"
+fs_dotdot:      .asciiz ".."
+fs_slash_str:   .asciiz "/"
+fs_msg_not_dir: .asciiz "directory not found\r\n"
+fs_msg_dir_full: .asciiz "directory table full\r\n"
+fs_msg_dir_ne:  .asciiz "directory is not empty\r\n"
+fs_msg_mkdir_u: .asciiz "usage: mkdir NAME\r\n"
+fs_msg_rmdir_u: .asciiz "usage: rmdir NAME\r\n"
+fs_msg_root_rm: .asciiz "cannot remove root directory\r\n"
+cmd_mkdir:      .asciiz "mkdir"
+cmd_cd:         .asciiz "cd"
+cmd_rmdir:      .asciiz "rmdir"
+.align 2
 sort_buf:  .space 3072         # SORT_MAX_LINES * SORT_LINE_CAP
 sort_swap: .space 64           # SORT_LINE_CAP
 
@@ -96,14 +117,399 @@ fs_reset_done:
   la    $t0, fs_sizes
   li    $t1, FS_MAX_FILES
 fs_reset_sizes:
-  blez  $t1, fs_reset_return
+  blez  $t1, fs_reset_dirs
   nop
   sw    $zero, 0($t0)
   addiu $t0, $t0, 4
   addiu $t1, $t1, -1
   b     fs_reset_sizes
   nop
+fs_reset_dirs:
+  la    $t0, fs_parents
+  la    $t2, fs_dir_parents
+  la    $t3, fs_dir_names
+  li    $t1, FS_MAX_FILES
+fs_reset_dirs_loop:
+  blez  $t1, fs_reset_return
+  nop
+  sw    $zero, 0($t0)
+  sw    $zero, 0($t2)
+  sb    $zero, 0($t3)
+  addiu $t0, $t0, 4
+  addiu $t2, $t2, 4
+  addiu $t3, $t3, FS_NAME_CAP
+  addiu $t1, $t1, -1
+  b     fs_reset_dirs_loop
+  nop
 fs_reset_return:
+  # Slot 0 is always root "/".
+  la    $t0, fs_dir_names
+  li    $t1, '/'
+  sb    $t1, 0($t0)
+  sb    $zero, 1($t0)
+  sw    $zero, fs_cwd
+  jr    $ra
+  nop
+
+# ---- Directory helpers ----
+
+# a0 = dir id, v0 = name pointer
+fs_dir_name_ptr:
+  li    $t0, FS_NAME_CAP
+  mul   $t0, $a0, $t0
+  la    $v0, fs_dir_names
+  addu  $v0, $v0, $t0
+  jr    $ra
+  nop
+
+# a0 = dir id, v0 = parent dir id
+fs_dir_parent:
+  sll   $t0, $a0, 2
+  la    $t1, fs_dir_parents
+  addu  $t1, $t1, $t0
+  lw    $v0, 0($t1)
+  jr    $ra
+  nop
+
+# a0 = file slot, v0 = parent dir id
+fs_file_parent:
+  sll   $t0, $a0, 2
+  la    $t1, fs_parents
+  addu  $t1, $t1, $t0
+  lw    $v0, 0($t1)
+  jr    $ra
+  nop
+
+# a0 = file slot, a1 = parent dir id
+fs_set_file_parent:
+  sll   $t0, $a0, 2
+  la    $t1, fs_parents
+  addu  $t1, $t1, $t0
+  sw    $a1, 0($t1)
+  jr    $ra
+  nop
+
+# a0 = dir id, v0 = 1 if slot is allocated
+fs_dir_used:
+  addiu $sp, $sp, -4
+  sw    $ra, 0($sp)
+  jal   fs_dir_name_ptr
+  nop
+  lbu   $v0, 0($v0)
+  beq   $v0, $zero, fs_dir_used_done
+  nop
+  li    $v0, 1
+fs_dir_used_done:
+  lw    $ra, 0($sp)
+  addiu $sp, $sp, 4
+  jr    $ra
+  nop
+
+# a0 = parent dir id, a1 = name. v0 = dir id or -1.
+fs_dir_find:
+  addiu $sp, $sp, -20
+  sw    $ra, 16($sp)
+  sw    $s4, 12($sp)
+  sw    $s5, 8($sp)
+  sw    $s6, 4($sp)
+  sw    $s7, 0($sp)
+  move  $s4, $a0
+  move  $s5, $a1
+  li    $s6, 1                  # slot 0 is root
+fs_dir_find_loop:
+  li    $t0, FS_MAX_DIRS
+  beq   $s6, $t0, fs_dir_find_none
+  nop
+  move  $a0, $s6
+  jal   fs_dir_used
+  nop
+  beq   $v0, $zero, fs_dir_find_next
+  nop
+  move  $a0, $s6
+  jal   fs_dir_parent
+  nop
+  bne   $v0, $s4, fs_dir_find_next
+  nop
+  move  $a0, $s6
+  jal   fs_dir_name_ptr
+  nop
+  move  $a0, $s5
+  move  $a1, $v0
+  jal   str_equal
+  nop
+  bne   $v0, $zero, fs_dir_find_hit
+  nop
+fs_dir_find_next:
+  addiu $s6, $s6, 1
+  b     fs_dir_find_loop
+  nop
+fs_dir_find_hit:
+  move  $v0, $s6
+  b     fs_dir_find_done
+  nop
+fs_dir_find_none:
+  li    $v0, -1
+fs_dir_find_done:
+  lw    $s7, 0($sp)
+  lw    $s6, 4($sp)
+  lw    $s5, 8($sp)
+  lw    $s4, 12($sp)
+  lw    $ra, 16($sp)
+  addiu $sp, $sp, 20
+  jr    $ra
+  nop
+
+# a0 = parent dir id, a1 = name. v0 = new id, -1 full, -2 name too long, -3 exists.
+fs_dir_alloc:
+  addiu $sp, $sp, -20
+  sw    $ra, 16($sp)
+  sw    $s4, 12($sp)
+  sw    $s5, 8($sp)
+  sw    $s6, 4($sp)
+  sw    $s7, 0($sp)
+  move  $s4, $a0
+  move  $s5, $a1
+  # Validate length
+  move  $t8, $s5
+  move  $t9, $zero
+fs_dir_alloc_len:
+  lbu   $t0, 0($t8)
+  beq   $t0, $zero, fs_dir_alloc_chk
+  nop
+  # Reject '/' and whitespace inside folder names.
+  li    $t1, '/'
+  beq   $t0, $t1, fs_dir_alloc_long
+  nop
+  li    $t1, ' '
+  beq   $t0, $t1, fs_dir_alloc_long
+  nop
+  addiu $t9, $t9, 1
+  li    $t0, FS_NAME_CAP
+  beq   $t9, $t0, fs_dir_alloc_long
+  nop
+  addiu $t8, $t8, 1
+  b     fs_dir_alloc_len
+  nop
+fs_dir_alloc_chk:
+  beq   $t9, $zero, fs_dir_alloc_full
+  nop
+  # Reject reserved "." and ".." directory names.
+  move  $a0, $s5
+  la    $a1, fs_dot
+  jal   str_equal
+  nop
+  bne   $v0, $zero, fs_dir_alloc_exists
+  nop
+  move  $a0, $s5
+  la    $a1, fs_dotdot
+  jal   str_equal
+  nop
+  bne   $v0, $zero, fs_dir_alloc_exists
+  nop
+  move  $a0, $s4
+  move  $a1, $s5
+  jal   fs_dir_find
+  nop
+  bgez  $v0, fs_dir_alloc_exists
+  nop
+  # Reject collision with a file of the same name in parent directory.
+  lw    $t8, fs_cwd
+  sw    $s4, fs_cwd
+  move  $a0, $s5
+  jal   fs_find
+  nop
+  sw    $t8, fs_cwd
+  bgez  $v0, fs_dir_alloc_exists
+  nop
+  li    $s6, 1
+fs_dir_alloc_slot:
+  li    $t0, FS_MAX_DIRS
+  beq   $s6, $t0, fs_dir_alloc_full
+  nop
+  move  $a0, $s6
+  jal   fs_dir_used
+  nop
+  beq   $v0, $zero, fs_dir_alloc_claim
+  nop
+  addiu $s6, $s6, 1
+  b     fs_dir_alloc_slot
+  nop
+fs_dir_alloc_claim:
+  move  $a0, $s6
+  jal   fs_dir_name_ptr
+  nop
+  move  $a0, $v0
+  move  $a1, $s5
+  li    $a2, FS_NAME_CAP-1
+  jal   str_copy_n
+  nop
+  sll   $t0, $s6, 2
+  la    $t1, fs_dir_parents
+  addu  $t1, $t1, $t0
+  sw    $s4, 0($t1)
+  move  $v0, $s6
+  b     fs_dir_alloc_done
+  nop
+fs_dir_alloc_full:
+  li    $v0, -1
+  b     fs_dir_alloc_done
+  nop
+fs_dir_alloc_long:
+  li    $v0, -2
+  b     fs_dir_alloc_done
+  nop
+fs_dir_alloc_exists:
+  li    $v0, -3
+fs_dir_alloc_done:
+  lw    $s7, 0($sp)
+  lw    $s6, 4($sp)
+  lw    $s5, 8($sp)
+  lw    $s4, 12($sp)
+  lw    $ra, 16($sp)
+  addiu $sp, $sp, 20
+  jr    $ra
+  nop
+
+# a0 = dir id. v0 = 1 if empty (no files and no subdirs), 0 otherwise.
+fs_dir_is_empty:
+  addiu $sp, $sp, -16
+  sw    $ra, 12($sp)
+  sw    $s5, 8($sp)
+  sw    $s6, 4($sp)
+  sw    $s7, 0($sp)
+  move  $s5, $a0
+  move  $s6, $zero
+fs_die_files:
+  li    $t0, FS_MAX_FILES
+  beq   $s6, $t0, fs_die_dirs_init
+  nop
+  move  $a0, $s6
+  jal   fs_slot_used
+  nop
+  beq   $v0, $zero, fs_die_files_next
+  nop
+  move  $a0, $s6
+  jal   fs_file_parent
+  nop
+  beq   $v0, $s5, fs_die_no
+  nop
+fs_die_files_next:
+  addiu $s6, $s6, 1
+  b     fs_die_files
+  nop
+fs_die_dirs_init:
+  li    $s6, 1
+fs_die_dirs:
+  li    $t0, FS_MAX_DIRS
+  beq   $s6, $t0, fs_die_yes
+  nop
+  move  $a0, $s6
+  jal   fs_dir_used
+  nop
+  beq   $v0, $zero, fs_die_dirs_next
+  nop
+  move  $a0, $s6
+  jal   fs_dir_parent
+  nop
+  beq   $v0, $s5, fs_die_no
+  nop
+fs_die_dirs_next:
+  addiu $s6, $s6, 1
+  b     fs_die_dirs
+  nop
+fs_die_yes:
+  li    $v0, 1
+  b     fs_die_done
+  nop
+fs_die_no:
+  move  $v0, $zero
+fs_die_done:
+  lw    $s7, 0($sp)
+  lw    $s6, 4($sp)
+  lw    $s5, 8($sp)
+  lw    $ra, 12($sp)
+  addiu $sp, $sp, 16
+  jr    $ra
+  nop
+
+# Builds the absolute path string for fs_cwd into fs_path_buf. v0 = fs_path_buf.
+fs_pwd_string:
+  addiu $sp, $sp, -20
+  sw    $ra, 16($sp)
+  sw    $s4, 12($sp)
+  sw    $s5, 8($sp)
+  sw    $s6, 4($sp)
+  sw    $s7, 0($sp)
+  lw    $s4, fs_cwd
+  la    $s5, fs_path_buf
+  bne   $s4, $zero, fs_pwd_walk
+  nop
+  li    $t0, '/'
+  sb    $t0, 0($s5)
+  sb    $zero, 1($s5)
+  move  $v0, $s5
+  b     fs_pwd_done
+  nop
+fs_pwd_walk:
+  move  $s6, $zero              # stack depth
+  la    $s7, fs_dir_stack
+fs_pwd_push:
+  beq   $s4, $zero, fs_pwd_emit_init
+  nop
+  li    $t0, 15
+  beq   $s6, $t0, fs_pwd_emit_init
+  nop
+  sll   $t1, $s6, 2
+  addu  $t1, $s7, $t1
+  sw    $s4, 0($t1)
+  addiu $s6, $s6, 1
+  move  $a0, $s4
+  jal   fs_dir_parent
+  nop
+  move  $s4, $v0
+  b     fs_pwd_push
+  nop
+fs_pwd_emit_init:
+  move  $t8, $s5
+  addiu $t9, $s5, 319          # hard destination end bound (preserve NUL)
+fs_pwd_emit:
+  blez  $s6, fs_pwd_term
+  nop
+  addiu $s6, $s6, -1
+  sltu  $t0, $t8, $t9
+  beq   $t0, $zero, fs_pwd_term
+  nop
+  li    $t0, '/'
+  sb    $t0, 0($t8)
+  addiu $t8, $t8, 1
+  sll   $t1, $s6, 2
+  addu  $t1, $s7, $t1
+  lw    $a0, 0($t1)
+  jal   fs_dir_name_ptr
+  nop
+  move  $t2, $v0
+fs_pwd_copy:
+  lbu   $t3, 0($t2)
+  beq   $t3, $zero, fs_pwd_emit
+  nop
+  sltu  $t0, $t8, $t9
+  beq   $t0, $zero, fs_pwd_term
+  nop
+  sb    $t3, 0($t8)
+  addiu $t2, $t2, 1
+  addiu $t8, $t8, 1
+  b     fs_pwd_copy
+  nop
+fs_pwd_term:
+  sb    $zero, 0($t8)
+  move  $v0, $s5
+fs_pwd_done:
+  lw    $s7, 0($sp)
+  lw    $s6, 4($sp)
+  lw    $s5, 8($sp)
+  lw    $s4, 12($sp)
+  lw    $ra, 16($sp)
+  addiu $sp, $sp, 20
   jr    $ra
   nop
 
@@ -126,6 +532,12 @@ fs_find_loop:
   move  $s7, $v0
   lbu   $t0, 0($s7)
   beq   $t0, $zero, fs_find_next
+  nop
+  move  $a0, $s6
+  jal   fs_file_parent
+  nop
+  lw    $t0, fs_cwd
+  bne   $v0, $t0, fs_find_next
   nop
   move  $a0, $s5
   move  $a1, $s7
@@ -174,6 +586,13 @@ fs_alloc_name_check:
   b     fs_alloc_name_check
   nop
 fs_alloc_name_ready:
+  # Prevent creating a file with the same name as an existing directory in fs_cwd.
+  lw    $a0, fs_cwd
+  move  $a1, $s5
+  jal   fs_dir_find
+  nop
+  bgez  $v0, fs_alloc_full
+  nop
   move  $s6, $zero
 fs_alloc_loop:
   li    $t0, FS_MAX_FILES
@@ -194,6 +613,10 @@ fs_alloc_claim:
   move  $a1, $s5
   li    $a2, FS_NAME_CAP-1
   jal   str_copy_n
+  nop
+  move  $a0, $s6
+  lw    $a1, fs_cwd
+  jal   fs_set_file_parent
   nop
   move  $a0, $s6
   move  $a1, $zero
@@ -559,6 +982,44 @@ command_ls:
   jal   tty_puts
   nop
   move  $s6, $zero
+  # List subdirectories inside fs_cwd first.
+  li    $s7, 1
+command_ls_dirs:
+  li    $t0, FS_MAX_DIRS
+  beq   $s7, $t0, command_ls_files_init
+  nop
+  move  $a0, $s7
+  jal   fs_dir_used
+  nop
+  beq   $v0, $zero, command_ls_dirs_next
+  nop
+  move  $a0, $s7
+  jal   fs_dir_parent
+  nop
+  lw    $t0, fs_cwd
+  bne   $v0, $t0, command_ls_dirs_next
+  nop
+  addiu $s6, $s6, 1
+  move  $a0, $s7
+  jal   fs_dir_name_ptr
+  nop
+  move  $a0, $v0
+  li    $a1, FS_NAME_CAP
+  jal   tty_puts_pad
+  nop
+  li    $a0, ' '
+  jal   tty_putc
+  nop
+  la    $a0, fs_dir_tag
+  jal   tty_puts
+  nop
+  jal   tty_crlf
+  nop
+command_ls_dirs_next:
+  addiu $s7, $s7, 1
+  b     command_ls_dirs
+  nop
+command_ls_files_init:
   move  $s7, $zero
 command_ls_loop:
   li    $t0, FS_MAX_FILES
@@ -568,6 +1029,12 @@ command_ls_loop:
   jal   fs_slot_used
   nop
   beq   $v0, $zero, command_ls_next
+  nop
+  move  $a0, $s7
+  jal   fs_file_parent
+  nop
+  lw    $t0, fs_cwd
+  bne   $v0, $t0, command_ls_next
   nop
   addiu $s6, $s6, 1
   move  $a0, $s7
@@ -614,6 +1081,168 @@ command_ls_return:
   lw    $s5, 8($sp)
   lw    $ra, 12($sp)
   addiu $sp, $sp, 16
+  jr    $ra
+  nop
+
+command_mkdir:
+  addiu $sp, $sp, -4
+  sw    $ra, 0($sp)
+  lbu   $t0, 0($s2)
+  beq   $t0, $zero, command_mkdir_usage
+  nop
+  lw    $a0, fs_cwd
+  move  $a1, $s2
+  jal   fs_dir_alloc
+  nop
+  bgez  $v0, command_mkdir_ok
+  nop
+  li    $t0, -2
+  beq   $v0, $t0, command_mkdir_long
+  nop
+  li    $t0, -3
+  beq   $v0, $t0, command_mkdir_exists
+  nop
+  la    $a0, fs_msg_dir_full
+  jal   tty_puts
+  nop
+  b     command_mkdir_done
+  nop
+command_mkdir_long:
+  la    $a0, msg_name_too_long
+  jal   tty_puts
+  nop
+  b     command_mkdir_done
+  nop
+command_mkdir_exists:
+  la    $a0, msg_exists
+  jal   tty_puts
+  nop
+  b     command_mkdir_done
+  nop
+command_mkdir_ok:
+  la    $a0, msg_ok
+  jal   tty_puts
+  nop
+  b     command_mkdir_done
+  nop
+command_mkdir_usage:
+  la    $a0, fs_msg_mkdir_u
+  jal   tty_puts
+  nop
+command_mkdir_done:
+  lw    $ra, 0($sp)
+  addiu $sp, $sp, 4
+  jr    $ra
+  nop
+
+command_cd:
+  addiu $sp, $sp, -4
+  sw    $ra, 0($sp)
+  lbu   $t0, 0($s2)
+  beq   $t0, $zero, command_cd_root
+  nop
+  move  $a0, $s2
+  la    $a1, fs_slash_str
+  jal   str_equal
+  nop
+  bne   $v0, $zero, command_cd_root
+  nop
+  move  $a0, $s2
+  la    $a1, fs_dotdot
+  jal   str_equal
+  nop
+  bne   $v0, $zero, command_cd_up
+  nop
+  lw    $a0, fs_cwd
+  move  $a1, $s2
+  jal   fs_dir_find
+  nop
+  bltz  $v0, command_cd_missing
+  nop
+  sw    $v0, fs_cwd
+  b     command_cd_done
+  nop
+command_cd_root:
+  sw    $zero, fs_cwd
+  b     command_cd_done
+  nop
+command_cd_up:
+  lw    $a0, fs_cwd
+  jal   fs_dir_parent
+  nop
+  sw    $v0, fs_cwd
+  b     command_cd_done
+  nop
+command_cd_missing:
+  la    $a0, fs_msg_not_dir
+  jal   tty_puts
+  nop
+command_cd_done:
+  lw    $ra, 0($sp)
+  addiu $sp, $sp, 4
+  jr    $ra
+  nop
+
+command_rmdir:
+  addiu $sp, $sp, -8
+  sw    $ra, 4($sp)
+  sw    $s7, 0($sp)
+  lbu   $t0, 0($s2)
+  beq   $t0, $zero, command_rmdir_usage
+  nop
+  move  $a0, $s2
+  la    $a1, fs_slash_str
+  jal   str_equal
+  nop
+  bne   $v0, $zero, command_rmdir_root
+  nop
+  lw    $a0, fs_cwd
+  move  $a1, $s2
+  jal   fs_dir_find
+  nop
+  bltz  $v0, command_rmdir_missing
+  nop
+  move  $s7, $v0
+  move  $a0, $s7
+  jal   fs_dir_is_empty
+  nop
+  beq   $v0, $zero, command_rmdir_not_empty
+  nop
+  move  $a0, $s7
+  jal   fs_dir_name_ptr
+  nop
+  sb    $zero, 0($v0)
+  la    $a0, msg_ok
+  jal   tty_puts
+  nop
+  b     command_rmdir_done
+  nop
+command_rmdir_root:
+  la    $a0, fs_msg_root_rm
+  jal   tty_puts
+  nop
+  b     command_rmdir_done
+  nop
+command_rmdir_missing:
+  la    $a0, fs_msg_not_dir
+  jal   tty_puts
+  nop
+  b     command_rmdir_done
+  nop
+command_rmdir_not_empty:
+  la    $a0, fs_msg_dir_ne
+  jal   tty_puts
+  nop
+  b     command_rmdir_done
+  nop
+command_rmdir_usage:
+  la    $a0, fs_msg_rmdir_u
+  jal   tty_puts
+  nop
+command_rmdir_done:
+  lw    $s7, 0($sp)
+  lw    $ra, 4($sp)
+  addiu $sp, $sp, 8
   jr    $ra
   nop
 

@@ -51,7 +51,8 @@ const PUBLIC_TREES = Object.freeze([
   },
   {
     root: "examples",
-    extensions: [".asm", ".c", ".h", ".json"]
+    extensions: [".asm", ".c", ".h", ".json", ".ld", ".s"],
+    exactNames: ["Makefile", "Kconfig", "defconfig"]
   },
   {
     root: "help",
@@ -152,8 +153,12 @@ function isPublicReleasePath(path) {
   const normalized = normalizePortableReleasePath(path);
   if (!normalized || isParkProjectOnlyPath(normalized) || FORBIDDEN_RELEASE_PATH.test(normalized)
     || TEMPORARY_NAME.test(normalized)) return false;
-  return normalized === BUILD_MANIFEST || PUBLIC_ROOT_FILES.includes(normalized) || PUBLIC_TREES.some((tree) =>
-    normalized.startsWith(`${tree.root}/`) && tree.extensions.includes(extname(normalized).toLowerCase()));
+  return normalized === BUILD_MANIFEST || PUBLIC_ROOT_FILES.includes(normalized) || PUBLIC_TREES.some((tree) => (
+    normalized.startsWith(`${tree.root}/`) && (
+      tree.extensions.includes(extname(normalized).toLowerCase())
+      || (Array.isArray(tree.exactNames) && tree.exactNames.includes(posix.basename(normalized)))
+    )
+  ));
 }
 
 function toPosix(path) {
@@ -301,6 +306,7 @@ async function readPackageMetadata() {
 async function collectTreeFiles(tree, sourceRoot = projectRoot, budget = { files: 0, bytes: 0, entries: 0 }) {
   budget.entries ??= 0;
   const allowedExtensions = new Set(tree.extensions);
+  const allowedNames = new Set(Array.isArray(tree.exactNames) ? tree.exactNames : []);
   const files = [];
 
   async function visit(relativeDirectory, depth = 0) {
@@ -340,7 +346,7 @@ async function collectTreeFiles(tree, sourceRoot = projectRoot, budget = { files
       assert(info.isFile(), `Unsupported release input type: ${relativePath}`);
       assert(info.nlink === 1, `Hard-linked release input is not allowed: ${relativePath}`);
       assert(
-        allowedExtensions.has(extname(entry.name).toLowerCase()),
+        allowedExtensions.has(extname(entry.name).toLowerCase()) || allowedNames.has(entry.name),
         `Extension is not allowlisted for ${tree.root}: ${relativePath}`
       );
       accountReleaseFile(info, relativePath, budget);

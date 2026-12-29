@@ -343,6 +343,55 @@
       paramTypes: ["int*", "int"],
       returnType: "void",
       minSubset: "C99"
+    },
+    __builtin_expect: {
+      name: "__builtin_expect",
+      params: 2,
+      paramTypes: ["int", "int"],
+      returnType: "int",
+      minSubset: "C1-NATIVE"
+    },
+    __builtin_clz: {
+      name: "__builtin_clz",
+      params: 1,
+      paramTypes: [["unsigned int", "int"]],
+      returnType: "int",
+      minSubset: "C1-NATIVE"
+    },
+    __builtin_ctz: {
+      name: "__builtin_ctz",
+      params: 1,
+      paramTypes: [["unsigned int", "int"]],
+      returnType: "int",
+      minSubset: "C1-NATIVE"
+    },
+    __builtin_bswap32: {
+      name: "__builtin_bswap32",
+      params: 1,
+      paramTypes: [["unsigned int", "int"]],
+      returnType: "unsigned int",
+      minSubset: "C1-NATIVE"
+    },
+    __builtin_unreachable: {
+      name: "__builtin_unreachable",
+      params: 0,
+      paramTypes: [],
+      returnType: "void",
+      minSubset: "C1-NATIVE"
+    },
+    __sync_synchronize: {
+      name: "__sync_synchronize",
+      params: 0,
+      paramTypes: [],
+      returnType: "void",
+      minSubset: "C1-NATIVE"
+    },
+    __atomic_thread_fence: {
+      name: "__atomic_thread_fence",
+      params: 1,
+      paramTypes: ["int"],
+      returnType: "void",
+      minSubset: "C1-NATIVE"
     }
   });
 
@@ -462,7 +511,9 @@
 
   // System V MIPS ABI, ch. 3: align each member, then round the extent to
   // the strongest member alignment so successive array elements stay aligned.
-  function layoutRecord(fields, isUnion, resolveType, records, native) {
+  function layoutRecord(fields, isUnion, resolveType, records, native, options = {}) {
+    const packed = options?.packed === true;
+    const alignOverride = Number.isFinite(options?.alignOverride) && options.alignOverride > 0 ? (options.alignOverride | 0) : 0;
     const members = [];
     let extentBits = 0;
     let alignment = fields.length ? 1 : 4;
@@ -470,35 +521,35 @@
       const typeName = resolveType(field.valueType);
       const element = objectLayout(typeName, records, native);
       const arrayShape = field.arrayShape || [];
+      const effAlign = packed ? 1 : element.alignBytes;
       if (native && field.bitWidth != null) {
         const width = field.bitWidth;
         const unitBits = element.sizeBytes * 8;
         let start = isUnion ? 0 : extentBits;
-        // Little-endian o32 packs from the low end, within the aligned
-        // allocation unit of the declared type. A zero width ends that unit.
         if (width === 0 || start % unitBits + width > unitBits) {
           start = Math.ceil(start / unitBits) * unitBits;
         }
-        if (field.name) alignment = Math.max(alignment, element.alignBytes);
+        if (field.name) alignment = Math.max(alignment, effAlign);
         extentBits = Math.max(extentBits, start + width);
         members.push({ typeName, arrayShape, offsetBytes: Math.floor(start / unitBits) * element.sizeBytes,
-          sizeBytes: element.sizeBytes, elementBytes: element.sizeBytes, alignBytes: element.alignBytes,
+          sizeBytes: element.sizeBytes, elementBytes: element.sizeBytes, alignBytes: effAlign,
           bitField: { width, shift: start % unitBits, signed: typeName === "int" } });
         continue;
       }
       if (field.flexibleArray) {
-        const offsetBytes = Math.ceil(extentBits / (8 * element.alignBytes)) * element.alignBytes;
-        alignment = Math.max(alignment, element.alignBytes);
+        const offsetBytes = Math.ceil(extentBits / (8 * effAlign)) * effAlign;
+        alignment = Math.max(alignment, effAlign);
         extentBits = Math.max(extentBits, offsetBytes * 8);
-        members.push({ typeName, arrayShape: [0], offsetBytes, sizeBytes: 0, elementBytes: element.sizeBytes, alignBytes: element.alignBytes, flexibleArray: true });
+        members.push({ typeName, arrayShape: [0], offsetBytes, sizeBytes: 0, elementBytes: element.sizeBytes, alignBytes: effAlign, flexibleArray: true });
         continue;
       }
       const sizeBytes = arrayShape.reduce((size, length) => size * length, element.sizeBytes);
-      const offsetBytes = isUnion ? 0 : Math.ceil(extentBits / (8 * element.alignBytes)) * element.alignBytes;
+      const offsetBytes = isUnion ? 0 : Math.ceil(extentBits / (8 * effAlign)) * effAlign;
       extentBits = Math.max(extentBits, (offsetBytes + sizeBytes) * 8);
-      alignment = Math.max(alignment, element.alignBytes);
-      members.push({ typeName, arrayShape, offsetBytes, sizeBytes, elementBytes: element.sizeBytes, alignBytes: element.alignBytes });
+      alignment = Math.max(alignment, effAlign);
+      members.push({ typeName, arrayShape, offsetBytes, sizeBytes, elementBytes: element.sizeBytes, alignBytes: effAlign });
     }
+    if (alignOverride > alignment) alignment = alignOverride;
     const sizeBytes = Math.ceil((extentBits || 1) / (alignment * 8)) * alignment;
     if (!Number.isSafeInteger(sizeBytes) || sizeBytes > MAX_O32_BYTES) return null;
     return { members, sizeBytes, alignBytes: alignment };
@@ -1624,6 +1675,8 @@
         return estimateExprTemps(node.initializer);
       case "member":
         return estimateExprTemps(node.target);
+      case "stmt_expr":
+        return (node.statements || []).reduce((peak, stmt) => Math.max(peak, estimateStmtTemps(stmt)), 1);
       case "array_initializer": {
         const elements = Array.isArray(node.elements) ? node.elements : [];
         return elements.reduce((peak, element, index) => Math.max(peak, index + estimateExprTemps(element)), 0);
@@ -1726,6 +1779,8 @@
       case "label":
       case "goto":
         return 0;
+      case "inline_asm":
+        return ((node.outputs?.length || 0) + (node.inputs?.length || 0) + 2);
       case "declaration_list":
         return (node.declarations || []).reduce(
           (peak, declaration) => Math.max(peak, estimateStmtTemps(declaration)),
@@ -2263,7 +2318,10 @@
         return;
       }
       const fields = new Map();
-      const layout = layoutRecord(entry.fields || [], entry.isUnion, resolveAliasType, structTable, nativeSubsetEnabled);
+      const layout = layoutRecord(entry.fields || [], entry.isUnion, resolveAliasType, structTable, nativeSubsetEnabled, {
+        packed: entry.packed === true,
+        alignOverride: entry.alignOverride || 0
+      });
       if (!layout) {
         diagnostics.push(createDiagnostic("Aggregate exceeds the supported o32 object size.", entry, "semantic"));
         return;
@@ -2392,10 +2450,11 @@
       });
     });
 
-    if (!signatureTable.has("main") || signatureTable.get("main")?.intrinsic || signatureTable.get("main")?.defined !== true) {
+    const isObjectUnit = options.objectUnit === true;
+    if (!isObjectUnit && (!signatureTable.has("main") || signatureTable.get("main")?.intrinsic || signatureTable.get("main")?.defined !== true)) {
       diagnostics.push(createDiagnostic("Missing required function 'main'.", functions[0] || null, "semantic",
         { code: "MC_MISSING_ENTRY_POINT" }));
-    } else {
+    } else if (signatureTable.has("main") && !signatureTable.get("main")?.intrinsic && signatureTable.get("main")?.defined === true) {
       const mainSignature = signatureTable.get("main");
       const mainNode = functions.find((entry) => entry?.name === "main") || null;
       const mainReturnType = normalizeTypeName(mainSignature?.returnType || "int");
@@ -2816,7 +2875,7 @@
     }
 
     function checkFunctionDefinition(signature, node) {
-      if (!signature.defined) {
+      if (!signature.defined && !isObjectUnit) {
         diagnostics.push(createDiagnostic(
           translateText("Missing definition for declared function '{name}'.", { name: signature.name }),
           node, "semantic", { code: "MC_FUNCTION_NOT_DEFINED" }
@@ -3479,7 +3538,7 @@
           if (scopeStack[i].has(name)) return scopeStack[i].get(name);
         }
         const symbol = globalTable.get(name);
-        if (symbol?.externalOnly && node && !unevaluatedOperandDepth) {
+        if (symbol?.externalOnly && node && !unevaluatedOperandDepth && !isObjectUnit) {
           diagnostics.push(createDiagnostic(`External object '${name}' has no definition in this program.`, node, "semantic"));
         }
         return symbol || null;
@@ -3807,6 +3866,22 @@
         if (expr.type === "comma") {
           bindExpr(expr.left);
           expr.inferredType = bindExpr(expr.right);
+          return expr.inferredType;
+        }
+        if (expr.type === "stmt_expr") {
+          pushScope();
+          let resultType = "void";
+          const stmts = expr.statements || [];
+          for (let i = 0; i < stmts.length; i += 1) {
+            const inner = stmts[i];
+            if (i === stmts.length - 1 && inner?.type === "expr_stmt") {
+              resultType = bindExpr(inner.expression) || "void";
+            } else {
+              bindStmt(inner, 0);
+            }
+          }
+          popScope();
+          expr.inferredType = normalizeTypeName(resultType);
           return expr.inferredType;
         }
         if (expr.type === "sizeof") {
@@ -5220,7 +5295,22 @@
           popScope();
           return;
         }
+        if (stmt.type === "inline_asm") {
+          (stmt.outputs || []).forEach((op) => {
+            if (op?.expression) bindExpr(op.expression);
+          });
+          (stmt.inputs || []).forEach((op) => {
+            if (op?.expression) bindExpr(op.expression);
+          });
+          return;
+        }
         if (stmt.type === "declaration" || stmt.type === "array_literal") {
+          if (nativeSubsetEnabled && stmt.typeofExpr) {
+            unevaluatedOperandDepth += 1;
+            const resolved = bindExpr(stmt.typeofExpr);
+            unevaluatedOperandDepth -= 1;
+            if (resolved) stmt.valueType = normalizeTypeName(resolved);
+          }
           if (nativeSubsetEnabled && stmt.storageClass === "static") {
             let label;
             do { label = `__static_${nextStaticLabel++}_${stmt.name}`; }
@@ -6374,7 +6464,11 @@ static inline int __wm_ceq_f(struct __wm_cfloat a, struct __wm_cfloat b) { retur
       };
     }
 
-    const semantic = analyzeProgram(ast, { subset, evaluateIntegerConstant: parser.evaluateIntegerConstant });
+    const semantic = analyzeProgram(ast, {
+      subset,
+      objectUnit: options.objectUnit === true,
+      evaluateIntegerConstant: parser.evaluateIntegerConstant
+    });
     if (!semantic.ok) {
       const semanticErrors = compactSubsetMismatchDiagnostics(semantic.diagnostics, subset);
       return {
@@ -6397,6 +6491,7 @@ static inline int __wm_ceq_f(struct __wm_cfloat a, struct __wm_cfloat b) { retur
         sourceName,
         subset: subsetLabel,
         targetAbi,
+        objectUnit: options.objectUnit === true,
         emitComments: options.emitComments !== false
       });
       logs.push(translateText("Mini-C compile succeeded ({source}).", { source: sourceName }));

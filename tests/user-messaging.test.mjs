@@ -12,12 +12,30 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 test("parseRecipientInput supports numeric IDs, #IDs, unique usernames, and @usernames", () => {
   assert.deepEqual(plain(api.parseRecipientInput("42")), { kind: "id", id: 42, query: "42" });
   assert.deepEqual(plain(api.parseRecipientInput("#42")), { kind: "id", id: 42, query: "42" });
+  assert.equal(api.parseRecipientInput("42", { allowId: false }), null);
+  assert.equal(api.parseRecipientInput("#42", { allowId: false }), null);
+  assert.deepEqual(plain(api.parseRecipientInput("alice", { allowId: false })), { kind: "username", username: "alice", query: "alice" });
   assert.deepEqual(plain(api.parseRecipientInput("alice")), { kind: "username", username: "alice", query: "alice" });
   assert.deepEqual(plain(api.parseRecipientInput(" @bob_1 ")), { kind: "username", username: "bob_1", query: "bob_1" });
   assert.equal(api.parseRecipientInput(""), null);
   assert.equal(api.parseRecipientInput("#0"), null);
   assert.equal(api.parseRecipientInput("has space"), null);
   assert.equal(api.parseRecipientInput("a".repeat(65)), null);
+
+  assert.equal(api.validateMessageDraft({ recipient: "42", allowId: false, body: "hi" }).ok, false);
+  assert.equal(api.validateMessageDraft({ recipient: "alice", allowId: false, body: "hi" }).ok, true);
+});
+
+test("meetsUsernameSuggestThreshold enforces exact 60% prefix rule", () => {
+  assert.equal(api.meetsUsernameSuggestThreshold("al", "alice"), false);
+  assert.equal(api.meetsUsernameSuggestThreshold("ali", "alice"), true);
+  assert.equal(api.meetsUsernameSuggestThreshold("@ALI", "alice"), true);
+  assert.equal(api.meetsUsernameSuggestThreshold("b", "bob"), false);
+  assert.equal(api.meetsUsernameSuggestThreshold("bo", "bob"), true);
+  assert.equal(api.meetsUsernameSuggestThreshold("nene", "nenepbl"), false);
+  assert.equal(api.meetsUsernameSuggestThreshold("nenep", "nenepbl"), true);
+  assert.equal(api.meetsUsernameSuggestThreshold("ice", "alice"), false);
+  assert.equal(api.meetsUsernameSuggestThreshold("", "alice"), false);
 });
 
 test("countMessageCharacters and validateMessageDraft enforce 1000 Unicode chars and dual optional retention", () => {

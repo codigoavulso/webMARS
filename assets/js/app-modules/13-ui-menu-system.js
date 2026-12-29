@@ -141,6 +141,7 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
           return translateText("Compile {profile}", { profile });
         }, command: "compileC0", shortcut: "F4", enabled: () => refs.buttons?.compileC0?.disabled !== true },
         { label: "Assemble", command: "assemble", shortcut: "F3", enabled: () => refs.buttons?.assemble?.disabled !== true },
+        { label: "Build Makefile / ELF Project", command: "buildProjectElf" },
         { label: "Go", command: "go", shortcut: "F5", enabled: () => refs.buttons?.go?.disabled !== true },
         { label: "Pause", command: "pause", shortcut: "F9", enabled: () => refs.buttons?.pause?.disabled !== true },
         { label: "Stop", command: "stop", shortcut: "F11", enabled: () => refs.buttons?.stop?.disabled !== true },
@@ -167,6 +168,7 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
         { label: "Delayed branching", command: "toggleDelayedBranching", check: (st) => st.preferences.delayedBranching },
         { label: "Self-modifying code", command: "toggleSelfModifyingCode", check: (st) => st.preferences.selfModifyingCode },
         { label: "Strict MARS 4.5 compatibility mode", command: "toggleStrictMarsCompatibility", check: (st) => st.preferences.strictMarsCompatibility },
+        { label: "MIPS32 System Mode (MMU, Timer, PIC, UART, Disk)", command: "toggleSystemMode", check: (st) => st.preferences.systemMode },
         "-",
         { label: "Open Mini-C output window after compile", command: "toggleMiniCOutputWindow", check: (st) => st.preferences.miniCOpenOutputWindow },
         { label: "Mini-C Compiler...", command: "showMiniCCompilerPreferences" },
@@ -190,6 +192,7 @@ function createMenuSystem(refs, handlers, getState, toolManager) {
         { label: "Welcome...", command: "helpWelcome" },
         { label: "Teacher Kit...", command: "helpTeacherKit" },
         { label: "MIPS Reference PDF", command: "helpMipsPdf" },
+        { label: "HTOP", command: "helpHtop" },
         ...(cloudAuthenticated && state?.cloud?.user?.isAdmin === true
           ? [{ label: "Usage statistics", command: "helpUsageStatistics" }] : []),
         { label: "Send feedback", command: "helpFeedback" },

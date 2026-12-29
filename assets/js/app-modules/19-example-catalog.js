@@ -98,6 +98,8 @@
       languages,
       files,
       localizedStrings: entry.localizedStrings === true,
+      systemMode: entry.systemMode === true,
+      buildSystem: String(entry.buildSystem || "").trim().toLowerCase(),
       id: String(entry.id || relativePath || label).trim() || relativePath || label
     };
   }

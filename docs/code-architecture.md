@@ -70,6 +70,8 @@ flowchart TB
     snapshots["19-runtime-snapshots.js<br/>snapshot selection and delivery"]
     settings["19-runtime-settings.js<br/>preferences, limits"]
     bench["19-runtime-benchmarks.js<br/>measurements"]
+    htop["19-htop.js<br/>live JS & VM task monitor"]
+    worker["19-compute-worker-client.js<br/>background compute worker"]
     library["19-public-library.js<br/>public routes"]
     publications["19-public-projects.js<br/>publication documents and requests"]
     examples["19-example-catalog.js<br/>example manifests and localized sources"]
@@ -77,6 +79,7 @@ flowchart TB
     repository["20-project-repository.js<br/>IndexedDB project records"]
     projectmanager["21-project-manager.js<br/>unified project manager"]
     compiler["17-mini-c-compiler.js<br/>compilation coordinator"]
+    toolchain["17-toolchain-build.js<br/>ELF32, linker script, Kconfig/Makefile"]
     preprocessor["17-mini-c-preprocessor.js"]
     syntax["17-mini-c-syntax.js<br/>tokenizer and parser"]
     codegen["17-mini-c-codegen.js<br/>MIPS emission"]
@@ -90,6 +93,7 @@ flowchart TB
     history["00-mips-history.js<br/>reversible deltas and history budget"]
     runtimeState["00-mips-runtime-state.js<br/>saved machine state"]
     syscalls["00-mips-syscalls.js<br/>MIPS service implementations"]
+    system["00-mips-system.js<br/>COP0 timer, TLB/MMU, PIC, UART, disk"]
     store["00-core-store.js"]
     i18n["00-i18n.js"]
   end
@@ -325,7 +329,9 @@ The separate Mini-C stage runs only when a compilation is requested.
 | `20-project-bootstrap.js` | Pure startup policy for committed catalogues, legacy migration and independent editor files. |
 | `18-runtime-browser-storage.js` | Browser source-folder storage and the related file, preference, memory-map and example-loading workflows consumed by the app runtime. |
 | `19-runtime-settings.js` | Runtime preference validation, memory/backstep limits, address parsing, language-preference and theme-preference helpers. |
-| `19-runtime-benchmarks.js` | In-memory compile, assemble and run measurements, including duration, estimated instrumented JavaScript utilization and throughput. |
+| `19-runtime-benchmarks.js` | In-memory compile, assemble and run measurements, including duration, estimated instrumented JavaScript utilization and throughput, plus the live `createTaskMonitor` sampler. |
+| `19-htop.js` | Lazy-loaded `Help > HTOP` live JavaScript and MIPS VM task manager window with stacked meters, charts, subsystem breakdown, and VM resource counters. |
+| `19-compute-worker-client.js` | Main-thread client for `assets/js/workers/compute-worker.js`, offloading Mini-C compilation, MIPS assembly, background VM execution, and TTY MMIO RX/TX bridging off the UI thread with automatic main-thread fallback. |
 | `19-public-library.js` | Stable built-in-example and public-publication routes, public-library browsing, publication and immutable revision links. |
 | `19-public-projects.js` | Public project interchange format, pasted-link resolution and publication and revision requests. |
 | `19-example-catalog.js` | Built-in manifests, localized source caching and example lookup. |

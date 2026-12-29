@@ -1,0 +1,8 @@
+# Fuzix MIPS32 Kernel Configuration
+config FUZIX_FS_DMA
+  bool "Enable Fuzix root filesystem on Block Disk DMA"
+  default y
+
+config FUZIX_TICK_CYCLES
+  int "Instructions between COP0 timer ticks"
+  default 2500

@@ -46,6 +46,7 @@
         llReservationAddress: machine.llReservationAddress == null ? null : (machine.llReservationAddress >>> 0),
         lastMemoryWriteAddress: machine.lastMemoryWriteAddress == null ? null : (machine.lastMemoryWriteAddress >>> 0),
         pendingExternalInterrupt: machine.pendingExternalInterrupt >>> 0,
+        ...(machine.system?.isAnyActive?.() ? { systemState: machine.system.exportState() } : {}),
         memoryUsageBytes: machine.getMemoryUsageBytes(),
         maxMemoryBytes: machine.getMaxMemoryBytes(),
         backstepDepth: machine.executionHistory.length,
@@ -131,6 +132,11 @@
       ) return false;
       if (hasOwn(snapshot, "fpuControlStatus") && !isWordValue(snapshot.fpuControlStatus)) return false;
       if (hasOwn(snapshot, "pendingExternalInterrupt") && !isUint32(snapshot.pendingExternalInterrupt)) return false;
+      if (hasOwn(snapshot, "systemState") && snapshot.systemState !== undefined) {
+        const ss = snapshot.systemState;
+        if (!isRecord(ss) || !Array.isArray(ss.cop0SelBank) || !Array.isArray(ss.tlbEntries)
+          || !isRecord(ss.pic) || !isRecord(ss.uart) || !isRecord(ss.disk)) return false;
+      }
 
       for (const field of [
         "delayedBranchTarget",

@@ -1463,6 +1463,19 @@
 
       function appendInputBytes(bytes) {
         if (!bytes?.length) return;
+        if (connected && ctx.engine?.system?.isSystemDevicesActive?.() && typeof ctx.engine.injectSystemUartRx === "function") {
+          ctx.engine.injectSystemUartRx(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+          scheduleStatusUpdate();
+          return;
+        }
+        if (workerRxSink) {
+          try {
+            workerRxSink(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+            return;
+          } catch {
+            // Fall through to local MMIO queue if worker sink fails.
+          }
+        }
         const accepted = Math.min(bytes.length, Math.max(0, MAX_INPUT_QUEUE_BYTES - inputQueue.length));
         if (accepted) ensureHistoryDelta(getSnapshotStep());
         const discarded = inputQueue.enqueue(bytes);
@@ -1489,6 +1502,14 @@
 
       function feedReceiverFromQueue() {
         if (!connected) return;
+        if (ctx.engine?.system?.isSystemDevicesActive?.() && typeof ctx.engine.injectSystemUartRx === "function") {
+          if (!inputQueue.length) mouseMotionCoalescer.flush(false);
+          if (!inputQueue.length) return;
+          const pending = [];
+          while (inputQueue.length > 0) pending.push(inputQueue.dequeue() & 0xff);
+          ctx.engine.injectSystemUartRx(pending);
+          return;
+        }
         if (!inputQueue.length) mouseMotionCoalescer.flush(false);
         if (!inputQueue.length) return;
         const { RECEIVER_CONTROL, RECEIVER_DATA } = addresses();
@@ -1507,10 +1528,17 @@
       }
 
       function syncDeviceRegisters() {
-        if (!connected) return;
+        if (!connected) return false;
+        if (ctx.engine?.system?.isSystemDevicesActive?.()) {
+          // System Mode uses UART 16550 at +0x200; never poll/clobber legacy +0x00..+0x0c.
+          feedReceiverFromQueue();
+          return false;
+        }
+        let changed = false;
         const { TRANSMITTER_CONTROL, TRANSMITTER_DATA, RECEIVER_CONTROL } = addresses();
         if (!isReadyBitSet(TRANSMITTER_CONTROL)) {
           writeByteSafe(TRANSMITTER_CONTROL, readyBitSet(TRANSMITTER_CONTROL));
+          changed = true;
         }
         if (observerWriteCount === 0) {
           const txByte = readByteSafe(TRANSMITTER_DATA);
@@ -1522,12 +1550,15 @@
               writeByteSafe(TRANSMITTER_DATA, 0);
               writeByteSafe(TRANSMITTER_CONTROL, readyBitSet(TRANSMITTER_CONTROL));
             });
+            changed = true;
           }
         }
         if ((inputQueue.length > 0 || mouseMotionCoalescer.pendingByteCount() > 0)
           && !isReadyBitSet(RECEIVER_CONTROL)) {
           feedReceiverFromQueue();
+          changed = true;
         }
+        return changed;
       }
 
       function stopSyncTimer() {
@@ -1539,14 +1570,34 @@
       function startSyncTimer() {
         stopSyncTimer();
         syncTimer = window.setInterval(() => {
-          syncDeviceRegisters();
-          scheduleStatusUpdate();
+          if (syncDeviceRegisters()) scheduleStatusUpdate();
         }, 16);
       }
 
       let attachedMmioBase = null;
 
+      function detachSystemUartBridge() {
+        try {
+          ctx.engine?.attachSystemUart?.(null);
+        } catch {
+          // Ignore UART detach failures.
+        }
+      }
+
+      function attachSystemUartBridge() {
+        if (!connected || typeof ctx.engine?.attachSystemUart !== "function") return;
+        ctx.engine.attachSystemUart({
+          onTxByte(byte) {
+            if (!connected) return;
+            processTerminalByte(byte & 0xff);
+            scheduleRender();
+            scheduleStatusUpdate();
+          }
+        });
+      }
+
       function detachMmioObserver() {
+        detachSystemUartBridge();
         try {
           detachMemoryObserver();
         } catch {
@@ -1558,6 +1609,7 @@
 
       function attachMmioObserver() {
         detachMmioObserver();
+        attachSystemUartBridge();
         if (!ctx.engine || typeof ctx.engine.registerMemoryObserver !== "function") return;
         const { RECEIVER_DATA, RECEIVER_CONTROL, TRANSMITTER_DATA, TRANSMITTER_CONTROL } = addresses();
         attachedMmioBase = RECEIVER_DATA >>> 0;
@@ -1897,7 +1949,6 @@
       }
 
       canvas.addEventListener("pointerdown", (event) => {
-        focusTerminalInput();
         const report = sendMouseEvent(event, "down");
         if (report) {
           activeMousePointers.set(event.pointerId, report);
@@ -1907,6 +1958,8 @@
             // Pointer capture is only an interaction enhancement.
           }
         }
+        // Focus after acquiring capture so Firefox doesn't drop the drag.
+        if (document.activeElement !== keyboardInput) focusTerminalInput();
         if (connected) event.preventDefault();
       });
       canvas.addEventListener("pointerup", (event) => {
@@ -1915,9 +1968,20 @@
           code: active?.code
         });
         activeMousePointers.delete(event.pointerId);
+        try {
+          if (canvas.hasPointerCapture?.(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+        } catch {
+          // Ignore release failures when capture was never granted.
+        }
         if (report) event.preventDefault();
       });
       canvas.addEventListener("pointermove", (event) => {
+        // If a drag lost its mouse-up outside the canvas (buttons === 0),
+        // release it cleanly so guest apps never stay stuck dragging.
+        if (event.buttons === 0 && activeMousePointers.has(event.pointerId)) {
+          releaseCancelledPointer(event);
+          return;
+        }
         const report = sendMouseEvent(event, "move");
         if (report) {
           const active = activeMousePointers.get(event.pointerId);
@@ -2013,17 +2077,48 @@
         scheduleRender();
       });
 
-      subscribeLanguageChange(refreshUiText);
+      let unsubscribeTtyI18n = null;
+      function ensureTtySubscribed() {
+        if (!unsubscribeTtyI18n) unsubscribeTtyI18n = subscribeLanguageChange(refreshUiText);
+      }
+      function releaseTtySubscribed() {
+        if (unsubscribeTtyI18n) {
+          unsubscribeTtyI18n();
+          unsubscribeTtyI18n = null;
+        }
+      }
+      ensureTtySubscribed();
       resetTerminalState();
       updateMetrics();
       if (connected) resetDevice();
       refreshUiText();
       let lastRuntimeRevision = null;
 
+      let workerRxSink = null;
+      function attachWorkerBridge(sink) {
+        workerRxSink = typeof sink === "function" ? sink : null;
+        return () => {
+          if (workerRxSink === sink) workerRxSink = null;
+        };
+      }
+
+      function writeTerminalBytes(bytes) {
+        if (!bytes || !bytes.length) return;
+        for (let i = 0; i < bytes.length; i += 1) {
+          processTerminalByte(bytes[i] & 0xff);
+        }
+        scheduleRender();
+        scheduleStatusUpdate();
+      }
+
       return {
         root: shell.root,
         isConnected: () => connected,
+        mmioBase: () => mmioBase() >>> 0,
+        writeTerminalBytes,
+        attachWorkerBridge,
         open() {
+          ensureTtySubscribed();
           shell.open();
           if (connected) {
             attachMmioObserver();
@@ -2035,6 +2130,7 @@
           displayFit.request();
         },
         close() {
+          releaseTtySubscribed();
           mouseMotionCoalescer.reset();
           activeMousePointers.clear();
           detachMmioObserver();

@@ -433,11 +433,24 @@
     return Array.from(normalized).length;
   }
 
-  function parseRecipientInput(raw) {
+  const USERNAME_SUGGEST_MIN_RATIO_NUM = 3;
+  const USERNAME_SUGGEST_MIN_RATIO_DEN = 5;
+  const SUGGEST_DEBOUNCE_MS = 180;
+
+  function meetsUsernameSuggestThreshold(query, username) {
+    const prefix = String(query ?? "").trim().replace(/^@/, "").toLowerCase();
+    const candidate = String(username ?? "").trim().toLowerCase();
+    if (!prefix || !candidate || !candidate.startsWith(prefix)) return false;
+    return prefix.length * USERNAME_SUGGEST_MIN_RATIO_DEN >= candidate.length * USERNAME_SUGGEST_MIN_RATIO_NUM;
+  }
+
+  function parseRecipientInput(raw, options = {}) {
     const cleaned = String(raw ?? "").trim();
     if (!cleaned) return null;
+    const allowId = options?.allowId !== false;
     const idMatch = /^#?(\d+)$/.exec(cleaned);
     if (idMatch) {
+      if (!allowId) return null;
       const id = Number.parseInt(idMatch[1], 10);
       if (!Number.isSafeInteger(id) || id < 1) return null;
       return { kind: "id", id, query: String(id) };
@@ -510,10 +523,14 @@
   function validateMessageDraft(draft = {}) {
     const hasPeer = Number.isSafeInteger(Number(draft.peerId)) && Number(draft.peerId) >= 1;
     let recipient = null;
+    const allowId = draft.allowId !== false;
     if (!hasPeer) {
-      recipient = parseRecipientInput(draft.recipient);
+      recipient = parseRecipientInput(draft.recipient, { allowId });
       if (!recipient) {
-        return { ok: false, error: "Enter a valid user ID or unique username." };
+        return {
+          ok: false,
+          error: allowId ? "Enter a valid user ID or unique username." : "Enter a valid unique username."
+        };
       }
     }
 
@@ -732,11 +749,15 @@
               </div>
             </div>
             <form class="chat-search-form" data-chat="lookup-form">
-              <label for="chat-recipient-input" class="chat-sr-only" data-chat-i18n="User ID or username"></label>
-              <div class="chat-search-pill">
-                <span class="chat-search-icon" aria-hidden="true">${ICONS.search}</span>
-                <input id="chat-recipient-input" type="text" autocomplete="off" spellcheck="false" data-chat="recipient-input" />
-                <button class="chat-icon-btn chat-search-submit" type="submit" data-chat="lookup-submit" data-chat-title="Find" aria-label="Find">→</button>
+              <div class="chat-search-box">
+                <label for="chat-recipient-input" class="chat-sr-only" data-chat="recipient-label"></label>
+                <div class="chat-search-pill">
+                  <span class="chat-search-icon" aria-hidden="true">${ICONS.search}</span>
+                  <input id="chat-recipient-input" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="chat-recipient-listbox" autocomplete="off" spellcheck="false" data-chat="recipient-input" />
+                  <button class="chat-icon-btn chat-clear-search" type="button" data-chat="clear-search" data-chat-title="Clear" aria-label="Clear" hidden>×</button>
+                  <button class="chat-icon-btn chat-search-submit" type="submit" data-chat="lookup-submit" data-chat-title="Find" aria-label="Find">→</button>
+                </div>
+                <ul id="chat-recipient-listbox" class="chat-suggest-listbox" role="listbox" data-chat="suggest-listbox" hidden></ul>
               </div>
             </form>
             <div class="chat-conv-list" data-chat="conv-list"></div>
@@ -825,7 +846,10 @@
     const refreshBtn = q('[data-chat="refresh"]');
     const statusEl = q('[data-chat="status"]');
     const lookupForm = q('[data-chat="lookup-form"]');
+    const recipientLabelEl = q('[data-chat="recipient-label"]');
     const recipientInput = q('[data-chat="recipient-input"]');
+    const clearSearchBtn = q('[data-chat="clear-search"]');
+    const suggestListboxEl = q('[data-chat="suggest-listbox"]');
     const convListEl = q('[data-chat="conv-list"]');
     const backBtn = q('[data-chat="back"]');
     const peerAvatarEl = q('[data-chat="peer-avatar"]');
@@ -868,6 +892,175 @@
     let threadRequestId = 0;
     let threadRenderToken = 0;
     let peerKeyRequestId = 0;
+    let suggestRequestId = 0;
+    let suggestTimer = null;
+    let suggestions = [];
+    let activeSuggestionIndex = -1;
+    let latestResolvedById = new Map();
+
+    function isCurrentUserAdmin() {
+      const user = typeof getCurrentUser === "function" ? getCurrentUser() : null;
+      return user?.isAdmin === true;
+    }
+
+    function hasConversationWith(peerId) {
+      const target = Number(peerId) || 0;
+      if (!target) return false;
+      return conversations.some((conv) => Number(conv?.peer?.id) === target);
+    }
+
+    function supportsFieldSizing() {
+      return typeof scope.CSS?.supports === "function" && scope.CSS.supports("field-sizing", "content");
+    }
+
+    function closeSuggestions() {
+      if (suggestTimer !== null) {
+        scope.clearTimeout(suggestTimer);
+        suggestTimer = null;
+      }
+      suggestRequestId += 1;
+      suggestions = [];
+      activeSuggestionIndex = -1;
+      suggestListboxEl.hidden = true;
+      suggestListboxEl.innerHTML = "";
+      recipientInput.setAttribute("aria-expanded", "false");
+      recipientInput.removeAttribute("aria-activedescendant");
+    }
+
+    function renderSuggestions() {
+      const isAdmin = isCurrentUserAdmin();
+      if (!suggestions.length) {
+        suggestListboxEl.hidden = true;
+        suggestListboxEl.innerHTML = "";
+        recipientInput.setAttribute("aria-expanded", "false");
+        recipientInput.removeAttribute("aria-activedescendant");
+        return;
+      }
+      suggestListboxEl.hidden = false;
+      recipientInput.setAttribute("aria-expanded", "true");
+      suggestListboxEl.innerHTML = suggestions.map((entry, idx) => {
+        const optionId = `chat-suggest-opt-${idx}`;
+        const isActive = idx === activeSuggestionIndex;
+        const uname = String(entry?.username || "");
+        const idPart = isAdmin && Number(entry?.id) > 0
+          ? `<span class="chat-suggest-id">#${Number(entry.id)}</span>`
+          : "";
+        return `
+          <li id="${optionId}" class="chat-suggest-item${isActive ? " active" : ""}" role="option" aria-selected="${isActive ? "true" : "false"}" data-suggest-index="${idx}">
+            <span class="chat-avatar chat-avatar-sm" data-tone="${avatarToneIndex(entry?.id || uname.length)}" aria-hidden="true">${escapeHtml(avatarInitial(uname))}</span>
+            <span class="chat-suggest-name">@${escapeHtml(uname)}</span>
+            ${idPart}
+          </li>
+        `;
+      }).join("");
+      if (activeSuggestionIndex >= 0 && activeSuggestionIndex < suggestions.length) {
+        recipientInput.setAttribute("aria-activedescendant", `chat-suggest-opt-${activeSuggestionIndex}`);
+      } else {
+        recipientInput.removeAttribute("aria-activedescendant");
+      }
+      suggestListboxEl.querySelectorAll("[data-suggest-index]").forEach((item) => {
+        item.addEventListener("mousedown", (event) => {
+          event.preventDefault();
+        });
+        item.addEventListener("click", () => {
+          const idx = Number(item.dataset.suggestIndex);
+          const picked = suggestions[idx];
+          if (picked) void chooseSuggestion(picked);
+        });
+      });
+    }
+
+    async function chooseSuggestion(entry) {
+      if (!entry) return;
+      const epoch = requestEpoch;
+      const me = typeof getCurrentUser === "function" ? getCurrentUser() : null;
+      closeSuggestions();
+      if (Number(entry.id) > 0 && entry.username) {
+        if (Number(entry.id) === Number(me?.id)) {
+          setStatus(t("You cannot send a message to yourself."), "error");
+          return;
+        }
+        recipientInput.value = "";
+        clearSearchBtn.hidden = true;
+        setStatus("");
+        await selectPeer({ id: Number(entry.id), username: String(entry.username) });
+        return;
+      }
+      const username = String(entry.username || "").trim();
+      if (!username) return;
+      setStatus(t("Looking up user..."));
+      try {
+        const payload = await cloudRequestJson(`/messages/users/lookup?q=${encodeURIComponent(username)}`);
+        if (epoch !== requestEpoch) return;
+        const found = payload?.user;
+        if (!found || !Number(found.id)) {
+          setStatus(t("User not found."), "error");
+          return;
+        }
+        if (Number(found.id) === Number(me?.id)) {
+          setStatus(t("You cannot send a message to yourself."), "error");
+          return;
+        }
+        recipientInput.value = "";
+        clearSearchBtn.hidden = true;
+        setStatus("");
+        await selectPeer(found);
+      } catch (error) {
+        if (epoch !== requestEpoch) return;
+        setStatus(String(error?.message || t("User not found.")), "error");
+      }
+    }
+
+    function scheduleSuggestions() {
+      if (suggestTimer !== null) {
+        scope.clearTimeout(suggestTimer);
+        suggestTimer = null;
+      }
+      const raw = String(recipientInput.value || "").trim();
+      clearSearchBtn.hidden = !raw;
+      if (!raw) {
+        closeSuggestions();
+        return;
+      }
+      const isAdmin = isCurrentUserAdmin();
+      if (!isAdmin && /^#?\d+$/.test(raw)) {
+        closeSuggestions();
+        return;
+      }
+      const epoch = requestEpoch;
+      const reqId = ++suggestRequestId;
+      suggestTimer = scope.setTimeout(async () => {
+        suggestTimer = null;
+        try {
+          const payload = await cloudRequestJson(`/messages/users/suggest?q=${encodeURIComponent(raw)}`);
+          if (epoch !== requestEpoch || reqId !== suggestRequestId) return;
+          const items = Array.isArray(payload?.suggestions) ? payload.suggestions : [];
+          suggestions = items.filter((entry) => entry && typeof entry.username === "string" && entry.username.trim());
+          activeSuggestionIndex = -1;
+          renderSuggestions();
+        } catch {
+          if (epoch !== requestEpoch || reqId !== suggestRequestId) return;
+          suggestions = [];
+          activeSuggestionIndex = -1;
+          renderSuggestions();
+        }
+      }, SUGGEST_DEBOUNCE_MS);
+    }
+
+    function updateComposerEnabled() {
+      const enabled = Boolean(selectedPeer);
+      composerForm.dataset.disabled = enabled ? "false" : "true";
+      composeInput.disabled = !enabled;
+      toggleAttachBtn.disabled = !enabled;
+      toggleTimerBtn.disabled = !enabled;
+      togglePinBtn.disabled = !enabled;
+      if (!enabled) {
+        closePopovers();
+        sendBtn.disabled = true;
+      } else {
+        sendBtn.disabled = isSending || peerKeyLoading;
+      }
+    }
 
     let myKeyPair = null;
     let ensureKeyPromise = null;
@@ -1002,10 +1195,11 @@
       }
     }
 
-    async function fetchPeerKey(peerId) {
+    async function fetchPeerKey(peerId, peerUsername = "") {
       const reqId = ++peerKeyRequestId;
       const epoch = requestEpoch;
       const normalizedPeerId = Number(peerId) || 0;
+      const resolvedUsername = String(peerUsername || selectedPeer?.username || "").trim();
       peerPublicKey = null;
       peerPublicKeyOwnerId = 0;
       peerKeyLoading = normalizedPeerId > 0;
@@ -1018,7 +1212,10 @@
       }
       updateE2eeHeader();
       try {
-        const payload = await cloudRequestJson(`/messages/keys/${encodeURIComponent(String(normalizedPeerId))}`);
+        const keyUrl = (!hasConversationWith(normalizedPeerId) && resolvedUsername)
+          ? `/messages/keys/${encodeURIComponent(String(normalizedPeerId))}?username=${encodeURIComponent(resolvedUsername)}`
+          : `/messages/keys/${encodeURIComponent(String(normalizedPeerId))}`;
+        const payload = await cloudRequestJson(keyUrl);
         if (reqId !== peerKeyRequestId || epoch !== requestEpoch || Number(selectedPeer?.id) !== normalizedPeerId) {
           return null;
         }
@@ -1098,17 +1295,24 @@
 
     function updateIdentity() {
       const user = typeof getCurrentUser === "function" ? getCurrentUser() : null;
+      const isAdmin = user?.isAdmin === true;
       if (user && user.id) {
-        identityEl.textContent = `@${user.username || "user"} · #${user.id}`;
+        identityEl.textContent = isAdmin ? `@${user.username || "user"} · #${user.id}` : `@${user.username || "user"}`;
         meAvatarEl.textContent = avatarInitial(user.username || "U");
         e2eeMeStatusEl.textContent = myKeyPair ? t("E2EE ready") : t("Initializing E2EE...");
-        copyIdBtn.disabled = false;
+        copyIdBtn.hidden = !isAdmin;
+        copyIdBtn.disabled = !isAdmin;
       } else {
         identityEl.textContent = t("Not signed in");
         meAvatarEl.textContent = "?";
         e2eeMeStatusEl.textContent = "";
+        copyIdBtn.hidden = true;
         copyIdBtn.disabled = true;
       }
+      if (recipientLabelEl) {
+        recipientLabelEl.textContent = isAdmin ? t("User ID or username") : t("Username");
+      }
+      recipientInput.placeholder = isAdmin ? t("e.g. alice or #42") : t("e.g. alice");
     }
 
     function updateE2eeHeader() {
@@ -1119,11 +1323,19 @@
       }
       pinSettingsBtn.hidden = false;
       e2eeBadgeBtn.hidden = false;
-      if (peerKeyMismatch) {
+      if (peerKeyLoading) {
+        e2eeBadgeBtn.dataset.state = "pending";
+        e2eeLabelEl.textContent = t("Checking key...");
+        e2eeBadgeBtn.title = t("Checking encryption key...");
+      } else if (peerKeyMismatch) {
         e2eeBadgeBtn.dataset.state = "mismatch";
         e2eeLabelEl.textContent = `${t("E2EE")} !`;
         e2eeBadgeBtn.title = t("Encrypted message (could not decrypt with this device key).");
-      } else if (peerPublicKey && myKeyPair && !peerKeyError) {
+      } else if (peerKeyError) {
+        e2eeBadgeBtn.dataset.state = "mismatch";
+        e2eeLabelEl.textContent = t("Key unavailable");
+        e2eeBadgeBtn.title = t("Could not verify the recipient's encryption key right now.");
+      } else if (peerPublicKey && myKeyPair) {
         e2eeBadgeBtn.dataset.state = "active";
         e2eeLabelEl.textContent = t("E2EE");
         e2eeBadgeBtn.title = t("End-to-end encrypted (click for safety number)");
@@ -1154,8 +1366,12 @@
       const count = countMessageCharacters(composeInput.value);
       charCounterEl.textContent = `${count}/${MAX_MESSAGE_LENGTH}`;
       charCounterEl.dataset.state = count > MAX_MESSAGE_LENGTH ? "error" : (count >= 900 ? "warn" : "ok");
-      composeInput.style.height = "auto";
-      composeInput.style.height = `${Math.min(composeInput.scrollHeight, 110)}px`;
+      if (!supportsFieldSizing()) {
+        composeInput.style.height = "auto";
+        composeInput.style.height = `${Math.min(composeInput.scrollHeight, 110)}px`;
+      } else {
+        composeInput.style.height = "";
+      }
     }
 
     function updatePinToggleUi() {
@@ -1196,16 +1412,20 @@
     }
 
     function renderConversations() {
-      const filterText = String(recipientInput.value || "").trim().replace(/^[@#]/, "").toLowerCase();
+      const isAdmin = isCurrentUserAdmin();
+      const filterText = String(recipientInput.value || "").trim().replace(isAdmin ? /^[@#]/ : /^@/, "").toLowerCase();
       const visibleConversations = filterText
         ? conversations.filter((conv) => {
             const peer = conv.peer || {};
             return String(peer.username || "").toLowerCase().includes(filterText)
-              || String(peer.id || "").includes(filterText);
+              || (isAdmin && String(peer.id || "").includes(filterText));
           })
         : conversations;
       if (!conversations.length) {
-        convListEl.innerHTML = `<p class="chat-empty">${escapeHtml(t("No conversations yet. Find a user by ID or username to start chatting."))}</p>`;
+        const emptyMsg = isAdmin
+          ? t("No conversations yet. Find a user by ID or username to start chatting.")
+          : t("No conversations yet. Type at least 60% of a username to find someone.");
+        convListEl.innerHTML = `<p class="chat-empty">${escapeHtml(emptyMsg)}</p>`;
         return;
       }
       if (!visibleConversations.length) {
@@ -1345,17 +1565,23 @@
     async function renderThread(options = {}) {
       const me = typeof getCurrentUser === "function" ? getCurrentUser() : null;
       const myId = Number(me?.id) || 0;
+      const isAdmin = isCurrentUserAdmin();
       const nowMs = Date.now();
       threadMessages = threadMessages.filter((msg) => !isMessageExpired(msg, nowMs));
 
       if (!selectedPeer) {
+        latestResolvedById = new Map();
         peerAvatarEl.hidden = true;
         peerNameEl.textContent = t("Select a conversation");
         peerIdEl.textContent = "";
+        peerIdEl.hidden = true;
         threadRefreshBtn.disabled = true;
-        sendBtn.disabled = true;
+        updateComposerEnabled();
         updateE2eeHeader();
-        messagesEl.innerHTML = `<p class="chat-empty">${escapeHtml(t("Choose a conversation or enter a user ID or username to start messaging."))}</p>`;
+        const emptyText = isAdmin
+          ? t("Choose a conversation or enter a user ID or username to start messaging.")
+          : t("Choose a conversation or type a username to start messaging.");
+        messagesEl.innerHTML = `<p class="chat-empty">${escapeHtml(emptyText)}</p>`;
         return;
       }
 
@@ -1363,12 +1589,14 @@
       peerAvatarEl.textContent = avatarInitial(selectedPeer.username);
       peerAvatarEl.dataset.tone = String(avatarToneIndex(selectedPeer.id));
       peerNameEl.textContent = `@${selectedPeer.username || "user"}`;
-      peerIdEl.textContent = `#${selectedPeer.id}`;
+      peerIdEl.hidden = !isAdmin;
+      peerIdEl.textContent = isAdmin ? `#${selectedPeer.id}` : "";
       threadRefreshBtn.disabled = false;
-      sendBtn.disabled = isSending;
+      updateComposerEnabled();
       updateE2eeHeader();
 
       if (!threadMessages.length) {
+        latestResolvedById = new Map();
         messagesEl.innerHTML = `<p class="chat-empty">${escapeHtml(t("No messages in this conversation yet."))}</p>`;
         return;
       }
@@ -1384,6 +1612,11 @@
       if (renderToken !== threadRenderToken || epoch !== requestEpoch || Number(selectedPeer?.id) !== renderPeerId) {
         return;
       }
+      const resolvedById = new Map();
+      messagesSnapshot.forEach((msg, idx) => {
+        resolvedById.set(Number(msg.id), resolved[idx]);
+      });
+      latestResolvedById = resolvedById;
 
       let lastDayKey = "";
       messagesEl.innerHTML = messagesSnapshot.map((msg, idx) => {
@@ -1484,7 +1717,7 @@
           } else if (action === "relock-msg") {
             relockMessage(msg.id, true);
           } else if (action === "copy-msg") {
-            const view = resolved[threadMessages.indexOf(msg)];
+            const view = latestResolvedById.get(Number(msg.id));
             if (view?.text) {
               navigator.clipboard?.writeText(view.text).then(() => {
                 setStatus(t("Copied."));
@@ -1679,8 +1912,9 @@
         });
         if (epoch !== requestEpoch) return;
         threadMessages = threadMessages.filter((item) => Number(item.id) !== Number(msg.id));
-        unlockedMessageTexts.delete(msg.id);
+        relockMessage(msg.id, false);
         decryptedCache.delete(msg.id);
+        latestResolvedById.delete(Number(msg.id));
         await renderThread();
         announceActionStatus?.(t("Message deleted."));
         void loadConversations({ silent: true });
@@ -1740,9 +1974,9 @@
       closePopovers();
       renderConversations();
       threadMessages = [];
-      await fetchPeerKey(peerId);
+      await fetchPeerKey(peerId, peer.username);
       if (epoch !== requestEpoch || Number(selectedPeer?.id) !== peerId) return;
-      if (!isSending) sendBtn.disabled = false;
+      updateComposerEnabled();
       await renderThread({ forceScroll: true });
       if (epoch !== requestEpoch || Number(selectedPeer?.id) !== peerId) return;
       await loadThread(peerId, { forceScroll: true });
@@ -1752,11 +1986,19 @@
 
     async function handleLookupSubmit(event) {
       event.preventDefault();
-      const parsed = parseRecipientInput(recipientInput.value);
-      if (!parsed) {
-        setStatus(t("Enter a valid user ID or unique username."), "error");
+      const raw = String(recipientInput.value || "").trim();
+      const isAdmin = isCurrentUserAdmin();
+      if (!isAdmin && /^#?\d+$/.test(raw)) {
+        closeSuggestions();
+        setStatus(t("Only administrators can look up users by ID."), "error");
         return;
       }
+      const parsed = parseRecipientInput(raw, { allowId: isAdmin });
+      if (!parsed) {
+        setStatus(isAdmin ? t("Enter a valid user ID or unique username.") : t("Enter a valid unique username."), "error");
+        return;
+      }
+      closeSuggestions();
       const epoch = requestEpoch;
       const me = typeof getCurrentUser === "function" ? getCurrentUser() : null;
       setStatus(t("Looking up user..."));
@@ -1773,6 +2015,7 @@
           return;
         }
         recipientInput.value = "";
+        clearSearchBtn.hidden = true;
         setStatus("");
         await selectPeer(found);
       } catch (error) {
@@ -1785,9 +2028,11 @@
       event.preventDefault();
       if (isSending) return;
       closePopovers();
+      const isAdmin = isCurrentUserAdmin();
       const draftCheck = validateMessageDraft({
         peerId: selectedPeer?.id,
         recipient: recipientInput.value,
+        allowId: isAdmin,
         body: composeInput.value,
         attachment: pendingAttachment,
         expireEnabled: expireEnabledEl.checked,
@@ -1836,7 +2081,9 @@
             targetPeerId = Number(found.id);
             resolvedPeer = { id: targetPeerId, username: String(found.username || "") };
             try {
-              const keyPayload = await cloudRequestJson(`/messages/keys/${encodeURIComponent(String(targetPeerId))}`);
+              const keyPayload = await cloudRequestJson(
+                `/messages/keys/${encodeURIComponent(String(targetPeerId))}?username=${encodeURIComponent(resolvedPeer.username)}`
+              );
               if (initialEpoch !== requestEpoch) return;
               resolvedPeerKeyPayload = keyPayload?.key?.publicKeyJwk ? keyPayload.key : null;
               targetPeerKey = resolvedPeerKeyPayload?.publicKeyJwk ? canonicalPublicJwk(resolvedPeerKeyPayload.publicKeyJwk) : null;
@@ -1936,9 +2183,12 @@
           deleteAfterReadMinutes: draft.deleteAfterReadMinutes,
           pinLocked: Boolean(pinToUse)
         };
-        if (targetPeerId) {
+        const targetPeerUsername = String(resolvedPeer?.username || selectedPeer?.username || draft.recipient?.username || "").trim();
+        if (!isAdmin && targetPeerUsername && !hasConversationWith(targetPeerId)) {
+          bodyPayload.recipientUsername = targetPeerUsername;
+        } else if (targetPeerId) {
           bodyPayload.recipientId = targetPeerId;
-        } else if (draft.recipient?.kind === "id") {
+        } else if (draft.recipient?.kind === "id" && isAdmin) {
           bodyPayload.recipientId = draft.recipient.id;
         } else if (draft.recipient?.kind === "username") {
           bodyPayload.recipientUsername = draft.recipient.username;
@@ -2224,10 +2474,11 @@
         el.title = label;
         el.setAttribute("aria-label", label);
       });
-      recipientInput.placeholder = t("e.g. alice or #42");
-      composeInput.placeholder = t("Write a plain-text message (up to 1000 characters)...");
+      recipientInput.placeholder = isCurrentUserAdmin() ? t("e.g. alice or #42") : t("e.g. alice");
+      composeInput.placeholder = t("Write a message...");
       updateIdentity();
       updateE2eeHeader();
+      updateComposerEnabled();
       renderAttachmentChip();
       renderConversations();
       void renderThread();
@@ -2246,10 +2497,26 @@
       expiryTimer = scope.setInterval(() => {
         if (!isWindowVisible()) return;
         const now = Date.now();
-        if (unlockedMessageTexts.size > 0 || (now - lastExpiryCheckMs) >= EXPIRY_TICK_MS) {
-          lastExpiryCheckMs = now;
-          if (selectedPeer && threadMessages.length) void renderThread();
+        let needsFullRender = false;
+        if (unlockedMessageTexts.size > 0) {
+          for (const [msgId, info] of unlockedMessageTexts.entries()) {
+            if (now >= info.hideAtMs) {
+              relockMessage(msgId, false);
+              needsFullRender = true;
+            } else {
+              const sec = Math.max(1, Math.ceil((info.hideAtMs - now) / 1000));
+              const marker = messagesEl.querySelector(`[data-msg-id="${msgId}"] .chat-msg-sec`);
+              if (marker) marker.textContent = `🔓 ${sec}s`;
+            }
+          }
         }
+        if ((now - lastExpiryCheckMs) >= EXPIRY_TICK_MS) {
+          lastExpiryCheckMs = now;
+          if (selectedPeer && threadMessages.some((msg) => isMessageExpired(msg, now))) {
+            needsFullRender = true;
+          }
+        }
+        if (needsFullRender && selectedPeer) void renderThread();
       }, 1000);
     }
 
@@ -2318,11 +2585,48 @@
       updatePinToggleUi();
     });
     lookupForm.addEventListener("submit", (event) => { void handleLookupSubmit(event); });
-    recipientInput.addEventListener("input", () => { renderConversations(); });
+    clearSearchBtn.addEventListener("click", () => {
+      recipientInput.value = "";
+      clearSearchBtn.hidden = true;
+      closeSuggestions();
+      renderConversations();
+      recipientInput.focus({ preventScroll: true });
+    });
+    recipientInput.addEventListener("input", () => {
+      renderConversations();
+      scheduleSuggestions();
+    });
+    recipientInput.addEventListener("blur", () => {
+      scope.setTimeout(() => {
+        if (document.activeElement !== recipientInput) closeSuggestions();
+      }, 120);
+    });
     recipientInput.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowDown" && suggestions.length) {
+        event.preventDefault();
+        activeSuggestionIndex = (activeSuggestionIndex + 1) % suggestions.length;
+        renderSuggestions();
+        return;
+      }
+      if (event.key === "ArrowUp" && suggestions.length) {
+        event.preventDefault();
+        activeSuggestionIndex = activeSuggestionIndex <= 0 ? suggestions.length - 1 : activeSuggestionIndex - 1;
+        renderSuggestions();
+        return;
+      }
+      if (event.key === "Escape" && !suggestListboxEl.hidden) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeSuggestions();
+        return;
+      }
       if (event.key === "Enter") {
         event.preventDefault();
         if (event.isComposing || event.keyCode === 229) return;
+        if (!suggestListboxEl.hidden && activeSuggestionIndex >= 0 && suggestions[activeSuggestionIndex]) {
+          void chooseSuggestion(suggestions[activeSuggestionIndex]);
+          return;
+        }
         lookupForm.requestSubmit();
       }
     });
@@ -2372,11 +2676,15 @@
       if (target instanceof Element && !target.closest(".chat-popover, [data-chat='toggle-attach'], [data-chat='toggle-timer']")) {
         closePopovers();
       }
+      if (target instanceof Element && !target.closest(".chat-search-box")) {
+        closeSuggestions();
+      }
     });
 
     win.addEventListener("webmars:window-closed", () => {
       stopTimers();
       closePopovers();
+      closeSuggestions();
       relockAllMessages(false);
     });
     updateRetentionInputs();
@@ -2405,6 +2713,7 @@
         requestEpoch += 1;
         stopTimers();
         closePopovers();
+        closeSuggestions();
         conversations = [];
         selectedPeer = null;
         threadMessages = [];
@@ -2417,12 +2726,15 @@
         peerKeyMismatch = false;
         confirmedNoPeerKeyForPeerId = 0;
         pinLockOutgoing = false;
+        latestResolvedById = new Map();
         relockAllMessages(false);
         decryptedCache.clear();
         composeInput.value = "";
         recipientInput.value = "";
+        clearSearchBtn.hidden = true;
         setStatus("");
         updatePinToggleUi();
+        updateComposerEnabled();
         renderAttachmentChip();
         updateCharCounter();
         renderConversations();
@@ -2443,6 +2755,7 @@
     DEFAULT_READ_DELETE_MINUTES,
     READ_DELETE_PRESETS,
     countMessageCharacters,
+    meetsUsernameSuggestThreshold,
     parseRecipientInput,
     validateAttachment,
     validateMessageDraft,

@@ -57,7 +57,7 @@ if (!fileKindsModule
 }
 
 const { createStore: runtimeCreateStore } = runtimeCoreStoreModule;
-const { createBenchmarkCollector } = runtimeBenchmarksModule;
+const { createBenchmarkCollector, createTaskMonitor } = runtimeBenchmarksModule;
 const {
   MIN_MEMORY_GB,
   MAX_MEMORY_GB,
@@ -88,6 +88,7 @@ runtimeSettings.assembleOnOpen = preferences.assembleOnOpen;
 runtimeSettings.assembleAll = preferences.assembleAll;
 runtimeSettings.extendedAssembler = preferences.extendedAssembler;
 runtimeSettings.strictMarsCompatibility = preferences.strictMarsCompatibility;
+runtimeSettings.systemMode = Boolean(preferences.systemMode);
 runtimeSettings.selfModifyingCode = preferences.selfModifyingCode;
 runtimeSettings.popupSyscallInput = preferences.popupSyscallInput;
 runtimeSettings.programArguments = preferences.programArguments;
@@ -114,6 +115,39 @@ const initialMemoryMap = {
 
 const refs = renderLayout(document.querySelector("#app"));
 const benchmarkCollector = createBenchmarkCollector();
+const computeWorkerClient = moduleRegistry.computeWorker?.defaultClient || null;
+let workerRunSession = null;
+let workerTtyDetach = null;
+let latestWorkerPerfCounters = null;
+const taskMonitor = createTaskMonitor({
+  getEngine: () => (latestWorkerPerfCounters
+    ? { getPerfCounters: () => latestWorkerPerfCounters }
+    : engine),
+  getRuntimeInfo: () => ({
+    runState: (runActive || workerRunSession) ? "running" : (engine?.halted ? "halted" : "idle"),
+    activeTools: typeof toolManager?.getTools === "function"
+      ? toolManager.getTools().filter((tool) => tool?.open).length
+      : 0
+  })
+});
+let lastTaskSnapshot = null;
+let miniBarUnsubscribe = null;
+
+function formatCompactRate(value) {
+  const n = Number(value) || 0;
+  if (n <= 0) return "0";
+  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 1 : 2)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k`;
+  return `${Math.round(n)}`;
+}
+
+function formatCompactMips(instrPerSec) {
+  const n = Number(instrPerSec) || 0;
+  if (n <= 0) return "0 i/s";
+  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 1 : 2)} MIPS`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)} k/s`;
+  return `${Math.round(n)} i/s`;
+}
 
 function formatBenchmarkDuration(durationMs) {
   const value = Number(durationMs);
@@ -125,6 +159,81 @@ function formatBenchmarkDuration(durationMs) {
   return `${(value / 1000).toFixed(value < 10000 ? 2 : 1)} s`;
 }
 
+let miniBarLabels = null;
+function refreshMiniBarLabels() {
+  miniBarLabels = {
+    open: translateText("Open HTOP"),
+    cpu: translateText("JS CPU (%)"),
+    peak: translateText("Peak"),
+    mips: translateText("MIPS Throughput"),
+    io: translateText("Memory I/O (Reads / Writes)"),
+    gfx: translateText("Graphics / Frame Time"),
+    local: translateText("100% local — no data leaves this browser.")
+  };
+}
+
+function updateMiniBarTooltip() {
+  const benchmarkRefs = refs.benchmarks;
+  const taskSnap = lastTaskSnapshot;
+  if (!benchmarkRefs?.root) return;
+  if (!miniBarLabels) refreshMiniBarLabels();
+  if (!taskSnap) {
+    benchmarkRefs.root.title = miniBarLabels.open;
+    return;
+  }
+  const cpuPct = Number(taskSnap.cpu?.percent) || 0;
+  const peakCpu = Number(taskSnap.peaks?.cpuPercent) || 0;
+  benchmarkRefs.root.title = [
+    miniBarLabels.open,
+    `${miniBarLabels.cpu}: ${cpuPct.toFixed(1)}% (${miniBarLabels.peak} ${peakCpu.toFixed(1)}%)`,
+    `${miniBarLabels.mips}: ${formatCompactMips(taskSnap.throughput?.instrPerSec || 0)}`,
+    `${miniBarLabels.io}: R ${formatCompactRate(taskSnap.throughput?.readsPerSec || 0)}/s · W ${formatCompactRate(taskSnap.throughput?.writesPerSec || 0)}/s`,
+    `${miniBarLabels.gfx}: ${Number(taskSnap.graphics?.fps) || 0} fps (${(Number(taskSnap.graphics?.frameAvgMs) || 0).toFixed(1)} ms)`,
+    miniBarLabels.local
+  ].join("\n");
+}
+
+function renderTaskMonitorBar(taskSnap) {
+  const benchmarkRefs = refs.benchmarks;
+  if (!benchmarkRefs?.root || !taskSnap) return;
+  lastTaskSnapshot = taskSnap;
+  const cpuPct = Number(taskSnap.cpu?.percent) || 0;
+  if (benchmarkRefs.barVm) benchmarkRefs.barVm.style.width = `${(Number(taskSnap.cpu?.vm) || 0).toFixed(1)}%`;
+  if (benchmarkRefs.barTools) benchmarkRefs.barTools.style.width = `${(Number(taskSnap.cpu?.tools) || 0).toFixed(1)}%`;
+  if (benchmarkRefs.barUi) benchmarkRefs.barUi.style.width = `${(Number(taskSnap.cpu?.ui) || 0).toFixed(1)}%`;
+  if (benchmarkRefs.barOther) benchmarkRefs.barOther.style.width = `${(Number(taskSnap.cpu?.other) || 0).toFixed(1)}%`;
+  if (benchmarkRefs.barLong) benchmarkRefs.barLong.style.width = `${(Number(taskSnap.cpu?.longTask) || 0).toFixed(1)}%`;
+  const cpuText = `JS: ${Math.round(cpuPct)}%`;
+  if (benchmarkRefs.cpu.textContent !== cpuText) benchmarkRefs.cpu.textContent = cpuText;
+  const level = cpuPct >= 75 ? "high" : (cpuPct >= 35 ? "mid" : "low");
+  if (benchmarkRefs.cpu.dataset.level !== level) benchmarkRefs.cpu.dataset.level = level;
+  if (benchmarkRefs.mips) {
+    const mipsText = formatCompactMips(taskSnap.throughput?.instrPerSec || 0);
+    if (benchmarkRefs.mips.textContent !== mipsText) benchmarkRefs.mips.textContent = mipsText;
+  }
+  if (benchmarkRefs.io) {
+    const r = formatCompactRate(taskSnap.throughput?.readsPerSec || 0);
+    const w = formatCompactRate(taskSnap.throughput?.writesPerSec || 0);
+    const ioText = `R:${r} W:${w}`;
+    if (benchmarkRefs.io.textContent !== ioText) benchmarkRefs.io.textContent = ioText;
+  }
+  if (benchmarkRefs.fps) {
+    const fps = Number(taskSnap.graphics?.fps) || 0;
+    const fpsText = fps > 0 ? `${fps} fps` : "— fps";
+    if (benchmarkRefs.fps.textContent !== fpsText) benchmarkRefs.fps.textContent = fpsText;
+  }
+  benchmarkRefs.root.classList.toggle("active", taskSnap.runState === "running" || cpuPct >= 5);
+}
+
+function syncMiniBarSubscription(visible) {
+  if (visible && !miniBarUnsubscribe) {
+    miniBarUnsubscribe = taskMonitor.subscribe(renderTaskMonitorBar, { emitCurrent: true });
+  } else if (!visible && miniBarUnsubscribe) {
+    miniBarUnsubscribe();
+    miniBarUnsubscribe = null;
+  }
+}
+
 function renderBenchmarkStatus(snapshot = benchmarkCollector.snapshot()) {
   const benchmarkRefs = refs.benchmarks;
   if (!benchmarkRefs?.root) return;
@@ -132,47 +241,39 @@ function renderBenchmarkStatus(snapshot = benchmarkCollector.snapshot()) {
   const assembleSample = snapshot?.metrics?.assemble?.last || null;
   const activeRunSample = snapshot?.active?.name === "run" ? snapshot.active : null;
   const runSample = activeRunSample || snapshot?.metrics?.run?.last || null;
-  const cpuSample = snapshot?.active || snapshot?.latest || null;
   const compileDuration = formatBenchmarkDuration(compileSample?.durationMs);
   const assembleDuration = formatBenchmarkDuration(assembleSample?.durationMs);
   const runDuration = formatBenchmarkDuration(runSample?.durationMs);
-  const cpuPercent = cpuSample && Number.isFinite(cpuSample.cpuPercent)
-    ? `${Math.round(cpuSample.cpuPercent)}%`
-    : "—";
 
   benchmarkRefs.compile.textContent = translateText("Compile: {duration}", { duration: compileDuration });
   benchmarkRefs.assemble.textContent = translateText("Assemble: {duration}", { duration: assembleDuration });
   benchmarkRefs.run.textContent = translateText("Run: {duration}", { duration: runDuration });
-  benchmarkRefs.cpu.textContent = translateText("JS: {percent}", { percent: cpuPercent });
-  benchmarkRefs.root.classList.toggle("active", Boolean(snapshot?.active));
-
-  const latestMetric = cpuSample?.name ? snapshot?.metrics?.[cpuSample.name] : null;
-  const averageDuration = latestMetric ? formatBenchmarkDuration(latestMetric.averageDurationMs) : "—";
-  const sampleCount = Number(latestMetric?.count) || 0;
-  const throughput = Number(runSample?.unitsPerSecond) || 0;
-  const details = [
-    translateText("Local performance benchmarks; no data leaves this browser."),
-    translateText("JavaScript CPU is estimated from instrumented busy time divided by elapsed time."),
-    cpuSample
-      ? translateText("Latest: {name}, average {average}, {count} sample(s).", {
-          name: String(cpuSample.name || "operation"),
-          average: averageDuration,
-          count: sampleCount
-        })
-      : translateText("No benchmark samples yet.")
-  ];
-  if (throughput > 0) {
-    details.push(translateText("Execution throughput: {rate} instructions/s.", {
-      rate: Math.round(throughput).toLocaleString()
-    }));
+  if (!lastTaskSnapshot) {
+    benchmarkRefs.cpu.textContent = translateText("JS: {percent}", { percent: "—" });
   }
-  benchmarkRefs.root.title = details.join("\n");
-  benchmarkRefs.root.setAttribute("aria-label", details.join(" "));
+  benchmarkRefs.root.classList.toggle("active", Boolean(snapshot?.active) || (Number(lastTaskSnapshot?.cpu?.percent) || 0) >= 5);
+  if (benchmarkRefs.openHtop) {
+    const openLabel = translateText("Open HTOP");
+    benchmarkRefs.openHtop.title = openLabel;
+    benchmarkRefs.openHtop.setAttribute("aria-label", openLabel);
+  }
 }
 
 benchmarkCollector.subscribe(renderBenchmarkStatus);
 renderBenchmarkStatus();
-if (typeof window !== "undefined") window.WebMarsBenchmarks = benchmarkCollector;
+refs.benchmarks?.openHtop?.addEventListener("click", () => {
+  openHtop();
+});
+refs.benchmarks?.root?.addEventListener("click", (event) => {
+  if (event.target?.closest?.("#benchmark-open-htop")) return;
+  openHtop();
+});
+refs.benchmarks?.root?.addEventListener("pointerenter", updateMiniBarTooltip);
+refs.benchmarks?.root?.addEventListener("focusin", updateMiniBarTooltip);
+if (typeof window !== "undefined") {
+  window.WebMarsBenchmarks = benchmarkCollector;
+  window.WebMarsTaskMonitor = taskMonitor;
+}
 const windowManager = createWindowManager(refs);
 // The unified project manager is loaded before the runtime. Expose only the
 // stable desktop handles it needs; editor state and commands remain private to
@@ -606,7 +707,7 @@ const { clear: clearRunTimer, schedule: scheduleRunLoop } = moduleRegistry.runSc
 });
 const { snapshotHasProgramRows, createRuntimeSnapshots } = moduleRegistry.runtimeSnapshots;
 const {
-  resolveStableRuntimeSnapshot, syncSnapshot, resetBaseline: resetSnapshotBaseline, getLastError: getSnapshotSyncError
+  resolveStableRuntimeSnapshot, syncSnapshot: rawSyncSnapshot, resetBaseline: resetSnapshotBaseline, getLastError: getSnapshotSyncError
 } = createRuntimeSnapshots({
   readSnapshot: () => engine.getSnapshot(),
   hasAvailableBackstep,
@@ -625,6 +726,19 @@ const {
   }
 });
 
+let runLoopUiTimeTotal = 0;
+function syncSnapshot(snapshot, options) {
+  if (!taskMonitor.isActive()) return rawSyncSnapshot(snapshot, options);
+  const startedAt = performance.now();
+  try {
+    return rawSyncSnapshot(snapshot, options);
+  } finally {
+    const elapsed = Math.max(0, performance.now() - startedAt);
+    runLoopUiTimeTotal += elapsed;
+    taskMonitor.addTime("ui", elapsed, 1);
+  }
+}
+
 const MINI_C_DEFAULT_TEMPLATE = miniCCompilerModule.defaultTemplate;
 const { normalizeMiniCSubsetPreferenceToken, normalizeMiniCLibraryIdentifier } = moduleRegistry.miniCWorkspace;
 const {
@@ -642,12 +756,15 @@ const {
   translateText,
   translateDiagnosticMessage,
   measureCompile: (compile, metadata) => benchmarkCollector.measure(
-    "compile", () => measureUsageOperation("compile", compile), metadata
+    "compile", () => taskMonitor.measure("compile", () => measureUsageOperation("compile", compile), 1), metadata
   ),
   reportOutcome: reportMiniCCompileOutcome
 });
 
 let lastSuccessfulAssemblyContext = null;
+let lastLoadedElf = null;
+let elfBuildRequestId = 0;
+let elfBuildInProgress = false;
 let lastSuccessfulAssemblySelection = {
   fileId: "",
   sourceName: ""
@@ -4332,6 +4449,7 @@ function applyUiPreferences(nextPreferences) {
     "benchmark-panel-hidden",
     nextPreferences.showBenchmarkPanel !== true
   );
+  syncMiniBarSubscription(nextPreferences.showBenchmarkPanel === true);
   const menuPosition = String(nextPreferences.menuPosition || "top").trim().toLowerCase();
   refs.root.classList.toggle("menu-at-bottom", menuPosition === "bottom");
 
@@ -4497,7 +4615,185 @@ function updateRunSpeedLabel() {
   updateNoInteractionUiMode();
 }
 
+function applyWorkerFinalState(payload) {
+  if (!payload || !engine) return;
+  if (payload.registers instanceof Int32Array) {
+    for (let i = 0; i < Math.min(engine.registers.length, payload.registers.length); i += 1) {
+      engine.registers[i] = payload.registers[i] | 0;
+    }
+    if (engine.registers.length > 0) engine.registers[0] = 0;
+  }
+  if (Number.isFinite(payload.pc)) engine.pc = payload.pc >>> 0;
+  if (Number.isFinite(payload.steps)) engine.steps = payload.steps;
+  if (typeof payload.halted === "boolean") engine.halted = payload.halted;
+  if (payload.lastMemoryWriteAddress != null) engine.lastMemoryWriteAddress = payload.lastMemoryWriteAddress >>> 0;
+  if (payload.memoryDelta instanceof Uint32Array) {
+    engine.memoryWords?.clear?.();
+    engine.memoryBytes?.clear?.();
+    engine._memPages?.clear?.();
+    if (Array.isArray(engine._dirtyMemPages)) engine._dirtyMemPages.length = 0;
+    const pairs = payload.memoryDelta;
+    for (let i = 0; i + 1 < pairs.length; i += 2) {
+      const addr = pairs[i] >>> 0;
+      const word = pairs[i + 1] | 0;
+      if (word !== 0) {
+        engine.memoryWords?.set(addr, word);
+        if (engine.memoryBytes) {
+          const b0 = word & 0xff;
+          const b1 = (word >>> 8) & 0xff;
+          const b2 = (word >>> 16) & 0xff;
+          const b3 = (word >>> 24) & 0xff;
+          if (b0 !== 0) engine.memoryBytes.set(addr, b0);
+          if (b1 !== 0) engine.memoryBytes.set((addr + 1) >>> 0, b1);
+          if (b2 !== 0) engine.memoryBytes.set((addr + 2) >>> 0, b2);
+          if (b3 !== 0) engine.memoryBytes.set((addr + 3) >>> 0, b3);
+        }
+      }
+    }
+  }
+  if (payload.extraState) {
+    const extra = payload.extraState;
+    if (Number.isFinite(extra.heapPointer)) engine.heapPointer = extra.heapPointer >>> 0;
+    if (Number.isFinite(extra.fpuControlStatus)) engine.fpuControlStatus = extra.fpuControlStatus | 0;
+    if (extra.cop0 instanceof Int32Array && engine.cop0Registers) {
+      engine.cop0Registers.set(extra.cop0.subarray(0, engine.cop0Registers.length));
+    }
+    if (extra.cop1 instanceof Int32Array && engine.cop1Registers) {
+      engine.cop1Registers.set(extra.cop1.subarray(0, engine.cop1Registers.length));
+    }
+    if (extra.fpuFlags instanceof Uint8Array && engine.fpuConditionFlags) {
+      engine.fpuConditionFlags.set(extra.fpuFlags.subarray(0, engine.fpuConditionFlags.length));
+    }
+  }
+  if (payload.perfCounters) {
+    engine._perfInstructions = payload.perfCounters.instructions || 0;
+    engine._perfCompiledSteps = payload.perfCounters.compiledSteps || 0;
+    engine._perfMemReads = payload.perfCounters.memReads || 0;
+    engine._perfMemWrites = payload.perfCounters.memWrites || 0;
+    engine._perfBytesRead = payload.perfCounters.bytesRead || 0;
+    engine._perfBytesWritten = payload.perfCounters.bytesWritten || 0;
+    engine._perfSyscalls = payload.perfCounters.syscalls || 0;
+    latestWorkerPerfCounters = null;
+  }
+}
+
+function tryStartWorkerRun(snapshot) {
+  if (runtimeSettings.systemMode === true || engine.system?.isAnyActive?.()) return false;
+  if (!computeWorkerClient || !computeWorkerClient.isAvailable?.()) return false;
+  if (getRunSpeedIndex() !== 40) return false; // only max speed (no interaction)
+  if ((Number(snapshot?.steps) || 0) !== 0) return false; // fresh run from assembled state
+  if (typeof toolManager.hasRuntimeEventConsumers === "function" && toolManager.hasRuntimeEventConsumers()) return false;
+  const memObsCount = engine.memoryAccessObservers?.size || 0;
+  let ttyTool = null;
+  let ttyMmioBase = null;
+  if (memObsCount > 0) {
+    // Allow background Worker execution when TTY ANSI Terminal is the sole memory observer.
+    if (memObsCount !== 1 || typeof toolManager.getInstance !== "function") return false;
+    const candidate = toolManager.getInstance("tty-ansi-terminal");
+    if (!candidate?.isConnected?.() || typeof candidate.writeTerminalBytes !== "function" || typeof candidate.attachWorkerBridge !== "function") {
+      return false;
+    }
+    ttyTool = candidate;
+    ttyMmioBase = typeof candidate.mmioBase === "function" ? (candidate.mmioBase() >>> 0) : (engine.memoryMap?.mmioBase >>> 0);
+  }
+  const ctx = buildLastSuccessfulAssemblyContext();
+  if (!ctx || typeof ctx.source !== "string") return false;
+  const bpList = engine.breakpoints instanceof Set ? Array.from(engine.breakpoints) : [];
+  const session = computeWorkerClient.startRun({
+    source: ctx.source,
+    assembleOptions: {
+      sourceName: ctx.sourceName,
+      includeMap: ctx.includeMap,
+      programArgumentsEnabled: runtimeSettings.programArguments,
+      programArguments: runtimeSettings.programArgumentsLine
+    },
+    settings: { ...runtimeSettings },
+    memoryMap: { ...engine.memoryMap },
+    breakpoints: bpList,
+    ttyMmioBase,
+    sliceMs: 8,
+    emitIntervalMs: ttyTool ? 16 : 33,
+    chunkSteps: 4096
+  }, {
+    onProgress(data) {
+      if (workerRunSession !== session) return;
+      if (data.runIo) messagesPane.postRun(data.runIo, { translate: false });
+      if (ttyTool && data.txBytes?.length) ttyTool.writeTerminalBytes(data.txBytes);
+      if (data.perfCounters) latestWorkerPerfCounters = data.perfCounters;
+      if (data.lastMemoryWriteAddress != null) runPendingMemoryWriteAddress = data.lastMemoryWriteAddress >>> 0;
+    },
+    onEnd(data) {
+      if (workerRunSession !== session) return;
+      workerRunSession = null;
+      if (workerTtyDetach) { workerTtyDetach(); workerTtyDetach = null; }
+      latestWorkerPerfCounters = null;
+      if (data.runIo) messagesPane.postRun(data.runIo, { translate: false });
+      if (ttyTool && data.txBytes?.length) ttyTool.writeTerminalBytes(data.txBytes);
+      applyWorkerFinalState(data);
+      resetRunScheduling();
+      clearInputPauseState();
+      if (data.reason === "input") {
+        // Hand off seamlessly to the main thread right at the blocking syscall PC
+        // so popup/inline Run I/O dialogs work identically to synchronous execution.
+        runActive = true;
+        runStopRequested = false;
+        runLastTickAt = performance.now();
+        runStepCarry = 0;
+        runLoopTick();
+        return;
+      }
+      syncSnapshot(engine.getSnapshot(), { force: true, focusDataAddress: runPendingMemoryWriteAddress });
+      runPendingMemoryWriteAddress = null;
+      if (data.reason === "user") {
+        postMarsSystemLine("{action}: execution terminated by user.", { action: translateText("Go") });
+        messagesPane.selectMarsTab?.();
+      } else if (data.reason === "paused") {
+        postMarsSystemLine("{action}: execution paused by user: {name}", {
+          action: translateText("Go"),
+          name: getCurrentProgramName()
+        });
+        messagesPane.selectMarsTab?.();
+      } else if (data.reason === "breakpoint") {
+        postMarsSystemLine("{action}: execution paused at breakpoint: {name}", {
+          action: translateText("Go"),
+          name: getCurrentProgramName()
+        });
+        messagesPane.selectMarsTab?.();
+      } else if (data.reason === "exception" || data.reason === "error") {
+        postExecutionError(translateText("Go"), data.message, data.faultGroup, data.faultDetail);
+      } else if (data.reason === "normal") {
+        postExecutionSuccess(translateText("Go"), data.haltReason);
+      }
+      finishRunBenchmark(data.reason || "stopped", { haltReason: String(data.haltReason || "") });
+    },
+    onError(err) {
+      if (workerRunSession !== session) return;
+      workerRunSession = null;
+      if (workerTtyDetach) { workerTtyDetach(); workerTtyDetach = null; }
+      latestWorkerPerfCounters = null;
+      if (runActive) {
+        // Fall back smoothly to main-thread execution on worker failure.
+        window.console?.warn?.("[mars-web] Worker run failed, falling back to main thread:", err?.message);
+        runLoopTick();
+      }
+    }
+  });
+  if (!session) return false;
+  workerRunSession = session;
+  if (ttyTool) {
+    workerTtyDetach = ttyTool.attachWorkerBridge((bytes) => session.sendInput(bytes));
+  }
+  return true;
+}
+
 function resetRunScheduling() {
+  if (typeof workerRunSession !== "undefined" && workerRunSession) {
+    const active = workerRunSession;
+    workerRunSession = null;
+    if (typeof workerTtyDetach !== "undefined" && workerTtyDetach) { workerTtyDetach(); workerTtyDetach = null; }
+    if (typeof latestWorkerPerfCounters !== "undefined") latestWorkerPerfCounters = null;
+    active.stop({ discardState: true });
+  }
   clearRunTimer();
   runActive = false;
   runStopRequested = false;
@@ -4811,6 +5107,7 @@ function applyPreferences(nextPreferences) {
   runtimeSettings.assembleAll = nextPreferences.assembleAll;
   runtimeSettings.extendedAssembler = nextPreferences.extendedAssembler;
   runtimeSettings.strictMarsCompatibility = nextPreferences.strictMarsCompatibility;
+  runtimeSettings.systemMode = Boolean(nextPreferences.systemMode);
   runtimeSettings.selfModifyingCode = nextPreferences.selfModifyingCode;
   runtimeSettings.popupSyscallInput = nextPreferences.popupSyscallInput;
   runtimeSettings.programArguments = nextPreferences.programArguments;
@@ -4904,6 +5201,7 @@ function resetProjectExecution() {
   runPendingMemoryWriteAddress = null;
   backstepDepthEstimate = 0;
   lastSuccessfulAssemblyContext = null;
+  lastLoadedElf = null;
   lastSuccessfulAssemblySelection = { fileId: "", sourceName: "" };
   resetSnapshotBaseline();
   syncSnapshot(engine.getSnapshot(), { force: true });
@@ -5018,8 +5316,13 @@ function runLoopTick() {
   const toolTraceEnabled = runtimeEventTraceEnabled;
   let toolRuntimeEvents = null;
   {
+    const measureVm = typeof taskMonitor !== "undefined" && taskMonitor.isActive();
     const loopStart = performance.now();
-    const timeBudgetMs = interactive ? RUN_LOOP_TIME_BUDGET_MS_INTERACTIVE : RUN_LOOP_TIME_BUDGET_MS_FAST;
+    const loopUiStart = measureVm && typeof runLoopUiTimeTotal === "number" ? runLoopUiTimeTotal : 0;
+    const interactionActive = typeof document !== "undefined"
+      && document.body?.classList?.contains("window-interaction-active") === true;
+    const baseTimeBudgetMs = interactive ? RUN_LOOP_TIME_BUDGET_MS_INTERACTIVE : RUN_LOOP_TIME_BUDGET_MS_FAST;
+    const timeBudgetMs = interactionActive ? Math.min(2, baseTimeBudgetMs) : baseTimeBudgetMs;
     const cooperativeCheckInterval = interactive
       ? RUN_LOOP_COOPERATIVE_CHECK_INTERVAL_INTERACTIVE
       : RUN_LOOP_COOPERATIVE_CHECK_INTERVAL_FAST;
@@ -5142,6 +5445,10 @@ function runLoopTick() {
         }
       }
     }
+    if (measureVm) {
+      const uiDelta = typeof runLoopUiTimeTotal === "number" ? Math.max(0, runLoopUiTimeTotal - loopUiStart) : 0;
+      taskMonitor.addTime("vm", Math.max(0, (performance.now() - loopStart) - uiDelta), benchmarkExecutedInstructions);
+    }
   }
 
   if (deferredBackstepEstimateIncrements > 0) {
@@ -5151,7 +5458,12 @@ function runLoopTick() {
 
   if (toolRuntimeEvents?.length && typeof toolManager.onRuntimeEventBatch === "function") {
     // Only truthy runtimeEvent values are appended above; let the manager reuse this array.
+    const measureTools = typeof taskMonitor !== "undefined" && taskMonitor.isActive();
+    const toolsStartedAt = measureTools ? performance.now() : 0;
     toolManager.onRuntimeEventBatch(toolRuntimeEvents, true);
+    if (measureTools) {
+      taskMonitor.addTime("tools", performance.now() - toolsStartedAt, toolRuntimeEvents.length);
+    }
   }
   flushRunOutputMessages(runOutputMessages);
 
@@ -5197,7 +5509,10 @@ function runLoopTick() {
 
   if (!interactive) {
     const nowSync = performance.now();
-    if ((nowSync - runLastUiSyncAt) >= RUN_LOOP_TOOL_SYNC_INTERVAL_MS_NO_INTERACTION) {
+    const syncInterval = (toolManager.hasSnapshotConsumers?.() === true)
+      ? 33
+      : RUN_LOOP_TOOL_SYNC_INTERVAL_MS_NO_INTERACTION;
+    if ((nowSync - runLastUiSyncAt) >= syncInterval) {
       syncSnapshot(engine.getSnapshot({
         includeTextRows: false,
         includeLabels: false,
@@ -5217,15 +5532,31 @@ function runLoopTick() {
     }
   }
   addRunBenchmarkCpu(performance.now() - benchmarkTickStartedAt, benchmarkExecutedInstructions);
+  const interactionActiveNow = typeof document !== "undefined"
+    && document.body?.classList?.contains("window-interaction-active") === true;
   if (deferredDelayMs > 0) {
+    runLoopTick.burstStartAt = 0;
     // A blocking syscall pause is not execution time. Exclude it from the next
     // tick's elapsed interval so the speed controller does not burst through
     // the steps that would have accrued while the program was asleep.
     if (runLastTickAt > 0) runLastTickAt += deferredDelayMs;
-    scheduleRunLoop(deferredDelayMs);
+    scheduleRunLoop(interactionActiveNow ? Math.max(16, deferredDelayMs) : deferredDelayMs);
+  } else if (interactionActiveNow) {
+    runLoopTick.burstStartAt = 0;
+    // While the user drags or resizes a window, yield one frame so pointer
+    // updates and painting stay responsive even at max execution speed.
+    scheduleRunLoop(16, false);
   } else if (speed === RUN_SPEED_UNLIMITED) {
-    scheduleRunLoop(0, true);
+    const burstNow = performance.now();
+    if (!(runLoopTick.burstStartAt > 0)) runLoopTick.burstStartAt = burstNow;
+    if ((burstNow - runLoopTick.burstStartAt) >= 10) {
+      runLoopTick.burstStartAt = 0;
+      scheduleRunLoop(0, false);
+    } else {
+      scheduleRunLoop(0, true);
+    }
   } else {
+    runLoopTick.burstStartAt = 0;
     scheduleRunLoop(getNextRunLoopDelay(speed));
   }
 }
@@ -5872,17 +6203,18 @@ function trackOperationErrors(details) {
 
 function runBenchmarkedAssembly(assemblyContext, trigger = "assemble") {
   discardRunRequests();
-  const result = benchmarkCollector.measure("assemble", () => measureUsageOperation("assemble", () => engine.assemble(assemblyContext.source, {
+  const result = benchmarkCollector.measure("assemble", () => taskMonitor.measure("assemble", () => measureUsageOperation("assemble", () => engine.assemble(assemblyContext.source, {
     sourceName: assemblyContext.sourceName,
     includeMap: assemblyContext.includeMap,
     programArgumentsEnabled: runtimeSettings.programArguments,
     programArguments: runtimeSettings.programArgumentsLine
-  })), {
+  })), 1), {
     trigger: String(trigger || "assemble"),
     sourceName: String(assemblyContext.sourceName || ""),
     sourceCharacters: String(assemblyContext.source || "").length,
     fileCount: Number(assemblyContext.fileCount) || 1
   });
+  if (result?.ok) taskMonitor.resetCountersBaseline();
   window.WebMarsFeedback?.outcome("assemble", result?.ok ? null : result?.errors?.map(error => [error.line, error.message]) || "assemble_error");
   window.WebMarsUsage?.track(result?.ok ? "assemble_success" : "assemble_error");
   if (!result?.ok) {
@@ -5926,14 +6258,70 @@ function isMiniCSourceFile(fileName = "") {
   return miniCCompilerModule.isSourceFile(fileName);
 }
 
+function isBuildProjectFile(fileName = "") {
+  const clean = String(fileName || "").replace(/\\/g, "/").trim();
+  const base = clean.split("/").pop() || "";
+  return /^(?:Makefile|Kconfig|defconfig|\.config)(?:_\d+)?$/.test(base)
+    || base.toLowerCase().endsWith(".ld");
+}
+
+function collectWorkspaceVirtualFiles() {
+  const files = {};
+  const list = Array.isArray(editor.getFiles?.()) ? editor.getFiles() : [];
+  const makefileDirs = [];
+  list.forEach((file) => {
+    const rawPath = String(file?.name || "").replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!rawPath) return;
+    files[rawPath] = String(file?.source ?? "");
+    const parts = rawPath.split("/");
+    if (/^Makefile(?:_\d+)?$/.test(parts[parts.length - 1])) {
+      makefileDirs.push(parts.slice(0, -1).join("/"));
+    }
+  });
+  if (!Object.prototype.hasOwnProperty.call(files, "Makefile") && makefileDirs.length) {
+    // Prefer the Makefile belonging to the active file's project tree when
+    // multiple OS projects are open side-by-side in the same workspace.
+    const activePath = String(editor.getActiveFile?.()?.name || "").replace(/\\/g, "/").replace(/^\.\//, "");
+    let chosenDir = makefileDirs[0];
+    let bestLen = -1;
+    for (const dir of makefileDirs) {
+      if (!dir) continue;
+      if ((activePath === dir || activePath.startsWith(`${dir}/`)) && dir.length > bestLen) {
+        chosenDir = dir;
+        bestLen = dir.length;
+      }
+    }
+    const prefix = chosenDir ? `${chosenDir}/` : "";
+    const scoped = {};
+    Object.entries(files).forEach(([path, src]) => {
+      const rel = (prefix && path.startsWith(prefix)) ? path.slice(prefix.length) : path;
+      // Map deduplicated tab names (e.g. Makefile_1, Kconfig_1, defconfig_1, main_1.c)
+      // back to canonical build names only when the canonical file is absent.
+      const canonical = rel
+        .replace(/^(Makefile|Kconfig|defconfig|\.config)_\d+$/, "$1")
+        .replace(/^(.+)_\d+(\.(?:c|h|s|asm|ld))$/i, "$1$2");
+      if (canonical !== rel && Object.prototype.hasOwnProperty.call(scoped, canonical)) {
+        scoped[rel] = src;
+      } else {
+        scoped[canonical] = src;
+      }
+    });
+    return scoped;
+  }
+  return files;
+}
+
 function getActiveFileActionState() {
   const activeFile = editor.getActiveFile() || null;
-  const classification = classifyWorkspaceFile(activeFile?.name || "");
+  const fileName = activeFile?.name || "";
+  const classification = classifyWorkspaceFile(fileName);
+  const isBuildProject = Boolean(activeFile && isBuildProjectFile(fileName));
   return {
     activeFile,
     classification,
-    canAssemble: Boolean(activeFile && classification.isAssemblySource),
-    canCompile: Boolean(activeFile && classification.isCSource),
+    isBuildProject,
+    canAssemble: Boolean(activeFile && (classification.isAssemblySource || isBuildProject)),
+    canCompile: Boolean(activeFile && (classification.isCSource || isBuildProject)),
     isCFamily: Boolean(activeFile && classification.isCFamily)
   };
 }
@@ -6526,6 +6914,41 @@ async function openWelcomeDialog() {
     return true;
   }
   return true;
+}
+
+let htopWindow = null;
+let htopModulePromise = null;
+function openHtop() {
+  const existing = moduleRegistry.htop;
+  if (typeof existing?.createHtopWindow === "function") {
+    openHtopWindow(existing);
+    return true;
+  }
+  if (!htopModulePromise) {
+    htopModulePromise = window.WebMarsModules.startup.loadScript("assets/js/app-modules/19-htop.js")
+      .then(() => {
+        const module = moduleRegistry.htop;
+        if (typeof module?.createHtopWindow !== "function") {
+          throw new Error("[mars-web] HTOP module did not register.");
+        }
+        return module;
+      })
+      .catch((error) => {
+        htopModulePromise = null;
+        throw error;
+      });
+  }
+  void htopModulePromise.then(openHtopWindow).catch((error) => {
+    window.console?.error?.("[mars-web] Could not load HTOP window.", error);
+  });
+  return true;
+}
+
+function openHtopWindow(module) {
+  if (!htopWindow) {
+    htopWindow = module.createHtopWindow(refs, windowManager, taskMonitor, translateText);
+  }
+  htopWindow.open();
 }
 
 let usageStatisticsWindow = null;
@@ -7272,6 +7695,10 @@ const commands = {
   assemble() {
     const actionState = getActiveFileActionState();
     if (runActive || runPausedForInput) return;
+    if (actionState.isBuildProject) {
+      void commands.buildProjectElf();
+      return;
+    }
     if (actionState.activeFile && isMiniCSourceFile(actionState.activeFile.name)) {
       postMarsMessage("[warn] Active file appears to be {profile}. Use Compile {profile} before Assemble.", {
         profile: formatCompilerProfileLabel()
@@ -7286,6 +7713,7 @@ const commands = {
       return;
     }
 
+    lastLoadedElf = null;
     modeController.setMode("execute");
     resetRunScheduling();
     backstepDepthEstimate = 0;
@@ -7309,6 +7737,82 @@ const commands = {
 
     syncSnapshot(engine.getSnapshot());
   },
+  async buildProjectElf() {
+    if (runActive || runPausedForInput || elfBuildInProgress) return;
+    const requestId = ++elfBuildRequestId;
+    elfBuildInProgress = true;
+    try {
+      const virtualFiles = collectWorkspaceVirtualFiles();
+      if (!Object.prototype.hasOwnProperty.call(virtualFiles, "Makefile")) {
+        postMarsMessage("[warn] No Makefile found in the open workspace.");
+        return;
+      }
+      try {
+        await miniCCompilerModule.load();
+      } catch (error) {
+        if (requestId !== elfBuildRequestId) return;
+        postMarsMessage("[error] Failed to load Mini-C compiler: {message}", {
+          message: error instanceof Error ? error.message : String(error)
+        });
+        return;
+      }
+      if (requestId !== elfBuildRequestId || runActive || runPausedForInput) return;
+      const toolchainBuild = window.WebMarsModules?.toolchainBuild;
+      if (!toolchainBuild || typeof toolchainBuild.buildProject !== "function") {
+        postMarsMessage("[error] Internal ELF / Makefile toolchain module is not loaded.");
+        return;
+      }
+      const currentPreferences = store.getState().preferences || preferences;
+      const result = toolchainBuild.buildProject(virtualFiles, {
+        subset: currentPreferences.miniCSubset || "C99"
+      });
+      if (!result?.ok || !result.elf) {
+        setAssemblyTag("error", "build failed");
+        postMarsMessage("[error] Project ELF build failed.");
+        (result?.errors || []).slice(0, 8).forEach((err) => {
+          const prefix = err?.file || err?.object ? `${err.file || err.object}: ` : "";
+          postMarsRaw(`[build] ${prefix}${err?.message || String(err)}\n`);
+          if (Array.isArray(err?.errors)) {
+            err.errors.slice(0, 4).forEach((inner) => {
+              postMarsRaw(`  - ${inner?.message || String(inner)}\n`);
+            });
+          }
+        });
+        return;
+      }
+      const targetName = result.target || "kernel.elf";
+      const loadResult = engine.loadElf(result.elf, { sourceName: targetName });
+      if (!loadResult?.ok) {
+        setAssemblyTag("error", "build failed");
+        postMarsMessage("[error] Failed to load ELF image '{name}': {message}", {
+          name: targetName,
+          message: loadResult?.errors?.[0]?.message || "Unknown ELF error"
+        });
+        return;
+      }
+      lastLoadedElf = {
+        elf: result.elf,
+        target: targetName,
+        entryPoint: loadResult.entryPoint >>> 0
+      };
+      lastSuccessfulAssemblyContext = null;
+      modeController.setMode("execute");
+      resetRunScheduling();
+      backstepDepthEstimate = 0;
+      clearInputPauseState();
+      windowManager.focusForExecution("window-text");
+      windowManager.focusForExecution("window-data");
+      postMarsMessage("ELF build succeeded: {target} (entry {entry}, {instructions} instruction(s), {symbols} symbol(s)).", {
+        target: targetName,
+        entry: toHex(loadResult.entryPoint >>> 0),
+        instructions: loadResult.instructionCount | 0,
+        symbols: loadResult.symbolCount | 0
+      });
+      syncSnapshot(engine.getSnapshot());
+    } finally {
+      if (requestId === elfBuildRequestId) elfBuildInProgress = false;
+    }
+  },
   async compileC0() {
     const compileRequestId = ++miniCCompileRequestId;
     miniCCompileInProgress = true;
@@ -7317,6 +7821,10 @@ const commands = {
       const active = editor.getActiveFile();
       if (!active) {
         postMarsMessage("[warn] No active source file.");
+        return;
+      }
+      if (isBuildProjectFile(active.name)) {
+        await commands.buildProjectElf();
         return;
       }
       const currentPreferences = store.getState().preferences || preferences;
@@ -7425,9 +7933,9 @@ const commands = {
     messagesPane.selectRunTab?.();
     const captureRuntimeEvent = typeof toolManager.hasRuntimeEventConsumers === "function"
       && toolManager.hasRuntimeEventConsumers();
-    const result = benchmarkCollector.measure("step", () => engine.step({
+    const result = benchmarkCollector.measure("step", () => taskMonitor.measure("vm", () => engine.step({
       includeRuntimeEvent: captureRuntimeEvent
-    }), {
+    }), 1), {
       programName: getCurrentProgramName()
     });
     if (!result.ok) {
@@ -7448,7 +7956,7 @@ const commands = {
     }
     scheduleRuntimeControlRecovery();
     if (result.runtimeEvent && typeof toolManager.onRuntimeEventBatch === "function") {
-      toolManager.onRuntimeEventBatch([result.runtimeEvent]);
+      taskMonitor.measure("tools", () => toolManager.onRuntimeEventBatch([result.runtimeEvent]), 1);
     }
     const nextSnapshot = resolveStableRuntimeSnapshot(result.snapshot, { expectBackstep: true });
     syncSnapshot(nextSnapshot, {
@@ -7505,7 +8013,7 @@ const commands = {
     }, { activate: false });
     messagesPane.selectRunTab?.();
     startRunBenchmark("go", snapshot);
-    runLoopTick();
+    if (!tryStartWorkerRun(snapshot)) runLoopTick();
   },
   pause() {
     if (!runActive) {
@@ -7513,6 +8021,10 @@ const commands = {
       return;
     }
     window.WebMarsUsage?.track("feature_use", "pause");
+    if (workerRunSession) {
+      workerRunSession.pause();
+      return;
+    }
     resetRunScheduling();
     clearInputPauseState();
     syncSnapshot(engine.getSnapshot(), {
@@ -7528,6 +8040,10 @@ const commands = {
     finishRunBenchmark("paused");
   },
   stop() {
+    if (typeof workerRunSession !== "undefined" && workerRunSession) {
+      workerRunSession.stop();
+      return;
+    }
     if (!runActive && !runPausedForInput) {
       const snapshot = engine.getSnapshot();
       if (!snapshot.assembled) {
@@ -7550,7 +8066,7 @@ const commands = {
       refreshRuntimeControls(snapshot);
       return;
     }
-    const result = benchmarkCollector.measure("backstep", () => engine.backstep(), {
+    const result = benchmarkCollector.measure("backstep", () => taskMonitor.measure("vm", () => engine.backstep(), 1), {
       programName: getCurrentProgramName()
     });
     if (!result.ok) {
@@ -7582,6 +8098,22 @@ const commands = {
     benchmarkCollector.measure("reset", () => engine.reset(), {
       programName: getCurrentProgramName()
     });
+    taskMonitor.resetCountersBaseline();
+    if (lastLoadedElf?.elf) {
+      const loadResult = engine.loadElf(lastLoadedElf.elf, { sourceName: lastLoadedElf.target || "kernel.elf" });
+      if (!loadResult?.ok) {
+        postMarsRaw("Unable to reset.  Please close file then re-open and re-assemble.\n");
+      } else {
+        window.WebMarsUsage?.track("feature_use", "reset");
+        postRunSystemLine("{action}: reset completed.", { action: translateText("Reset") });
+        announceActionStatus(translateText("Reset completed."));
+        messagesPane.selectRunTab?.();
+      }
+      const nextSnapshot = engine.getSnapshot();
+      syncSnapshot(nextSnapshot);
+      refreshRuntimeControls(nextSnapshot);
+      return;
+    }
     let assemblyContext = buildLastSuccessfulAssemblyContext();
     let assembleResult = null;
     if (assemblyContext) {
@@ -7753,6 +8285,21 @@ const commands = {
   toggleExtendedAssembler() { togglePreference("extendedAssembler", "Permit extended (pseudo) instructions and formats"); },
   toggleDelayedBranching() { togglePreference("delayedBranching", "Delayed branching"); },
   toggleStrictMarsCompatibility() { togglePreference("strictMarsCompatibility", "Strict MARS 4.5 compatibility mode"); },
+  toggleSystemMode() {
+    const current = store.getState().preferences;
+    const enabling = !current.systemMode;
+    const next = {
+      ...current,
+      systemMode: enabling,
+      ...(enabling ? { strictMarsCompatibility: false } : {})
+    };
+    applyPreferences(next);
+    postMarsMessage("Setting updated: {label} = {value}.", {
+      label: translateText("MIPS32 System Mode (MMU, Timer, PIC, UART, Disk)"),
+      value: next.systemMode
+    });
+    syncSnapshot(engine.getSnapshot());
+  },
   toggleSelfModifyingCode() { togglePreference("selfModifyingCode", "Self-modifying code"); },
   toggleMiniCOutputWindow() { togglePreference("miniCOpenOutputWindow", "Open Mini-C output window after compile"); },
   showCloudServerPreferences() { openCloudServerPreferencesDialog(); },
@@ -8057,20 +8604,45 @@ const commands = {
   },
 
   async openExample(example) {
-    if (runActive) stopRunLoop();
+    if (runActive || runPausedForInput) {
+      stopRunLoop();
+      clearInputPauseState();
+      discardRunInput();
+    }
+    lastLoadedElf = null;
     try {
       ensureProjectForIncomingFiles("project");
       const variant = await exampleCatalog.load(example);
       const files = Array.isArray(variant?.files) ? variant.files : [];
       const mainFile = files.find((file) => file.main) || files[0];
       if (!mainFile) throw new Error(translateText("Failed to load file."));
-      const openedFiles = files.map((file) => editor.openFile(file.name, file.source, file === mainFile)).filter(Boolean);
+      const existingByName = new Map(
+        (Array.isArray(editor.getFiles?.()) ? editor.getFiles() : []).map((entry) => [String(entry?.name || ""), entry])
+      );
+      const openedFiles = files.map((file) => {
+        const existing = existingByName.get(file.name);
+        if (existing) {
+          if (file === mainFile) editor.selectFile?.(existing.id);
+          return existing;
+        }
+        return editor.openFile(file.name, file.source, file === mainFile);
+      }).filter(Boolean);
       const opened = openedFiles.find((file) => file.name === mainFile.name) || openedFiles[0];
       if (!opened) throw new Error(translateText("Browser storage limit exceeded: {used}/{limit}.", {
         used: formatStoredSourceUsage(computeProjectLibraryUsageBytes(projectLibraryState)),
         limit: formatStoredSourceUsage(ONLINE_SOURCE_MAX_BYTES)
       }));
       modeController.syncForFileName?.(opened?.name || mainFile.name, { activate: true });
+      if (example?.systemMode === true) {
+        const current = store.getState().preferences;
+        if (!current.systemMode || current.strictMarsCompatibility) {
+          applyPreferences({
+            ...current,
+            systemMode: true,
+            strictMarsCompatibility: false
+          });
+        }
+      }
       windowManager.focus("window-editor");
       editor.focus();
       postMarsMessage("Opened example '{name}'.", { name: opened.name });
@@ -8095,6 +8667,7 @@ const commands = {
   helpWelcome() { return openWelcomeDialog(); },
   helpTeacherKit() { openTeacherKitDocument(); window.WebMarsUsage?.track("feature_use", "teacher_kit"); },
   helpMipsPdf() { helpSystem.openDocument("./help/mipsref.pdf", "MIPS Reference PDF"); },
+  helpHtop() { openHtop(); },
   helpUsageStatistics() { openUsageStatistics(); },
   helpFeedback() { void window.WebMarsFeedback?.open(); },
   helpAbout() { helpSystem.openAbout(); }
@@ -8636,6 +9209,8 @@ getI18nApi()?.subscribe?.(() => {
   browserStorageManager.refreshTranslations?.();
   usageStatisticsWindow?.refreshTranslations();
   userMessagingWindow?.refreshTranslations();
+  htopWindow?.refreshTranslations();
+  refreshMiniBarLabels();
   updateRunSpeedLabel();
   renderBenchmarkStatus();
   menuSystem.hide();

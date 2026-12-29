@@ -391,6 +391,7 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
     { id: "scavenger-hunt", label: "ScavengerHunt", script: "./tools/scavenger-hunt.js" },
     { id: "screen-magnifier", label: "Screen Magnifier", script: "./tools/screen-magnifier.js" },
     { id: "system-clock", label: "System Clock and Timer", script: "./tools/system-clock.js" },
+    { id: "system-hardware", label: "MIPS32 System Hardware", script: "./tools/system-hardware.js" },
     { id: "stack-visualizer", label: "Stack Visualizer", script: "./tools/stack-visualizer.js" },
     { id: "tty-ansi-terminal", label: "TTY Device + ANSI Terminal", script: "./tools/tty-ansi-terminal.js" }
   ];
@@ -930,7 +931,9 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
                   }
                 }
               : null,
-            runtimeEventConsumer: typeof instance.onRuntimeEvent === "function"
+            runtimeEventConsumer: instance.preferSnapshotOnly === true
+      ? false
+      : typeof instance.onRuntimeEvent === "function"
               || typeof instance.onRuntimeEventBatch === "function",
             isRuntimeActive: typeof instance.isConnected === "function"
               ? () => instance.isConnected() === true
@@ -1019,6 +1022,9 @@ function createToolManager(engine, messagesPane, windowManager, desktop, helpSys
     },
     getTools() {
       return toolEntries.map(({ id, label }) => ({ id, label }));
+    },
+    getInstance(toolId) {
+      return instances.get(String(toolId || "")) || null;
     },
     loadManifest: ensureLoaded,
     async open(toolId, options = {}) {

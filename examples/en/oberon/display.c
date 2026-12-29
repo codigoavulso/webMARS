@@ -1,0 +1,369 @@
+// Oberon System MIPS32 — Display driver (BITMAP_MMIO + 5x7 font + primitives + cursor)
+// Auto-configures webMARS Bitmap Terminal to 640x512 (unit 2x2 => 320x256 logical px)
+// Renders crisp ETH Oberon glyphs, lines, circles, filled rects, and save-under arrow cursor
+#include "oberon.h"
+
+// Compact 5x7 bitmap font (ASCII 32..95, uppercase + digits + symbols; lowercase mapped cleanly or dedicated)
+// Each glyph has 7 rows; bit 4 = leftmost pixel, bit 0 = rightmost pixel.
+static int font_rows[96 * 7];
+static int font_ready = 0;
+
+static void set_glyph(int ch, int r0, int r1, int r2, int r3, int r4, int r5, int r6) {
+  int idx = (ch - 32) * 7;
+  if (idx < 0 || idx >= 95 * 7) return;
+  font_rows[idx + 0] = r0;
+  font_rows[idx + 1] = r1;
+  font_rows[idx + 2] = r2;
+  font_rows[idx + 3] = r3;
+  font_rows[idx + 4] = r4;
+  font_rows[idx + 5] = r5;
+  font_rows[idx + 6] = r6;
+}
+
+static void init_font(void) {
+  if (font_ready) return;
+  int i = 0;
+  while (i < 96 * 7) {
+    font_rows[i] = 0;
+    i = i + 1;
+  }
+  // Symbols & punctuation
+  set_glyph(' ', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
+  set_glyph('!', 0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04);
+  set_glyph('"', 0x0a, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00);
+  set_glyph('#', 0x0a, 0x1f, 0x0a, 0x0a, 0x1f, 0x0a, 0x00);
+  set_glyph('$', 0x04, 0x0f, 0x14, 0x0e, 0x05, 0x1e, 0x04);
+  set_glyph('%', 0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03);
+  set_glyph('&', 0x0c, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0d);
+  set_glyph('\'', 0x04, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00);
+  set_glyph('(', 0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02);
+  set_glyph(')', 0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08);
+  set_glyph('*', 0x00, 0x04, 0x15, 0x0e, 0x15, 0x04, 0x00);
+  set_glyph('+', 0x00, 0x04, 0x04, 0x1f, 0x04, 0x04, 0x00);
+  set_glyph(',', 0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08);
+  set_glyph('-', 0x00, 0x00, 0x00, 0x1f, 0x00, 0x00, 0x00);
+  set_glyph('.', 0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x06);
+  set_glyph('/', 0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10);
+  // Digits
+  set_glyph('0', 0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e);
+  set_glyph('1', 0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e);
+  set_glyph('2', 0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f);
+  set_glyph('3', 0x1e, 0x01, 0x01, 0x0e, 0x01, 0x01, 0x1e);
+  set_glyph('4', 0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02);
+  set_glyph('5', 0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e);
+  set_glyph('6', 0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e);
+  set_glyph('7', 0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08);
+  set_glyph('8', 0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e);
+  set_glyph('9', 0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c);
+  // Punctuation
+  set_glyph(':', 0x00, 0x06, 0x06, 0x00, 0x06, 0x06, 0x00);
+  set_glyph(';', 0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x08);
+  set_glyph('<', 0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02);
+  set_glyph('=', 0x00, 0x00, 0x1f, 0x00, 0x1f, 0x00, 0x00);
+  set_glyph('>', 0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08);
+  set_glyph('?', 0x0e, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04);
+  set_glyph('@', 0x0e, 0x11, 0x17, 0x15, 0x17, 0x10, 0x0e);
+  // Uppercase
+  set_glyph('A', 0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11);
+  set_glyph('B', 0x1e, 0x11, 0x11, 0x1e, 0x11, 0x11, 0x1e);
+  set_glyph('C', 0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e);
+  set_glyph('D', 0x1e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1e);
+  set_glyph('E', 0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f);
+  set_glyph('F', 0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10);
+  set_glyph('G', 0x0e, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0f);
+  set_glyph('H', 0x11, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11);
+  set_glyph('I', 0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e);
+  set_glyph('J', 0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0c);
+  set_glyph('K', 0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11);
+  set_glyph('L', 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1f);
+  set_glyph('M', 0x11, 0x1b, 0x15, 0x15, 0x11, 0x11, 0x11);
+  set_glyph('N', 0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11);
+  set_glyph('O', 0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e);
+  set_glyph('P', 0x1e, 0x11, 0x11, 0x1e, 0x10, 0x10, 0x10);
+  set_glyph('Q', 0x0e, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0d);
+  set_glyph('R', 0x1e, 0x11, 0x11, 0x1e, 0x14, 0x12, 0x11);
+  set_glyph('S', 0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e);
+  set_glyph('T', 0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04);
+  set_glyph('U', 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e);
+  set_glyph('V', 0x11, 0x11, 0x11, 0x11, 0x11, 0x0a, 0x04);
+  set_glyph('W', 0x11, 0x11, 0x11, 0x15, 0x15, 0x1b, 0x11);
+  set_glyph('X', 0x11, 0x11, 0x0a, 0x04, 0x0a, 0x11, 0x11);
+  set_glyph('Y', 0x11, 0x11, 0x0a, 0x04, 0x04, 0x04, 0x04);
+  set_glyph('Z', 0x1f, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1f);
+  // Brackets
+  set_glyph('[', 0x0e, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0e);
+  set_glyph('\\', 0x10, 0x10, 0x08, 0x04, 0x02, 0x01, 0x01);
+  set_glyph(']', 0x0e, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0e);
+  set_glyph('^', 0x04, 0x0a, 0x11, 0x00, 0x00, 0x00, 0x00);
+  set_glyph('_', 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1f);
+  set_glyph('`', 0x08, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00);
+  // Lowercase
+  set_glyph('a', 0x00, 0x00, 0x0e, 0x01, 0x0f, 0x11, 0x0f);
+  set_glyph('b', 0x10, 0x10, 0x1e, 0x11, 0x11, 0x11, 0x1e);
+  set_glyph('c', 0x00, 0x00, 0x0e, 0x10, 0x10, 0x11, 0x0e);
+  set_glyph('d', 0x01, 0x01, 0x0f, 0x11, 0x11, 0x11, 0x0f);
+  set_glyph('e', 0x00, 0x00, 0x0e, 0x11, 0x1f, 0x10, 0x0e);
+  set_glyph('f', 0x06, 0x08, 0x1e, 0x08, 0x08, 0x08, 0x08);
+  set_glyph('g', 0x00, 0x00, 0x0f, 0x11, 0x0f, 0x01, 0x0e);
+  set_glyph('h', 0x10, 0x10, 0x16, 0x19, 0x11, 0x11, 0x11);
+  set_glyph('i', 0x04, 0x00, 0x0c, 0x04, 0x04, 0x04, 0x0e);
+  set_glyph('j', 0x02, 0x00, 0x06, 0x02, 0x02, 0x12, 0x0c);
+  set_glyph('k', 0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12);
+  set_glyph('l', 0x0c, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e);
+  set_glyph('m', 0x00, 0x00, 0x1a, 0x15, 0x15, 0x15, 0x11);
+  set_glyph('n', 0x00, 0x00, 0x1e, 0x11, 0x11, 0x11, 0x11);
+  set_glyph('o', 0x00, 0x00, 0x0e, 0x11, 0x11, 0x11, 0x0e);
+  set_glyph('p', 0x00, 0x00, 0x1e, 0x11, 0x1e, 0x10, 0x10);
+  set_glyph('q', 0x00, 0x00, 0x0f, 0x11, 0x0f, 0x01, 0x01);
+  set_glyph('r', 0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10);
+  set_glyph('s', 0x00, 0x00, 0x0f, 0x10, 0x0e, 0x01, 0x1e);
+  set_glyph('t', 0x08, 0x08, 0x1e, 0x08, 0x08, 0x09, 0x06);
+  set_glyph('u', 0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0d);
+  set_glyph('v', 0x00, 0x00, 0x11, 0x11, 0x11, 0x0a, 0x04);
+  set_glyph('w', 0x00, 0x00, 0x11, 0x11, 0x15, 0x15, 0x0a);
+  set_glyph('x', 0x00, 0x00, 0x11, 0x0a, 0x04, 0x0a, 0x11);
+  set_glyph('y', 0x00, 0x00, 0x11, 0x11, 0x0f, 0x01, 0x0e);
+  set_glyph('z', 0x00, 0x00, 0x1f, 0x02, 0x04, 0x08, 0x1f);
+  set_glyph('{', 0x02, 0x04, 0x04, 0x08, 0x04, 0x04, 0x02);
+  set_glyph('|', 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04);
+  set_glyph('}', 0x08, 0x04, 0x04, 0x02, 0x04, 0x04, 0x08);
+  set_glyph('~', 0x00, 0x08, 0x15, 0x02, 0x00, 0x00, 0x00);
+  font_ready = 1;
+}
+
+// Precomputed non-transparent pixels for the 7x9 Oberon diagonal arrow cursor
+// Avoids 63x function calls per move and cuts cursor draw cost by >15x.
+static int cur_visible = 0;
+static int cur_x = 160;
+static int cur_y = 128;
+static int cur_save[32];
+static int cur_dx[32];
+static int cur_dy[32];
+static int cur_col[32];
+static int cur_px_count = 0;
+
+static int cursor_pixel_type(int dx, int dy) {
+  // 0 = transparent, 1 = white fill, 2 = black outline
+  if (dx == 0 && dy >= 0 && dy <= 8) return 2;
+  if (dy == 0 && dx == 1) return 2;
+  if (dx == dy && dx <= 5) return 2;
+  if (dy == 5 && dx >= 3 && dx <= 5) return 2;
+  if (dy == 6 && dx == 2) return 2;
+  if (dy == 7 && dx == 1) return 2;
+  if (dx == 1 && dy >= 1 && dy <= 6) return 1;
+  if (dx == 2 && dy >= 2 && dy <= 5) return 1;
+  if (dx == 3 && dy >= 3 && dy <= 4) return 1;
+  if (dx == 4 && dy == 4) return 1;
+  return 0;
+}
+
+static void init_cursor(void) {
+  cur_px_count = 0;
+  int dy = 0;
+  while (dy < 9) {
+    int dx = 0;
+    while (dx < 7) {
+      int t = cursor_pixel_type(dx, dy);
+      if (t != 0 && cur_px_count < 32) {
+        cur_dx[cur_px_count] = dx;
+        cur_dy[cur_px_count] = dy;
+        cur_col[cur_px_count] = t == 2 ? COL_INK : COL_WHITE;
+        cur_px_count = cur_px_count + 1;
+      }
+      dx = dx + 1;
+    }
+    dy = dy + 1;
+  }
+}
+
+static void mmio_w(int addr, int val) {
+  __asm__ volatile ("sw %0, 0(%1)" : : "r"(val), "r"(addr));
+}
+
+void Display_Init(void) {
+  init_font();
+  init_cursor();
+  // Auto-configure webMARS Bitmap Terminal via BITMAP_MMIO protocol
+  mmio_w(BITMAP_BASE + 0x00, 0x57424d50);  // "WBMP" magic
+  mmio_w(BITMAP_BASE + 0x04, 1);           // version 1
+  mmio_w(BITMAP_BASE + 0x08, 2);           // target = bitmap-terminal-tool
+  mmio_w(BITMAP_BASE + 0x0c, FB_DISP_W);   // display width 640
+  mmio_w(BITMAP_BASE + 0x10, FB_DISP_H);   // display height 512
+  mmio_w(BITMAP_BASE + 0x14, FB_UNIT_W);   // unit width 2
+  mmio_w(BITMAP_BASE + 0x18, FB_UNIT_H);   // unit height 2
+  mmio_w(BITMAP_BASE + 0x1c, FB_PADDR);    // physical framebuffer base 0x10100000
+  mmio_w(BITMAP_BASE + 0x20, 1);           // command = APPLY
+  cur_visible = 0;
+}
+
+void Display_Clear(int color) {
+  cur_visible = 0;
+  fb_fill_rect_asm(FB_VADDR, 0, 0, FB_W, FB_H, color);
+}
+
+void Display_Dot(int x, int y, int color) {
+  if (x < 0 || y < 0 || x >= FB_W || y >= FB_H) return;
+  fb_put_pixel_asm(FB_VADDR, x, y, color);
+}
+
+void Display_Fill(int x, int y, int w, int h, int color) {
+  if (x < 0) { w = w + x; x = 0; }
+  if (y < 0) { h = h + y; y = 0; }
+  if (x + w > FB_W) w = FB_W - x;
+  if (y + h > FB_H) h = FB_H - y;
+  if (w <= 0 || h <= 0) return;
+  fb_fill_rect_asm(FB_VADDR, x, y, w, h, color);
+}
+
+void Display_Rect(int x, int y, int w, int h, int color) {
+  if (w <= 0 || h <= 0) return;
+  Display_Fill(x, y, w, 1, color);
+  Display_Fill(x, y + h - 1, w, 1, color);
+  Display_Fill(x, y, 1, h, color);
+  Display_Fill(x + w - 1, y, 1, h, color);
+}
+
+void Display_Line(int x0, int y0, int x1, int y1, int color) {
+  int dx = x1 - x0;
+  int dy = y1 - y0;
+  int sx = 1;
+  int sy = 1;
+  if (dx < 0) { dx = -dx; sx = -1; }
+  if (dy < 0) { dy = -dy; sy = -1; }
+  int err = dx - dy;
+  int steps = 0;
+  while (steps < 600) {
+    Display_Dot(x0, y0, color);
+    if (x0 == x1 && y0 == y1) break;
+    int e2 = err * 2;
+    if (e2 > -dy) { err = err - dy; x0 = x0 + sx; }
+    if (e2 < dx) { err = err + dx; y0 = y0 + sy; }
+    steps = steps + 1;
+  }
+}
+
+void Display_Circle(int cx, int cy, int r, int color) {
+  if (r <= 0) { Display_Dot(cx, cy, color); return; }
+  int x = r;
+  int y = 0;
+  int err = 1 - r;
+  while (x >= y) {
+    Display_Dot(cx + x, cy + y, color);
+    Display_Dot(cx + y, cy + x, color);
+    Display_Dot(cx - y, cy + x, color);
+    Display_Dot(cx - x, cy + y, color);
+    Display_Dot(cx - x, cy - y, color);
+    Display_Dot(cx - y, cy - x, color);
+    Display_Dot(cx + y, cy - x, color);
+    Display_Dot(cx + x, cy - y, color);
+    y = y + 1;
+    if (err < 0) {
+      err = err + 2 * y + 1;
+    } else {
+      x = x - 1;
+      err = err + 2 * (y - x + 1);
+    }
+  }
+}
+
+void Display_Char(int x, int y, int ch, int fg, int bg) {
+  if (ch < 32 || ch > 126) ch = '?';
+  if (x >= 0 && y >= 0 && x + CHAR_W <= FB_W && y + CHAR_H <= FB_H) {
+    fb_draw_glyph_asm(FB_VADDR, x, y, &font_rows[(ch - 32) * 7], fg, bg);
+    return;
+  }
+  int base = (ch - 32) * 7;
+  int row = 0;
+  while (row < 7) {
+    int py = y + row;
+    if (py >= 0 && py < FB_H) {
+      int bits = font_rows[base + row];
+      int col = 0;
+      while (col < 5) {
+        int px = x + col;
+        if (px >= 0 && px < FB_W) {
+          int on = (bits >> (4 - col)) & 1;
+          fb_put_pixel_asm(FB_VADDR, px, py, on ? fg : bg);
+        }
+        col = col + 1;
+      }
+      if (x + 5 >= 0 && x + 5 < FB_W) {
+        fb_put_pixel_asm(FB_VADDR, x + 5, py, bg);
+      }
+    }
+    row = row + 1;
+  }
+  if (y + 7 >= 0 && y + 7 < FB_H) {
+    Display_Fill(x, y + 7, 6, 1, bg);
+  }
+}
+
+void Display_String(int x, int y, char *s, int fg, int bg) {
+  int i = 0;
+  while (s[i] != 0 && x < FB_W) {
+    Display_Char(x, y, s[i], fg, bg);
+    x = x + CHAR_W;
+    i = i + 1;
+  }
+}
+
+void Display_StringMax(int x, int y, char *s, int max_chars, int fg, int bg) {
+  int i = 0;
+  while (i < max_chars && s[i] != 0 && x < FB_W) {
+    Display_Char(x, y, s[i], fg, bg);
+    x = x + CHAR_W;
+    i = i + 1;
+  }
+}
+
+void Display_CursorHide(void) {
+  if (!cur_visible) return;
+  int i = 0;
+  while (i < cur_px_count) {
+    int px = cur_x + cur_dx[i];
+    int py = cur_y + cur_dy[i];
+    if (px >= 0 && py >= 0 && px < FB_W && py < FB_H) {
+      fb_put_pixel_asm(FB_VADDR, px, py, cur_save[i]);
+    }
+    i = i + 1;
+  }
+  cur_visible = 0;
+}
+
+void Display_CursorShow(int x, int y) {
+  if (x < 0) x = 0;
+  if (y < 0) y = 0;
+  if (x >= FB_W) x = FB_W - 1;
+  if (y >= FB_H) y = FB_H - 1;
+  cur_x = x;
+  cur_y = y;
+  int i = 0;
+  while (i < cur_px_count) {
+    int px = cur_x + cur_dx[i];
+    int py = cur_y + cur_dy[i];
+    if (px >= 0 && py >= 0 && px < FB_W && py < FB_H) {
+      cur_save[i] = fb_get_pixel_asm(FB_VADDR, px, py);
+      fb_put_pixel_asm(FB_VADDR, px, py, cur_col[i]);
+    }
+    i = i + 1;
+  }
+  cur_visible = 1;
+}
+
+void Display_CursorMove(int x, int y) {
+  if (cur_visible && x == cur_x && y == cur_y) return;
+  Display_CursorHide();
+  Display_CursorShow(x, y);
+}
+
+int Display_PaletteColor(int idx) {
+  int c = idx & 7;
+  if (c == 0) return 0x00141820;  // Ink Black
+  if (c == 1) return 0x00104e9e;  // ETH Blue
+  if (c == 2) return 0x00c8372d;  // Crimson
+  if (c == 3) return 0x001c7c48;  // Forest Green
+  if (c == 4) return 0x00c97a00;  // Amber
+  if (c == 5) return 0x006c3ab7;  // Violet
+  if (c == 6) return 0x000b849e;  // Teal
+  return 0x006e7785;              // Slate
+}

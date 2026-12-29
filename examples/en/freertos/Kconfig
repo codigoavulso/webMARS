@@ -1,0 +1,16 @@
+# FreeRTOS MIPS32 Kernel Configuration
+config FREERTOS_PREEMPTION
+  bool "Enable preemptive COP0 timer scheduling"
+  default y
+
+config FREERTOS_MUTEXES
+  bool "Enable mutexes with ownership tracking"
+  default y
+
+config FREERTOS_STATS
+  bool "Enable runtime task and heap statistics"
+  default y
+
+config FREERTOS_TICK_CYCLES
+  int "Instructions between COP0 timer ticks"
+  default 2500

@@ -66,8 +66,8 @@ test("no run command takes over the stacked panel", async () => {
     "run commands must use focusForExecution for the text and data segments");
 
   const raising = [...source.matchAll(/windowManager\.focusForExecution\("window-(?:text|data)"\)/g)];
-  assert.equal(raising.length, 8,
-    "assemble, step, go and backstep each raise both segments; a new one must choose deliberately");
+  assert.equal(raising.length, 10,
+    "assemble, buildProjectElf, step, go and backstep each raise both segments; a new one must choose deliberately");
 });
 
 test("switching mode steals focus only when the user asked for it", async () => {

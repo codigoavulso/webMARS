@@ -243,9 +243,50 @@
       fillTo(count * stride);
     }
 
-    function emitGlobalDeclaration(globalDecl, emitter) {
+    function getAttr(node, name) {
+      const attrs = node?.attributes;
+      if (!Array.isArray(attrs)) return null;
+      return attrs.find((a) => a && a.name === name) || null;
+    }
+
+    function alignLog2(bytes) {
+      const n = Number(bytes) | 0;
+      if (n <= 1) return 0;
+      let shift = 0;
+      let v = 1;
+      while (v < n && shift < 12) { v <<= 1; shift += 1; }
+      return shift;
+    }
+
+    function emitSectionSwitch(sectionName, emitter, isObjectUnit) {
+      const sec = String(sectionName || "").trim();
+      if (!sec) return;
+      if (sec === ".ktext" || sec.startsWith(".ktext")) {
+        emitter.emit(".ktext");
+      } else if (sec === ".kdata" || sec.startsWith(".kdata")) {
+        emitter.emit(".kdata");
+      } else if (sec === ".text" || sec === ".data") {
+        emitter.emit(sec);
+      } else if (isObjectUnit) {
+        emitter.emit(`.section ${sec}`);
+      } else if (sec.startsWith(".rodata") || sec.startsWith(".bss")) {
+        emitter.emit(".data");
+      } else {
+        emitter.emit(`# .section ${sec}`);
+      }
+    }
+
+    function emitGlobalDeclaration(globalDecl, emitter, options = {}) {
       if (!globalDecl || typeof globalDecl !== "object") return;
+      const isObjectUnit = options.objectUnit === true;
+      const sectionAttr = getAttr(globalDecl, "section");
+      const alignedAttr = getAttr(globalDecl, "aligned");
+      const weakAttr = getAttr(globalDecl, "weak");
+      if (sectionAttr?.args?.[0]) emitSectionSwitch(sectionAttr.args[0], emitter, isObjectUnit);
       const label = String(globalDecl.globalLabel || globalDecl.name || "__global");
+      if (globalDecl.storageClass !== "static") {
+        emitter.emit(weakAttr ? `  # .weak ${label}` : `  .globl ${label}`);
+      }
       const shape = normalizeArrayShape(globalDecl.arrayShape, [Number(globalDecl.arrayLength || globalDecl.slotCount || 1) | 0]);
       const slotCount = Math.max(1, Number(globalDecl.slotCount || arrayShapeProduct(shape) || globalDecl.arrayLength || 1) | 0);
       const isArray = globalDecl.declarationKind === "array" || globalDecl.symbolKind === "array";
@@ -265,8 +306,10 @@
 
       const elementBytes = globalDecl.elementBytes || 4;
       const record = globalDecl.staticRecord && structTable.get(aggregateTagName(declarationType));
-      const alignment = record ? record.alignBytes : Math.min(4, elementBytes);
-      if (alignment > 1) emitter.emit(`  .align ${alignment === 2 ? 1 : 2}`);
+      const baseAlign = record ? record.alignBytes : Math.min(4, elementBytes);
+      const attrAlign = alignedAttr && Number.isFinite(Number(alignedAttr.args?.[0])) ? (Number(alignedAttr.args[0]) | 0) : 0;
+      const alignment = Math.max(baseAlign, attrAlign);
+      if (alignment > 1) emitter.emit(`  .align ${alignLog2(alignment)}`);
       if (record) {
         emitter.emit(`${label}:`);
         emitStaticRecords(globalDecl._staticRecordEntries, recordCount, elementBytes, stringOffsets, emitter);
@@ -464,8 +507,9 @@
       };
     }
 
-    function collectReachableFunctions(programAst) {
+    function collectReachableFunctions(programAst, options = {}) {
       const functions = Array.isArray(programAst?.functions) ? [...programAst.functions] : [];
+      if (options.objectUnit === true) return functions;
       const globals = Array.isArray(programAst?.globals) ? [...programAst.globals] : [];
       const functionMap = new Map();
       const functionNames = new Set();
@@ -503,6 +547,11 @@
       const rootRefs = analyzeReferences(globals);
       const rootNames = new Set();
       if (functionMap.has("main")) rootNames.add("main");
+      functions.forEach((fn) => {
+        if (getAttr(fn, "used") || getAttr(fn, "section") || getAttr(fn, "naked") || getAttr(fn, "interrupt")) {
+          rootNames.add(fn.name);
+        }
+      });
       rootRefs.directRefs.forEach((name) => rootNames.add(name));
 
       const analysisByName = new Map();
@@ -540,7 +589,8 @@
 
     function generateProgram(programAst, options = {}) {
       const emitter = createEmitter();
-      const functions = collectReachableFunctions(programAst);
+      const isObjectUnit = options.objectUnit === true;
+      const functions = collectReachableFunctions(programAst, options);
       const globals = Array.isArray(programAst?.globals) ? [...programAst.globals] : [];
       const structTable = programAst?._structTable || null;
       const typedefTable = programAst?._typedefTable || null;
@@ -562,7 +612,8 @@
         globals.forEach((globalDecl) => {
           globalDecl._structTable = structTable;
           globalDecl._typedefTable = typedefTable;
-          emitGlobalDeclaration(globalDecl, emitter);
+          emitGlobalDeclaration(globalDecl, emitter, options);
+          if (getAttr(globalDecl, "section")) emitter.emit(".data");
         });
         globals.forEach((declaration) => {
           const bound = pointerBound(declaration);
@@ -576,14 +627,55 @@
         emitter.emit("");
       }
       emitter.emit(".text");
-      emitter.emit(".globl main");
+      if (!isObjectUnit || orderedFunctions.some((fn) => fn.name === "main")) {
+        emitter.emit(".globl main");
+      }
+      if (Array.isArray(programAst?.topLevelAsm)) {
+        const splitAsmLines = (tpl) => {
+          const out = [];
+          let buf = "";
+          let quote = "";
+          let escaped = false;
+          let inComment = false;
+          const s = String(tpl || "");
+          for (let i = 0; i < s.length; i += 1) {
+            const ch = s[i];
+            if (ch === "\n" || ch === "\r") {
+              if (buf.trim()) out.push(buf.trim());
+              buf = "";
+              quote = "";
+              escaped = false;
+              inComment = false;
+              continue;
+            }
+            if (!quote && ch === "#") inComment = true;
+            if (!inComment && quote) {
+              if (escaped) escaped = false;
+              else if (ch === "\\") escaped = true;
+              else if (ch === quote) quote = "";
+            } else if (!inComment && (ch === "\"" || ch === "'")) {
+              quote = ch;
+            } else if (!inComment && !quote && ch === ";") {
+              if (buf.trim()) out.push(buf.trim());
+              buf = "";
+              continue;
+            }
+            buf += ch;
+          }
+          if (buf.trim()) out.push(buf.trim());
+          return out;
+        };
+        programAst.topLevelAsm.forEach((block) => {
+          splitAsmLines(block.template).forEach((line) => emitter.emit(line));
+        });
+      }
       emitter.emit("");
 
       const needsAlignedStack = orderedFunctions.some(fn => fn.isVariadic || fn.recordAbi || fn.hasWideAbi || fn.hasWideObjects);
       orderedFunctions.forEach((fn) => {
         fn._structTable = structTable;
         fn._typedefTable = typedefTable;
-        emitFunction(fn, emitter, needsAlignedStack && fn.name === "main");
+        emitFunction(fn, emitter, needsAlignedStack && fn.name === "main", options);
       });
       if (emitter.needsDivMod64) emitDivMod64Helpers(emitter);
       return { asm: emitter.toString(), emittedFunctionCount: orderedFunctions.length };
@@ -713,8 +805,16 @@
       emit("nop");
     }
 
-    function emitFunction(fn, emitter, alignEntryStack) {
+    function emitFunction(fn, emitter, alignEntryStack, options = {}) {
       if (!fn || typeof fn !== "object" || !fn._bind) return;
+      const isObjectUnit = options.objectUnit === true;
+      const sectionAttr = getAttr(fn, "section");
+      const weakAttr = getAttr(fn, "weak");
+      const isNaked = Boolean(getAttr(fn, "naked"));
+      if (sectionAttr?.args?.[0]) emitSectionSwitch(sectionAttr.args[0], emitter, isObjectUnit);
+      if (fn.storageClass !== "static") {
+        emitter.emit(weakAttr ? `  # .weak ${fn.name}` : `  .globl ${fn.name}`);
+      }
       const bind = fn._bind;
       const localBytes = (bind.localSlotCount || 0) * 4;
       const tempWords = Math.max(1, bind.maxTempWords || 0);
@@ -742,6 +842,12 @@
       };
 
       emitter.emit(`${fn.name}:`);
+      if (isNaked) {
+        emitStatement(fn.body, context);
+        if (sectionAttr?.args?.[0]) emitter.emit(".text");
+        emitter.emit("");
+        return;
+      }
       if (alignEntryStack) {
         // MARS can start main with a word-aligned stack. Bring it to the
         // eight-byte o32 call boundary before building any outgoing areas.
@@ -885,6 +991,7 @@
         emitter.emit("  jr $ra");
         emitter.emit("  nop");
       }
+      if (sectionAttr?.args?.[0]) emitter.emit(".text");
       emitter.emit("");
     }
 
@@ -1064,6 +1171,89 @@
         return;
       }
       if (node.type === "empty" || node.type === "typedef_decl") {
+        return;
+      }
+      if (node.type === "inline_asm") {
+        const allocatedRegs = [];
+        const operandTexts = [];
+        const outputBindings = [];
+        (node.outputs || []).forEach((op) => {
+          const reg = allocReg(context, node);
+          allocatedRegs.push(reg);
+          operandTexts.push(reg);
+          const isReadWrite = String(op.constraint || "").includes("+");
+          if (isReadWrite && op.expression) {
+            const initReg = emitExpression(op.expression, context);
+            emitter.emit(`  move ${reg}, ${initReg}`);
+            freeReg(context, initReg);
+          }
+          outputBindings.push({ reg, expression: op.expression });
+        });
+        (node.inputs || []).forEach((op) => {
+          const constraint = String(op.constraint || "");
+          if (constraint.includes("i") && op.expression?.type === "literal") {
+            operandTexts.push(String(op.expression.value | 0));
+          } else if (op.expression) {
+            const reg = emitExpression(op.expression, context);
+            allocatedRegs.push(reg);
+            operandTexts.push(reg);
+          } else {
+            operandTexts.push("$zero");
+          }
+        });
+        const rendered = String(node.template || "").replace(/%%|%(\d+)/g, (match, digits) => {
+          if (match === "%%") return "%";
+          const idx = Number.parseInt(digits, 10);
+          return idx >= 0 && idx < operandTexts.length ? operandTexts[idx] : match;
+        });
+        {
+          let buf = "";
+          let quote = "";
+          let escaped = false;
+          let inComment = false;
+          for (let i = 0; i < rendered.length; i += 1) {
+            const ch = rendered[i];
+            if (ch === "\n" || ch === "\r") {
+              if (buf.trim()) emitter.emit(`  ${buf.trim()}`);
+              buf = "";
+              quote = "";
+              escaped = false;
+              inComment = false;
+              continue;
+            }
+            if (!quote && ch === "#") inComment = true;
+            if (!inComment && quote) {
+              if (escaped) escaped = false;
+              else if (ch === "\\") escaped = true;
+              else if (ch === quote) quote = "";
+            } else if (!inComment && (ch === "\"" || ch === "'")) {
+              quote = ch;
+            } else if (!inComment && !quote && ch === ";") {
+              if (buf.trim()) emitter.emit(`  ${buf.trim()}`);
+              buf = "";
+              continue;
+            }
+            buf += ch;
+          }
+          if (buf.trim()) emitter.emit(`  ${buf.trim()}`);
+        }
+        outputBindings.forEach(({ reg, expression }) => {
+          if (!expression) return;
+          if (expression.type === "identifier" && expression.storage === "local") {
+            const offset = (expression.slot | 0) * 4;
+            emitStoreToAddress(reg, "$fp", expression.elementBytes || 4, emitter, null, offset);
+          } else if (expression.type === "identifier" && expression.storage === "global") {
+            const addrReg = allocReg(context, node);
+            emitter.emit(`  la ${addrReg}, ${expression.globalLabel || expression.name}`);
+            emitStoreToAddress(reg, addrReg, expression.elementBytes || 4, emitter, null, 0);
+            freeReg(context, addrReg);
+          } else {
+            const addrReg = emitLValueAddress(expression, context);
+            emitStoreToAddress(reg, addrReg, expression.elementBytes || 4, emitter, expression._bitField || null, 0);
+            freeReg(context, addrReg);
+          }
+        });
+        allocatedRegs.forEach((reg) => freeReg(context, reg));
         return;
       }
       if (node.type === "declaration" || node.type === "array_literal") {
@@ -2688,7 +2878,7 @@
           convertCop1(nodeType);
           return;
         }
-        if (node.callee === "contract_old") {
+      if (node.callee === "contract_old") {
           if (Number.isFinite(node.contractOldCapture?.slot)) {
             const base = (node.contractOldCapture.slot | 0) * 4;
             emit(`lw $t8, ${base}($fp)`);
@@ -2915,6 +3105,22 @@
         const reg = emitExpression(node.initializer, context);
         emitIntegerConversion(reg, node.inferredType, context.emitter);
         return reg;
+      }
+      if (node.type === "stmt_expr") {
+        const stmts = node.statements || [];
+        let resultReg = null;
+        for (let i = 0; i < stmts.length; i += 1) {
+          const inner = stmts[i];
+          if (i === stmts.length - 1 && inner?.type === "expr_stmt") {
+            resultReg = emitExpression(inner.expression, context);
+          } else {
+            emitStatement(inner, context);
+          }
+        }
+        if (resultReg) return resultReg;
+        const zeroReg = allocReg(context, node);
+        context.emitter.emit(`  move ${zeroReg}, $zero`);
+        return zeroReg;
       }
       if (node.type === "sizeof") {
         const sizeReg = allocReg(context, node);
@@ -4541,6 +4747,45 @@
       if (node.callee === "__wm_cstr_terminated") return emitGenericSyscallIntrinsic(101);
       if (node.callee === "__wm_cstr_from_string") return emitGenericSyscallIntrinsic(102);
       if (node.callee === "__wm_string_from_cstr") return emitGenericSyscallIntrinsic(103);
+      if (node.callee === "__builtin_expect") {
+        return emitExpression(args[0], context);
+      }
+      if (node.callee === "__builtin_clz") {
+        const reg = emitExpression(args[0], context);
+        emitter.emit(`  clz ${reg}, ${reg}`);
+        return reg;
+      }
+      if (node.callee === "__builtin_ctz") {
+        const reg = emitExpression(args[0], context);
+        emitter.emit(`  subu $t8, $zero, ${reg}`);
+        emitter.emit(`  and $t8, ${reg}, $t8`);
+        emitter.emit("  clz $t8, $t8");
+        emitter.emit(`  li ${reg}, 31`);
+        emitter.emit(`  subu ${reg}, ${reg}, $t8`);
+        return reg;
+      }
+      if (node.callee === "__builtin_bswap32") {
+        const reg = emitExpression(args[0], context);
+        emitter.emit(`  srl $t8, ${reg}, 24`);
+        emitter.emit(`  srl $t9, ${reg}, 8`);
+        emitter.emit("  andi $t9, $t9, 0xff00");
+        emitter.emit("  or $t8, $t8, $t9");
+        emitter.emit(`  sll $t9, ${reg}, 8`);
+        emitter.emit("  lui $at, 0x00ff");
+        emitter.emit("  and $t9, $t9, $at");
+        emitter.emit("  or $t8, $t8, $t9");
+        emitter.emit(`  sll $t9, ${reg}, 24`);
+        emitter.emit(`  or ${reg}, $t8, $t9`);
+        return reg;
+      }
+      if (node.callee === "__builtin_unreachable") {
+        emitter.emit("  break 0");
+        return emitVoidResult();
+      }
+      if (node.callee === "__sync_synchronize" || node.callee === "__atomic_thread_fence") {
+        emitter.emit("  sync");
+        return emitVoidResult();
+      }
       if (node.callee === "contract_old") {
         const resultReg = allocReg(context, node);
         if (node.contractOldCapture?.record) {

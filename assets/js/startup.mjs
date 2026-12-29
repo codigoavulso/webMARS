@@ -16,6 +16,7 @@ export const startupStages = {
       modules + "00-mips-history.js",
       modules + "00-mips-runtime-state.js",
       modules + "00-mips-syscalls.js",
+      modules + "00-mips-system.js",
       modules + "00-core.js",
       modules + "20-project-repository.js"
     ]
@@ -33,6 +34,7 @@ export const startupStages = {
       modules + "15-help-resources.js",
       modules + "15-help-system.js",
       modules + "17-mini-c-interface.js",
+      modules + "19-compute-worker-client.js",
       modules + "19-mini-c-workspace.js",
       modules + "20-project-bootstrap.js",
       modules + "18-runtime-browser-storage.js",
@@ -64,7 +66,8 @@ export const startupStages = {
       modules + "17-mini-c-preprocessor.js",
       modules + "17-mini-c-syntax.js",
       modules + "17-mini-c-codegen.js",
-      modules + "17-mini-c-compiler.js"
+      modules + "17-mini-c-compiler.js",
+      modules + "17-toolchain-build.js"
     ]
   }
 };

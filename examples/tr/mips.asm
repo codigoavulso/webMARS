@@ -341,6 +341,9 @@ rom_sheet_text: .asciiz "A1:urun\nB1:adet\nC1:fiyat\nD1:toplam\nA2:kablo\nB2:3\n
 rom_basic_name: .asciiz "demo.bas"
 rom_basic_text: .asciiz "10 REM KARELER VE BIRIKEN TOPLAM\n20 PRINT \"N\",\"N*N\",\"TOPLAM\"\n30 LET T = 0\n40 FOR I = 1 TO 8\n50 LET T = T + I * I\n60 PRINT I, I * I, T\n70 NEXT I\n80 IF T > 100 THEN PRINT \"TOPLAM BUYUK\"\n90 PRINT \"BITTI\"\n100 END\n"
 
+
+rom_lua_name: .asciiz "demo.lua"
+rom_lua_text: .asciiz "-- MARS-OS Lua demo\nfunction fact(n)\n  if n <= 1 then return 1 end\n  return n * fact(n - 1)\nend\nlocal s = 0\nfor i = 1, 6 do\n  s = s + i * i\n  print(\"i=\" .. i, \"sq=\" .. (i*i), \"sum=\" .. s)\nend\nprint(\"fact(5)=\" .. fact(5))\n"
 .align 2
 rom_table:
   .word rom_readme_name, rom_readme_text
@@ -348,6 +351,7 @@ rom_table:
   .word rom_notes_name,  rom_notes_text
   .word rom_sheet_name,  rom_sheet_text
   .word rom_basic_name,  rom_basic_text
+  .word rom_lua_name,   rom_lua_text
   .word 0, 0
 
 daw_title: .asciiz " MARS-OS Mini-DAW  |  MIPS Piano adim dizileyicisi "
@@ -366,5 +370,7 @@ sheet_err_text: .asciiz "  #HATA"
 .include "mips_os_sheet.asm"
 .include "mips_os_basic.asm"
 .include "mips_os_daw.asm"
+.include "mips_os_lua.asm"
+.include "mips_os_ide.asm"
 .include "mips_os_desktop.asm"
 .include "mips_os_kernel.asm"

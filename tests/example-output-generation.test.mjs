@@ -61,10 +61,19 @@ test("regenerating shipped examples retains every reviewed runtime literal", asy
     return [...exampleMessageSites(source, extension).values()].flat()
       .sort((a, b) => a.start - b.start).map(site => site.literal);
   }
+  const declaredByPath = new Map();
+  for (const entry of manifest.examples || []) {
+    const langs = entry.languages === "*" ? manifest.languages : (entry.languages || manifest.languages);
+    const specs = Array.isArray(entry.files) && entry.files.length ? entry.files : [{ path: entry.path }];
+    for (const spec of specs) {
+      if (spec?.path) declaredByPath.set(spec.path.replaceAll("\\", "/"), langs);
+    }
+  }
   for (const path of paths) {
     const source = await read("en/" + path);
     const extension = extname(path);
-    for (const language of manifest.languages.filter(id => id !== "en")) {
+    const declared = declaredByPath.get(path) || manifest.languages;
+    for (const language of declared.filter(id => id !== "en")) {
       const previous = await read(language + "/" + path);
       const generated = preserveExampleOutput(source, previous, extension, index[path]);
       assert.deepEqual(literals(generated, extension), literals(previous, extension), language + "/" + path);

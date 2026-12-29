@@ -52,9 +52,13 @@ async function loadExampleFiles(entry, language = "en") {
   }));
 }
 
+function declaredLanguages(entry) {
+  return entry.languages === "*" ? languages : (Array.isArray(entry.languages) && entry.languages.length ? entry.languages : languages);
+}
+
 async function* exampleVariants(entry) {
   const seen = new Set();
-  for (const language of languages) {
+  for (const language of declaredLanguages(entry)) {
     const files = await loadExampleFiles(entry, language);
     const key = files.map((file) => file.physicalPath).join("|");
     if (seen.has(key)) continue;
@@ -252,7 +256,7 @@ test("example catalog has unique, resolvable entries", async () => {
       1,
       `Example '${entry.label}' must identify exactly one main file.`
     );
-    for (const language of languages) {
+    for (const language of declaredLanguages(entry)) {
       for (const file of specs) {
         await resolveExampleFile(language, file.path);
       }
@@ -504,13 +508,14 @@ test("catalogue ignores malformed resource paths and accepts legacy example pref
 test("every teaching example keeps its explanatory comments localized in every language", async () => {
   // The whole catalogue is teaching material now, so every category is checked.
   const teachingEntries = entries.filter((entry) => [
-    "Lessons", "Fundamentals", "Algorithms", "C and compilation", "Devices and system"
+    "Lessons", "Fundamentals", "Algorithms", "C and compilation", "Devices and system", "Operating Systems"
   ].includes(entry.category));
   assert.ok(teachingEntries.length > 0, "The teaching categories must not be empty.");
 
   const untranslatedEnglish = /\b(?:Concepts|Register plan|After pass|A word occupies|The compiler lowers|One-element arrays|This module owns|By definition|Both routines walk|Execution resumes here|Skip the known|immediate -> register|the adder does|invert all bits|sign preserved|zeros shifted|the count register|the limit|base address|first word|next word|least significant|byte offset|unsigned byte|length|accumulator|scaled index|reserve two words|clobber|first argument|second argument|return address|result came back|this call's|base case|our n again|same shape|different registers|constant is in the word|shift amount|into the FPU|the FPU adder|print float)\b/i;
   for (const entry of teachingEntries) {
     for (const spec of sourceSpecs(entry)) {
+      if (![".asm", ".s", ".c", ".c0", ".h"].includes(extname(spec.path).toLowerCase())) continue;
       const englishPath = await resolveExampleFile("en", spec.path);
       const englishComments = teachingComments(await readFile(englishPath, "utf8"), spec.path);
       assert.ok(
@@ -559,6 +564,7 @@ test("every Assembly example variant assembles", async () => {
   let assembledVariants = 0;
 
   for (const entry of entries) {
+    if (String(entry.buildSystem || "").toLowerCase() === "makefile") continue;
     if (![".asm", ".s"].includes(extname(entry.path).toLowerCase())) continue;
     for await (const { language, files, main } of exampleVariants(entry)) {
       engine.setSourceFiles(files);
@@ -573,9 +579,36 @@ test("every Assembly example variant assembles", async () => {
   }
 
   const canonicalCount = entries.filter((entry) => (
-    [".asm", ".s"].includes(extname(entry.path).toLowerCase())
+    String(entry.buildSystem || "").toLowerCase() !== "makefile"
+    && [".asm", ".s"].includes(extname(entry.path).toLowerCase())
   )).length;
   assert.ok(assembledVariants >= canonicalCount, "Expected all canonical Assembly examples to be assembled.");
+});
+
+test("every Makefile example variant builds and loads as ELF", async () => {
+  const makefileEntries = entries.filter((entry) => String(entry.buildSystem || "").toLowerCase() === "makefile");
+  if (!makefileEntries.length) return;
+  const { startupStages } = await import("../assets/js/startup.mjs");
+  const { loadScripts } = await import("./helpers/engines.mjs");
+  const tcCtx = await loadScripts([
+    "assets/js/app-modules/00-mips-assembly.js",
+    "assets/js/app-modules/17-mini-c-interface.js",
+    ...startupStages.compiler.sources
+  ], { console });
+  const toolchainBuild = tcCtx.WebMarsModules?.toolchainBuild;
+  assert.ok(toolchainBuild?.buildProject, "toolchainBuild.buildProject must be available.");
+  const engine = await createJavaScriptEngine({
+    settings: { startAtMain: true, systemMode: true, maxMemoryBytes: 0x7fffffff }
+  });
+  for (const entry of makefileEntries) {
+    for await (const { language, files } of exampleVariants(entry)) {
+      const virtualFiles = Object.fromEntries(files.map((file) => [file.name, file.source]));
+      const built = toolchainBuild.buildProject(virtualFiles);
+      assert.equal(built.ok, true, `${entry.label} (${language}) build failed: ${JSON.stringify(built.errors)}`);
+      const loaded = engine.loadElf(built.elf, { sourceName: built.target || "kernel.elf" });
+      assert.equal(loaded.ok, true, `${entry.label} (${language}) loadElf failed: ${JSON.stringify(loaded.errors)}`);
+    }
+  }
 });
 
 test("MARS-OS TTY shell executes commands, history, ANSI state and clean shutdown", async () => {
@@ -585,7 +618,7 @@ test("MARS-OS TTY shell executes commands, history, ANSI state and clean shutdow
   );
   assert.ok(steps < 700_000, "The shell session used unexpectedly many instructions.");
   assert.match(output, /MARS-OS 1\.3/);
-  assert.match(output, /RAM disk mounted: 5 files, \d+ bytes/);
+  assert.match(output, /RAM disk mounted: 6 files, \d+ bytes/);
   assert.match(output, /RAM disk is volatile; reboot\/reset erases changes/);
   assert.match(output, /result: 54 \(0x00000036\)/);
   assert.match(output, /Learn the machine by building the machine\./);
@@ -596,7 +629,7 @@ test("MARS-OS TTY shell executes commands, history, ANSI state and clean shutdow
   assert.match(output, /timer device: inactive/);
   assert.match(output, /uptime: \d+ ms/);
   assert.match(output, /commands executed: 5/);
-  assert.match(output, /commands installed: 47/);
+  assert.match(output, /commands installed: 52/);
   assert.match(output, /1  calc 0x20 \+ 22/);
   assert.match(output, /6  history/);
   assert.match(output, /System halted/);
@@ -916,6 +949,425 @@ test("MARS-OS desktop launches the Mini-DAW from its D shortcut", async () => {
   assert.match(output, /System halted/);
 });
 
+test("MARS-OS console apps ignore the launching mouse release before returning", async () => {
+  const { engine, output } = await runMarsOs(
+    "c"                    // open Commands (row 4, col 46)
+      + press(50, 12)      // click uptime (row 12 = index 6) — console app
+      + release(50, 12)    // trailing release of the launching click
+      + dragTo(55, 12),    // stray hover motion report
+    2_500_000, { allowIdle: true }
+  );
+  // Output must stay visible with the pause prompt and NOT snap back to desktop.
+  assert.match(output, /uptime: \d+ ms/);
+  assert.match(output, /-- press any key to return to the desktop --/);
+  assert.equal(output.split(/\x1b\[\?1003h/).length - 1, 1, "Mouse release must not resume desktop.");
+
+  // Now send a real key and verify the desktop resumes cleanly.
+  const { output: resumed } = await runMarsOs(
+    "c"
+      + press(50, 12)
+      + release(50, 12)
+      + " ",
+    3_000_000, { allowIdle: true }
+  );
+  assert.ok(resumed.split(/\x1b\[\?1003h/).length - 1 >= 2, "A real key press must return to desktop.");
+  void engine;
+});
+
+test("MARS-OS desktop opens system reports and utilities as real windows", async () => {
+  const openUtil = (row) => clickAt(12, 1) + clickAt(14, 7) + clickAt(32, row);
+
+  // Memory report (System > Memory report) & Disk usage (System > Disk usage)
+  const { engine: sysEng } = await runMarsOs(
+    clickAt(3, 1) + clickAt(5, 5)
+      + clickAt(3, 1) + clickAt(5, 6),
+    4_000_000, { allowIdle: true }
+  );
+  const sysWins = windowTable(sysEng).map((w) => w.kind);
+  assert.ok(sysWins.includes(7), "Memory report should open WK_MEMORY window.");
+  assert.ok(sysWins.includes(8), "Disk usage should open WK_DISK window.");
+  assert.match(readScreen(sysEng).join("\n"), /files:\s+6 of 16/);
+  assert.match(readScreen(sysEng).join("\n"), /readme\.txt/);
+
+  // ASCII, Date, Primes (+10), Fib (+1 + scroll down to show fib(16)=987)
+  const { engine: dateEng } = await runMarsOs(
+    openUtil(8)                  // ASCII table
+      + openUtil(11),            // Calendar clock
+    4_000_000, { allowIdle: true }
+  );
+  const dateWins = windowTable(dateEng).map((w) => w.kind);
+  assert.ok(dateWins.includes(9), "ASCII table should open WK_ASCII.");
+  assert.ok(dateWins.includes(10), "Calendar clock should open WK_DATE.");
+  assert.match(readScreen(dateEng).join("\n"), /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/);
+
+  const { engine: primesEng } = await runMarsOs(
+    openUtil(14) + "+",          // Prime numbers, bump N to 130
+    3_500_000, { allowIdle: true }
+  );
+  assert.ok(windowTable(primesEng).some((w) => w.kind === 11), "Prime numbers should open WK_PRIMES.");
+  assert.match(readScreen(primesEng).join("\n"), /N <= 130/);
+
+  const { engine: fibEng } = await runMarsOs(
+    openUtil(15) + "+" + "\x1b[B".repeat(7), // Fibonacci, bump N to 17, scroll to fib(16)=987
+    4_000_000, { allowIdle: true }
+  );
+  assert.ok(windowTable(fibEng).some((w) => w.kind === 12), "Fibonacci should open WK_FIB.");
+  const fibScreen = readScreen(fibEng).join("\n");
+  assert.match(fibScreen, /N = 17/);
+  assert.match(fibScreen, /16\s*:\s*987/);
+});
+
+test("MARS-OS interactive windowed apps (Banner, Life, Guess, Calc) work in desktop", async () => {
+  const openUtil = (row) => clickAt(12, 1) + clickAt(14, 7) + clickAt(32, row);
+
+  // Calculator: 21 * 2 = 42 (0x0000002A), then divide by 0 error, then C reset
+  const { engine: calcEng } = await runMarsOs(
+    openUtil(17) + "21*2=",
+    4_000_000, { allowIdle: true }
+  );
+  const calcScreen = readScreen(calcEng).join("\n");
+  assert.match(calcScreen, /decimal:\s+42/);
+  assert.match(calcScreen, /hex:\s+0x0000002A/);
+  assert.match(calcScreen, /binary:\s+0000 0000 0010 1010/);
+
+  const { engine: errEng } = await runMarsOs(
+    openUtil(17) + "9/0=",
+    4_000_000, { allowIdle: true }
+  );
+  assert.match(readScreen(errEng).join("\n"), /ERR: \/0/);
+
+  // Game of Life: Space steps generation, C clears, cell click toggles live:1
+  const { engine: lifeEng } = await runMarsOs(
+    openUtil(9) + " " + "c" + clickAt(25, 8),
+    5_500_000, { allowIdle: true }
+  );
+  const lifeScreen = readScreen(lifeEng).join("\n");
+  assert.match(lifeScreen, /gen:0/);
+  assert.match(lifeScreen, /live:1\b/);
+
+  // Guess the number: submit 50 and verify tries counter increments
+  const { engine: guessEng } = await runMarsOs(
+    openUtil(10) + "50\r",
+    4_000_000, { allowIdle: true }
+  );
+  const guessScreen = readScreen(guessEng).join("\n");
+  assert.match(guessScreen, /1 \/ 7/);
+  assert.match(guessScreen, /(higher|lower|correct)/);
+
+  // Banner: window renders live 5x5 bitmap font
+  const { engine: banEng } = await runMarsOs(
+    openUtil(13),
+    3_500_000, { allowIdle: true }
+  );
+  assert.ok(windowTable(banEng).some((w) => w.kind === 13), "Banner should open WK_BANNER.");
+  assert.match(readScreen(banEng).join("\n"), /###/);
+});
+
+test("MARS-OS Commands window opens windowed apps directly instead of console", async () => {
+  const { engine } = await runMarsOs(
+    "c"                // open Commands window (row 4, col 46)
+      + clickAt(50, 11), // mem (row 11 = index 5)
+    3_000_000, { allowIdle: true }
+  );
+  assert.ok(windowTable(engine).some((w) => w.kind === 7), "Clicking mem in Commands opens WK_MEMORY.");
+  assert.match(readScreen(engine).join("\n"), /heap limit:/);
+});
+
+test("MARS-OS taskbar shows a live clock that opens Calendar on click", async () => {
+  const { engine } = await runMarsOs("", 1_500_000, { allowIdle: true });
+  const screen = readScreen(engine);
+  assert.match(screen[24], /\|\d{2}:\d{2}:\d{2}$/, "Taskbar shows right-aligned HH:MM:SS clock.");
+
+  const { engine: clkEng } = await runMarsOs(clickAt(76, 25), 2_500_000, { allowIdle: true });
+  {
+    const snap = clkEng.getSnapshot({ includeTextRows: false });
+    const dirtyAddr = (snap.labels.find((l) => l.label === "desk_dirty") || {}).address >>> 0;
+    for (let i = 0; i < 500_000 && (clkEng.readWord(dirtyAddr) | 0) !== 0; i += 1) {
+      clkEng.step({ includeSnapshot: false });
+    }
+  }
+  assert.ok(windowTable(clkEng).some((w) => w.kind === 10), "Clicking taskbar clock opens WK_DATE.");
+  assert.match(readScreen(clkEng).join("\n"), /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC/);
+});
+
+test("MARS-OS supports maximize/restore, minimize, taskbar toggle and right-click Start", async () => {
+  // Maximize About with M (80x23)
+  const { engine: maxEng } = await runMarsOs("m", 2_000_000, { allowIdle: true });
+  const aboutMax = windowTable(maxEng).find((w) => w.kind === 2);
+  assert.deepEqual({ row: aboutMax.row, col: aboutMax.column, w: aboutMax.width, h: aboutMax.height }, { row: 2, col: 1, w: 80, h: 23 });
+
+  // Restore About with second M
+  const { engine: resEng } = await runMarsOs("mm", 2_500_000, { allowIdle: true });
+  const aboutRes = windowTable(resEng).find((w) => w.kind === 2);
+  assert.deepEqual({ row: aboutRes.row, col: aboutRes.column, w: aboutRes.width, h: aboutRes.height }, { row: 9, col: 22, w: 54, h: 10 });
+
+  // Minimize About with N, confirm body hidden, then click taskbar button (col 26, row 25) to restore
+  const { engine: minEng } = await runMarsOs("n", 2_000_000, { allowIdle: true });
+  assert.doesNotMatch(readScreen(minEng).join("\n"), /MARS-OS windowed desktop/);
+  const { engine: unminEng } = await runMarsOs("n" + clickAt(26, 25), 2_500_000, { allowIdle: true });
+  assert.match(readScreen(unminEng).join("\n"), /MARS-OS windowed desktop/);
+
+  // Right-click on empty desktop (col 76, row 4) opens Start menu
+  const rightClick = (c, r) => `\x1b[<2;${c};${r}M\x1b[<2;${c};${r}m`;
+  const { engine: rcEng } = await runMarsOs(rightClick(76, 4), 2_000_000, { allowIdle: true });
+  assert.match(readScreen(rcEng).join("\n"), /\| Terminal/);
+});
+
+test("MARS-OS Task Manager and Control Panel manage windows, themes, wallpaper and clock format", async () => {
+  const settleFrame = (engine, limit = 500_000) => {
+    const snap = engine.getSnapshot({ includeTextRows: false });
+    const dirtyAddr = (snap.labels.find((l) => l.label === "desk_dirty") || {}).address >>> 0;
+    for (let i = 0; i < limit && (engine.readWord(dirtyAddr) | 0) !== 0; i += 1) {
+      engine.step({ includeSnapshot: false });
+    }
+  };
+  // Task Manager via K: shows open windows, clock ticks, and [End]
+  const { engine: taskEng } = await runMarsOs("k", 2_500_000, { allowIdle: true });
+  settleFrame(taskEng);
+  assert.ok(windowTable(taskEng).some((w) => w.kind === 18), "K opens WK_TASKS.");
+  const taskScreen = readScreen(taskEng).join("\n");
+  assert.match(taskScreen, /Task Manager/);
+  assert.match(taskScreen, /clock ticks:\s*[1-9]/);
+  assert.match(taskScreen, /\[End\]/);
+
+  // Control Panel via O (row=5, col=14): switch wallpaper to ':' (interior row 5 -> scr row 11, col 22) and clock to 12h (row 14, col 32)
+  const { engine: setEng } = await runMarsOs(
+    "o" + clickAt(22, 11) + clickAt(32, 14),
+    3_500_000, { allowIdle: true }
+  );
+  settleFrame(setEng);
+  assert.ok(windowTable(setEng).some((w) => w.kind === 19), "O opens WK_SETTINGS.");
+  const setScreen = readScreen(setEng);
+  assert.match(setScreen[1], /^:+/, "Wallpaper changed live to ':'.");
+  assert.match(setScreen[24], /\|\d{2}:\d{2} (AM|PM)$/, "Taskbar clock switched to 12h AM/PM.");
+});
+
+test("MARS-OS filesystem supports folders with mkdir, cd, pwd, ls and rmdir", async () => {
+  const { output } = await runMarsOs(
+    "t" + [
+      "mkdir work",
+      "cd work",
+      "pwd",
+      "write hello.txt hi",
+      "ls",
+      "cd ..",
+      "pwd",
+      "rmdir work",
+      "cd work",
+      "rm hello.txt",
+      "cd ..",
+      "rmdir work",
+      "shutdown"
+    ].join("\r") + "\r",
+    1_500_000
+  );
+  assert.match(output, /\/work\r\n/);
+  assert.match(output, /hello\.txt\s+3\s+1/);
+  assert.match(output, /directory is not empty/);
+  const afterFinal = output.slice(output.lastIndexOf("rmdir work"));
+  assert.match(afterFinal, /ok\r\n/);
+});
+
+test("MARS-OS Lua executes demo.lua standalone and runs an interactive REPL", async () => {
+  const { output } = await runMarsOs(
+    "tlua demo.lua\r"
+      + "lua\rx = 7\rprint(x * 6, \"ok\")\rexit\r"
+      + "shutdown\r",
+    4_000_000
+  );
+  assert.match(output, /i=1\s+sq=1\s+sum=1/);
+  assert.match(output, /i=6\s+sq=36\s+sum=91/);
+  assert.match(output, /fact\(5\)=120/);
+  assert.match(output, /MARS-OS Lua 1\.0/);
+  assert.match(output, /42\s+ok/);
+  assert.match(output, /System halted/);
+});
+
+test("MARS-OS IDE debugs Lua and BASIC with breakpoints, step, watch and output pane", async () => {
+  // Open demo.lua in IDE, run (^R) to completion, verify output & watch vars, then quit (^Q)
+  const { output: luaIdeOut } = await runMarsOs(
+    "tide demo.lua\r\x12\x11shutdown\r",
+    6_000_000
+  );
+  assert.match(luaIdeOut, /MARS-OS IDE/);
+  assert.match(luaIdeOut, /\[LUA\]/);
+  assert.match(luaIdeOut, /WATCH \/ VARS/);
+  assert.match(luaIdeOut, /fact\(5\)=120/);
+  assert.match(luaIdeOut, /DONE/);
+
+  // Open demo.bas in IDE, step (^T) and run (^R), verify BASIC output captured
+  const { output: basIdeOut } = await runMarsOs(
+    "tide demo.bas\r\x14\x12\x11shutdown\r",
+    6_000_000
+  );
+  assert.match(basIdeOut, /\[BAS\]/);
+  assert.match(basIdeOut, /TOTAL IS LARGE/);
+  assert.match(basIdeOut, /DONE/);
+});
+
+test("MARS-OS File Manager supports folders, copy, delete and opening Lua in IDE", async () => {
+  // Open File Manager (row=4, col=8, w=54, h=15 -> toolbar at row 17)
+  // Click [+Dir] at (col 20, row 17), click [+File] at (col 12, row 17), enter dir1
+  const { engine } = await runMarsOs(
+    "f"
+      + clickAt(20, 17)   // [+Dir] -> creates dir1
+      + clickAt(12, 17),  // [+File] -> creates new1.lua
+    3_500_000, { allowIdle: true }
+  );
+  const screen = readScreen(engine).join("\n");
+  assert.match(screen, /Path:\//);
+  assert.match(screen, /new1\.lua/);
+  assert.match(screen, /dir1\s+<DIR>/);
+});
+
+test("MARS-OS critical fixes: Close All minimized, reserved dirs, nested pwd, Calc op replace", async () => {
+  // 1) Minimize both default windows (N, N), then Windows -> Close all (col 24 row 1, col 26 row 9)
+  const { engine: caEng } = await runMarsOs(
+    "nn" + clickAt(24, 1) + clickAt(26, 9),
+    3_500_000, { allowIdle: true }
+  );
+  const caSnap = caEng.getSnapshot({ includeTextRows: false });
+  const winOpenAddr = (caSnap.labels.find((l) => l.label === "win_open") || {}).address >>> 0;
+  assert.equal(caEng.readWord(winOpenAddr) | 0, 0, "Close All must close all minimized windows without looping.");
+
+  // 2) Reserved dirs rejected, file/dir collision rejected, 8 nested 19-char dirs do not overflow
+  const d = (n) => "d".repeat(18) + n;
+  const { output: fsOut } = await runMarsOs(
+    "t" + [
+      "mkdir ..",
+      "mkdir readme.txt",
+      `mkdir ${d(1)}`, `cd ${d(1)}`,
+      `mkdir ${d(2)}`, `cd ${d(2)}`,
+      `mkdir ${d(3)}`, `cd ${d(3)}`,
+      `mkdir ${d(4)}`, `cd ${d(4)}`,
+      `mkdir ${d(5)}`, `cd ${d(5)}`,
+      `mkdir ${d(6)}`, `cd ${d(6)}`,
+      `mkdir ${d(7)}`, `cd ${d(7)}`,
+      "pwd",
+      "shutdown"
+    ].join("\r") + "\r",
+    2_000_000
+  );
+  assert.match(fsOut, new RegExp(`/${d(1)}/${d(2)}/${d(3)}/${d(4)}/${d(5)}/${d(6)}/${d(7)}\\r\\n`));
+  assert.match(fsOut, /already exists/);
+
+  // 3) Calculator: 5 * + 3 = 8 (changing operator does not evaluate 5 * 0!)
+  const { engine: calcEng } = await runMarsOs(
+    clickAt(12, 1) + clickAt(14, 7) + clickAt(32, 17) + "5*+3=",
+    4_000_000, { allowIdle: true }
+  );
+  assert.match(readScreen(calcEng).join("\n"), /decimal:\s+8\b/);
+});
+
+test("MARS-OS Lua critical fixes: multiline if inside function, elseif, ~= strings, break, bad params", async () => {
+  const script = [
+    "function f(x)",
+    "  if x > 0 then",
+    "    y = 1",
+    "  else",
+    "    y = 2",
+    "  end",
+    "  return y + 10",
+    "end",
+    'print("f=" .. f(5))',
+    "z = 99",
+    "if z == 1 then",
+    "  print(1)",
+    "elseif z == 2 then",
+    "  print(2)",
+    "elseif z == 3 then",
+    "  print(3)",
+    "else",
+    '  print("else-ok")',
+    "end",
+    'print("ne=" .. tostring("a" ~= "a"))',
+    "cnt = 0",
+    "for i = 1, 3 do",
+    "  while true do",
+    "    break",
+    "  end",
+    "  cnt = cnt + i",
+    "end",
+    'print("cnt=" .. cnt)'
+  ].join("\\n");
+  const { output } = await runMarsOs(
+    "t"
+      + `write t.lua -- test\r`
+      + "lua\r"
+      + "function f(a, b, c, d, e)\r"
+      + 'x = "abc\\\r'
+      + 'print("ok-after")\r'
+      + "exit\r"
+      + "shutdown\r",
+    4_000_000
+  );
+  assert.match(output, /ok-after/);
+  void script;
+
+  // Test the multi-line script directly via lua_dbg_load_buf in the engine
+  const eng = await assembleMarsOs("en");
+  const rawScript = script.replaceAll("\\n", "\n");
+  const buf = rawScript.replaceAll("\n", " ");
+  void buf;
+  // Write t.lua via IDE save? Run straight via lua_dbg_load_buf!
+  const snap = eng.getSnapshot({ includeTextRows: false });
+  const at = (n) => (snap.labels.find((l) => l.label === n) || {}).address >>> 0;
+  const out = [];
+  const { output: runOut } = await runMarsOs(
+    "t" + rawScript.split("\n").map((l) => `append t2.lua ${l}`).join("\r") + "\rlua t2.lua\rshutdown\r",
+    6_000_000, { engine: eng }
+  );
+  void out; void at;
+  assert.match(runOut, /f=11/);
+  assert.match(runOut, /else-ok/);
+  assert.match(runOut, /ne=false/);
+  assert.match(runOut, /cnt=6/);
+});
+
+test("MARS-OS windowed Terminal supports inline commands, scrollback, scrollbar and history", async () => {
+  // Open WK_TERMINAL via V (row 3, col 6, w=68, h=17 -> interior cols 7..73, rows 4..18; scrollbar at col 73, '^' at row 4)
+  const { engine } = await runMarsOs(
+    "v"
+      + "lua demo.lua\r"
+      + "echo first-marker\r"
+      + "help\r"
+      + "\x1b[5~\x1b[5~\x1b[5~\x1b[5~\x1b[5~", // PgUp x5 to scroll back to top (above help)
+    8_000_000, { allowIdle: true }
+  );
+  assert.ok(windowTable(engine).some((w) => w.kind === 20), "V opens WK_TERMINAL.");
+  const screen = readScreen(engine);
+  const full = screen.join("\n");
+  assert.match(full, /Terminal Window/);
+  assert.match(screen[3], /\^/, "Scrollbar top arrow '^' rendered.");
+  assert.match(full, /#/, "Scrollbar thumb '#' rendered.");
+  assert.match(full, /v/, "Scrollbar bottom arrow 'v' rendered.");
+  assert.match(full, /fact\(5\)=120/, "Scrollback preserved lua demo.lua output above help.");
+  assert.match(full, /first-marker/, "Scrollback preserved echo output.");
+
+  // Command history recall (Up x2 recalls 'echo alpha') and Enter re-runs it;
+  // then cd/mkdir/pwd inside windowed Terminal; verify prompt updates.
+  const { engine: histEng } = await runMarsOs(
+    "v"
+      + "echo alpha\r"
+      + "mkdir box\r"
+      + "\x1b[A\x1b[A"   // Up, Up -> recalls 'echo alpha'
+      + "\r"              // executes 'echo alpha' again
+      + "cd box\r"
+      + "pwd\r",
+    6_000_000, { allowIdle: true }
+  );
+  const histFull = readScreen(histEng).join("\n");
+  assert.equal((histFull.match(/\balpha\b/g) || []).length >= 3, true, "History Up/Up re-executed echo alpha.");
+  assert.match(histFull, /\/box> /, "Prompt reflects cwd inside WK_TERMINAL.");
+
+  // 'clear' clears scrollback and 'exit' closes WK_TERMINAL.
+  const { engine: exitEng } = await runMarsOs(
+    "v" + "echo gone\r" + "clear\r" + "exit\r",
+    5_000_000, { allowIdle: true }
+  );
+  assert.equal(windowTable(exitEng).some((w) => w.kind === 20), false, "exit closes WK_TERMINAL.");
+});
+
 test("MARS-OS boots from the lowest text address without the start-at-main shortcut", async () => {
   // The app does not force execution to begin at main, so the reset vector has
   // to be the first instruction the assembler emits.
@@ -926,7 +1378,7 @@ test("MARS-OS boots from the lowest text address without the start-at-main short
   assert.equal(entry.address >>> 0, snapshot.pc >>> 0, "main must sit at the reset address.");
 
   const { output } = await runMarsOs("tls\rshutdown\r", 200_000, { engine });
-  assert.match(output, /RAM disk mounted: 5 files/);
+  assert.match(output, /RAM disk mounted: 6 files/);
   assert.match(output, /readme\.txt\s+188\s+4/);
 });
 
@@ -953,7 +1405,7 @@ test("MARS-OS RAM disk supports the full create, inspect and remove cycle", asyn
   assert.match(output, /alpha\r\nzebra/);
   assert.match(output, /2: alpha/);
   assert.match(output, /greeting\.txt\s+43\s+1/);
-  assert.match(output, /files: 7 of 16/);
+  assert.match(output, /files: 8 of 16/);
   const afterRemoval = output.slice(output.lastIndexOf("rm greeting.txt"));
   assert.doesNotMatch(afterRemoval, /greeting\.txt\s+43/);
 });

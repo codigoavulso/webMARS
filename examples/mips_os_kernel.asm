@@ -60,6 +60,11 @@ command_table:
   .word cmd_guess,     command_guess
   .word cmd_daw,       command_daw
   .word cmd_basic,     command_basic
+  .word cmd_lua,       command_lua
+  .word cmd_ide,       command_ide
+  .word cmd_mkdir,     command_mkdir
+  .word cmd_cd,        command_cd
+  .word cmd_rmdir,     command_rmdir
   .word cmd_desktop,   command_desktop
   .word cmd_exit,      command_exit
   .word cmd_reboot,    command_reboot
@@ -795,8 +800,12 @@ command_ps:
 command_pwd:
   addiu $sp, $sp, -4
   sw    $ra, 0($sp)
-  la    $a0, pwd_text
+  jal   fs_pwd_string
+  nop
+  move  $a0, $v0
   jal   tty_puts
+  nop
+  jal   tty_crlf
   nop
   lw    $ra, 0($sp)
   addiu $sp, $sp, 4

@@ -1,0 +1,4 @@
+# Default Linux 0.01 MIPS32 defconfig for webMARS System Mode
+CONFIG_MINIX_FS=y
+CONFIG_PAGING_TLB=y
+CONFIG_LINUX_JIFFY_CYCLES=2500

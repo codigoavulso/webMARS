@@ -352,12 +352,13 @@
       ) >>> 0;
     }
 
-    function encodeCopMoveWord(opcode, rs, rt, rdOrFs) {
+    function encodeCopMoveWord(opcode, rs, rt, rdOrFs, sel = 0) {
       return (
         (((opcode ?? 0) & 0x3f) << 26)
         | (((rs ?? 0) & 0x1f) << 21)
         | (((rt ?? 0) & 0x1f) << 16)
         | (((rdOrFs ?? 0) & 0x1f) << 11)
+        | ((sel ?? 0) & 0x7)
       ) >>> 0;
     }
 
@@ -396,6 +397,15 @@
       if (opcode === "nop") return 0;
       if (opcode === "syscall") return 0x0000000c;
       if (opcode === "eret") return 0x42000018;
+      if (opcode === "tlbr") return 0x42000001;
+      if (opcode === "tlbwi") return 0x42000002;
+      if (opcode === "tlbwr") return 0x42000006;
+      if (opcode === "tlbp") return 0x42000008;
+      if (opcode === "wait") return 0x42000020;
+      if (opcode === "sync") return (((imm & 0x1f) << 6) | 0x0f) >>> 0;
+      if (opcode === "di") return (0x41606000 | (((rt >= 0 ? rt : 0) & 0x1f) << 16)) >>> 0;
+      if (opcode === "ei") return (0x41606020 | (((rt >= 0 ? rt : 0) & 0x1f) << 16)) >>> 0;
+      if (opcode === "rdhwr") return (0x7c00003b | ((rt & 0x1f) << 16) | ((rd & 0x1f) << 11)) >>> 0;
       if (opcode === "break") return ((((imm >>> 0) & 0xfffff) << 6) | 0x0d) >>> 0;
 
       switch (opcode) {
@@ -472,8 +482,8 @@
         case "tgeiu": return encodeIFormatWord(0x01, rs, 0x09, imm);
         case "tlti": return encodeIFormatWord(0x01, rs, 0x0a, imm);
         case "tltiu": return encodeIFormatWord(0x01, rs, 0x0b, imm);
-        case "mfc0": return encodeCopMoveWord(0x10, 0x00, rt, rd);
-        case "mtc0": return encodeCopMoveWord(0x10, 0x04, rt, rd);
+        case "mfc0": return encodeCopMoveWord(0x10, 0x00, rt, rd, row.sel ?? 0);
+        case "mtc0": return encodeCopMoveWord(0x10, 0x04, rt, rd, row.sel ?? 0);
         case "mfc1": return encodeCopMoveWord(0x11, 0x00, rt, fs);
         case "mtc1": return encodeCopMoveWord(0x11, 0x04, rt, fs);
         case "cfc1": return encodeCopMoveWord(0x11, 0x02, rt, fs);
@@ -597,6 +607,10 @@
         if (funct === 0x09) return `jalr ${gpr(rd)}, ${gpr(rs)}`;
         if (funct === 0x0c) return "syscall";
         if (funct === 0x0d) return `break ${(word >>> 6) & 0xfffff}`;
+        if (funct === 0x0f) {
+          const stype = (word >>> 6) & 0x1f;
+          return stype === 0 ? "sync" : `sync ${stype}`;
+        }
         if (funct === 0x10) return `mfhi ${gpr(rd)}`;
         if (funct === 0x11) return `mthi ${gpr(rs)}`;
         if (funct === 0x12) return `mflo ${gpr(rd)}`;
@@ -676,10 +690,26 @@
       const fpuMemoryOps = { 0x31: "lwc1", 0x35: "ldc1", 0x39: "swc1", 0x3d: "sdc1" };
       if (fpuMemoryOps[opcode]) return `${fpuMemoryOps[opcode]} ${fpr(rt)}, ${memory}`;
 
+      if (opcode === 0x1f && funct === 0x3b && rs === 0) {
+        return `rdhwr ${gpr(rt)}, $${rd}`;
+      }
+
       if (opcode === 0x10) {
         if (word === 0x42000018) return "eret";
-        if (rs === 0x00) return `mfc0 ${gpr(rt)}, $${rd}`;
-        if (rs === 0x04) return `mtc0 ${gpr(rt)}, $${rd}`;
+        if (word === 0x42000001) return "tlbr";
+        if (word === 0x42000002) return "tlbwi";
+        if (word === 0x42000006) return "tlbwr";
+        if (word === 0x42000008) return "tlbp";
+        if ((word & 0xfe00003f) === 0x42000020) return "wait";
+        if (rs === 0x0b && rd === 12 && (word & 0x7ff) === 0x000) {
+          return rt === 0 ? "di" : `di ${gpr(rt)}`;
+        }
+        if (rs === 0x0b && rd === 12 && (word & 0x7ff) === 0x020) {
+          return rt === 0 ? "ei" : `ei ${gpr(rt)}`;
+        }
+        const sel = word & 0x7;
+        if (rs === 0x00) return sel === 0 ? `mfc0 ${gpr(rt)}, $${rd}` : `mfc0 ${gpr(rt)}, $${rd}, ${sel}`;
+        if (rs === 0x04) return sel === 0 ? `mtc0 ${gpr(rt)}, $${rd}` : `mtc0 ${gpr(rt)}, $${rd}, ${sel}`;
         return null;
       }
 

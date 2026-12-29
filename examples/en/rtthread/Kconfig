@@ -1,0 +1,12 @@
+# RT-Thread MIPS32 Kernel Configuration
+config RT_USING_FINSH
+  bool "Enable FinSH / msh interactive shell"
+  default y
+
+config RT_USING_MAILBOX
+  bool "Enable mailbox IPC subsystem"
+  default y
+
+config RT_TICK_CYCLES
+  int "Instructions between COP0 scheduler ticks"
+  default 2500

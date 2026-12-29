@@ -30,6 +30,8 @@
 .eqv KEY_RIGHT  1002
 .eqv KEY_LEFT   1003
 .eqv KEY_ESCAPE 1004
+.eqv KEY_PGUP   1005
+.eqv KEY_PGDN   1006
 .eqv KEY_MOUSE  1010
 
 .data
@@ -48,6 +50,7 @@ mouse_row:      .word 0
 mouse_action:   .word 0
 command_count:  .word 0
 prompt_color:   .word 0
+tty_out_cb:     .word 0        # optional output hook for windowed Terminal
 
 # Escape sequences are ordinary bytes: 27 is ESC, so whatever follows
 # is read by the terminal as a command instead of as text.
@@ -115,7 +118,52 @@ tty_getc_ready:
   jr    $ra
   nop
 
+# Non-blocking probe: v0 = 1 if a byte or pushback key is waiting, 0 otherwise.
+tty_has_input:
+  lw    $t0, key_pending
+  bgez  $t0, tty_has_input_yes
+  nop
+  lbu   $t0, 0($s0)
+  andi  $t0, $t0, 1
+  beq   $t0, $zero, tty_has_input_no
+  nop
+  # Swallow a pending trailing LF left over from a previous CR+LF Enter so
+  # desktop_main_input never calls blocking tty_getkey on an empty queue.
+  lw    $t1, key_skip_lf
+  beq   $t1, $zero, tty_has_input_yes
+  nop
+  sw    $zero, key_skip_lf
+  lbu   $t2, 4($s0)
+  li    $t3, 10
+  bne   $t2, $t3, tty_has_input_park
+  nop
+  lbu   $t0, 0($s0)
+  andi  $t0, $t0, 1
+  bne   $t0, $zero, tty_has_input_yes
+  nop
+tty_has_input_no:
+  move  $v0, $zero
+  jr    $ra
+  nop
+tty_has_input_park:
+  sw    $t2, key_pending
+tty_has_input_yes:
+  li    $v0, 1
+  jr    $ra
+  nop
+
 tty_putc:
+  lw    $t0, tty_out_cb
+  beq   $t0, $zero, tty_putc_wait
+  nop
+  addiu $sp, $sp, -4
+  sw    $ra, 0($sp)
+  jalr  $t0
+  nop
+  lw    $ra, 0($sp)
+  addiu $sp, $sp, 4
+  jr    $ra
+  nop
 tty_putc_wait:
   lbu   $t0, 8($s0)
   andi  $t0, $t0, 1
@@ -446,7 +494,25 @@ tty_getkey_csi:
   li    $t0, 'D'
   beq   $v0, $t0, tty_getkey_left
   nop
+  li    $t0, '5'
+  beq   $v0, $t0, tty_getkey_pgup
+  nop
+  li    $t0, '6'
+  beq   $v0, $t0, tty_getkey_pgdn
+  nop
   li    $v0, KEY_ESCAPE
+  b     tty_getkey_done
+  nop
+tty_getkey_pgup:
+  jal   tty_getc
+  nop
+  li    $v0, KEY_PGUP
+  b     tty_getkey_done
+  nop
+tty_getkey_pgdn:
+  jal   tty_getc
+  nop
+  li    $v0, KEY_PGDN
   b     tty_getkey_done
   nop
 tty_getkey_up:

@@ -47,6 +47,8 @@ bas_for_limit: .space 32
 bas_for_step:  .space 32
 bas_for_line:  .space 32
 bas_for_sp:    .word 0
+bas_out_cb:    .word 0          # optional IDE output callback (a0 = char)
+bas_dbg_done:  .word 0
 bas_line_buf:  .space 128
 bas_out:       .space 1024      # FS_FILE_CAP, used by SAVE
 
@@ -335,8 +337,17 @@ bas_putc:
   sw    $ra, 4($sp)
   sw    $s7, 0($sp)
   move  $s7, $a0
+  lw    $t0, bas_out_cb
+  beq   $t0, $zero, bas_putc_tty
+  nop
+  jalr  $t0
+  nop
+  b     bas_putc_col
+  nop
+bas_putc_tty:
   jal   tty_putc
   nop
+bas_putc_col:
   li    $t0, 32
   slt   $t1, $s7, $t0
   bne   $t1, $zero, bas_putc_done
@@ -375,8 +386,18 @@ bas_puts_done:
 bas_newline:
   addiu $sp, $sp, -4
   sw    $ra, 0($sp)
+  lw    $t0, bas_out_cb
+  beq   $t0, $zero, bas_nl_tty
+  nop
+  li    $a0, 10
+  jalr  $t0
+  nop
+  b     bas_nl_col
+  nop
+bas_nl_tty:
   jal   tty_crlf
   nop
+bas_nl_col:
   sw    $zero, bas_column
   lw    $ra, 0($sp)
   addiu $sp, $sp, 4
@@ -384,10 +405,14 @@ bas_newline:
   nop
 
 bas_put_int:
-  addiu $sp, $sp, -8
-  sw    $ra, 4($sp)
+  addiu $sp, $sp, -12
+  sw    $ra, 8($sp)
+  sw    $s6, 4($sp)
   sw    $s7, 0($sp)
   move  $s7, $a0
+  lw    $t0, bas_out_cb
+  bne   $t0, $zero, bas_put_int_cb
+  nop
   jal   int_digits
   nop
   lw    $t0, bas_column
@@ -396,9 +421,31 @@ bas_put_int:
   move  $a0, $s7
   jal   tty_put_int
   nop
+  b     bas_put_int_done
+  nop
+bas_put_int_cb:
+  bgez  $s7, bas_put_int_pos
+  nop
+  li    $a0, '-'
+  jal   bas_putc
+  nop
+  subu  $s7, $zero, $s7
+bas_put_int_pos:
+  la    $a0, bas_line_buf
+  move  $a1, $s7
+  jal   uint_to_text
+  nop
+  la    $t0, bas_line_buf
+  addu  $t0, $t0, $v0
+  sb    $zero, 0($t0)
+  la    $a0, bas_line_buf
+  jal   bas_puts
+  nop
+bas_put_int_done:
   lw    $s7, 0($sp)
-  lw    $ra, 4($sp)
-  addiu $sp, $sp, 8
+  lw    $s6, 4($sp)
+  lw    $ra, 8($sp)
+  addiu $sp, $sp, 12
   jr    $ra
   nop
 
@@ -2040,6 +2087,137 @@ bas_run_check_break:
   nop
 bas_run_return:
   sw    $zero, bas_running
+  lw    $s7, 0($sp)
+  lw    $ra, 4($sp)
+  addiu $sp, $sp, 8
+  jr    $ra
+  nop
+
+# ---- IDE Debugger API for BASIC ----
+# a0 = raw buffer, a1 = byte length. Loads numbered BASIC lines silently.
+bas_dbg_load_buf:
+  addiu $sp, $sp, -20
+  sw    $ra, 16($sp)
+  sw    $s4, 12($sp)
+  sw    $s5, 8($sp)
+  sw    $s6, 4($sp)
+  sw    $s7, 0($sp)
+  move  $s5, $a0
+  addu  $s6, $a0, $a1
+  jal   bas_clear_error
+  nop
+  jal   bas_new
+  nop
+bas_dbg_lb_loop:
+  sltu  $t0, $s5, $s6
+  beq   $t0, $zero, bas_dbg_lb_done
+  nop
+  move  $a0, $s5
+  move  $a1, $s6
+  la    $a2, bas_line_buf
+  li    $a3, 128
+  jal   line_take
+  nop
+  move  $s5, $v0
+  bne   $a3, $zero, bas_dbg_lb_long
+  nop
+  la    $a0, bas_line_buf
+  jal   parse_number
+  nop
+  beq   $a2, $zero, bas_dbg_lb_loop
+  nop
+  move  $t8, $v0
+  move  $a0, $v1
+  jal   skip_spaces
+  nop
+  move  $a1, $v0
+  move  $a0, $t8
+  jal   bas_store_line
+  nop
+  lw    $t0, bas_err_msg
+  bne   $t0, $zero, bas_dbg_lb_done
+  nop
+  b     bas_dbg_lb_loop
+  nop
+bas_dbg_lb_long:
+  la    $a0, basic_err_line_long
+  jal   bas_error
+  nop
+bas_dbg_lb_done:
+  sw    $zero, bas_dirty
+  lw    $s7, 0($sp)
+  lw    $s6, 4($sp)
+  lw    $s5, 8($sp)
+  lw    $s4, 12($sp)
+  lw    $ra, 16($sp)
+  addiu $sp, $sp, 20
+  jr    $ra
+  nop
+
+bas_dbg_reset:
+  addiu $sp, $sp, -4
+  sw    $ra, 0($sp)
+  jal   bas_clear_error
+  nop
+  jal   bas_clear_vars
+  nop
+  sw    $zero, bas_gosub_sp
+  sw    $zero, bas_for_sp
+  sw    $zero, bas_pc
+  sw    $zero, bas_column
+  sw    $zero, bas_broke
+  sw    $zero, bas_dbg_done
+  li    $t0, 1
+  sw    $t0, bas_running
+  lw    $ra, 0($sp)
+  addiu $sp, $sp, 4
+  jr    $ra
+  nop
+
+bas_dbg_step_one:
+  addiu $sp, $sp, -8
+  sw    $ra, 4($sp)
+  sw    $s7, 0($sp)
+  lw    $t0, bas_dbg_done
+  bne   $t0, $zero, bas_dbg_step_exit
+  nop
+  lw    $t0, bas_running
+  beq   $t0, $zero, bas_dbg_step_fin
+  nop
+  lw    $t0, bas_pc
+  lw    $t1, bas_count
+  slt   $t2, $t0, $t1
+  beq   $t2, $zero, bas_dbg_step_fin
+  nop
+  sw    $zero, bas_jumped
+  move  $s7, $t0
+  move  $a0, $s7
+  jal   bas_line_ptr
+  nop
+  move  $a0, $v0
+  jal   bas_exec
+  nop
+  lw    $t0, bas_err_msg
+  bne   $t0, $zero, bas_dbg_step_fin
+  nop
+  lw    $t0, bas_running
+  beq   $t0, $zero, bas_dbg_step_fin
+  nop
+  lw    $t0, bas_jumped
+  bne   $t0, $zero, bas_dbg_step_exit
+  nop
+  lw    $t0, bas_pc
+  addiu $t0, $t0, 1
+  sw    $t0, bas_pc
+  lw    $t1, bas_count
+  slt   $t2, $t0, $t1
+  bne   $t2, $zero, bas_dbg_step_exit
+  nop
+bas_dbg_step_fin:
+  li    $t0, 1
+  sw    $t0, bas_dbg_done
+  sw    $zero, bas_running
+bas_dbg_step_exit:
   lw    $s7, 0($sp)
   lw    $ra, 4($sp)
   addiu $sp, $sp, 8

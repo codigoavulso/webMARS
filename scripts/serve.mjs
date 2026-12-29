@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { lstat, open, stat, realpath } from "node:fs/promises";
 import { createServer } from "node:http";
-import { extname, resolve, sep, relative } from "node:path";
+import { basename, extname, resolve, sep, relative } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { BUILD_ID_PATTERN, BUILD_MANIFEST, isPublicReleasePath } from "./package-release.mjs";
@@ -29,10 +29,14 @@ const mimeTypes = new Map([
   [".c0", "text/plain; charset=utf-8"],
   [".css", "text/css; charset=utf-8"],
   [".gif", "image/gif"],
+  [".h", "text/plain; charset=utf-8"],
   [".html", "text/html; charset=utf-8"],
   [".ico", "image/x-icon"],
+  [".jpeg", "image/jpeg"],
+  [".jpg", "image/jpeg"],
   [".js", "text/javascript; charset=utf-8"],
   [".json", "application/json; charset=utf-8"],
+  [".ld", "text/plain; charset=utf-8"],
   [".md", "text/markdown; charset=utf-8"],
   [".mjs", "text/javascript; charset=utf-8"],
   [".pdf", "application/pdf"],
@@ -230,9 +234,13 @@ async function serveRequest(request, response, documentRoot) {
     if (response.destroyed) return;
     if (immutable) response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
     if (representation.encoding) response.setHeader("Content-Encoding", representation.encoding);
+    const lowerExt = extname(target).toLowerCase();
+    const baseName = basename(target);
+    const contentType = mimeTypes.get(lowerExt)
+      || (["Makefile", "Kconfig", "defconfig"].includes(baseName) ? "text/plain; charset=utf-8" : "application/octet-stream");
     const headers = {
       "Content-Length": representation.fileStats.size,
-      "Content-Type": mimeTypes.get(extname(target).toLowerCase()) || "application/octet-stream"
+      "Content-Type": contentType
     };
     if (request.method === "HEAD") {
       response.writeHead(200, headers);

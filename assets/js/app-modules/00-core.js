@@ -13,6 +13,11 @@ const DEFAULT_SETTINGS = {
   popupSyscallInput: true,
   programArguments: false,
   programArgumentsLine: "",
+  systemMode: false,
+  cop0TimerEnabled: false,
+  mmuEnabled: false,
+  privilegeSeparation: false,
+  systemDevicesEnabled: false,
   maxMessageCharacters: 200000,
   maxErrors: 200,
   maxBacksteps: 100,
@@ -536,6 +541,7 @@ function storageHexToBytes(text) {
 const coreModules = (typeof window !== "undefined" ? window : globalThis).WebMarsModules;
 const mipsHistory = coreModules?.mipsHistory;
 const mipsSyscalls = coreModules?.mipsSyscalls;
+const mipsSystem = coreModules?.mipsSystem;
 const { STDIN_FD, STDOUT_FD, STDERR_FD, FILE_OPEN_RDONLY, FILE_OPEN_WRONLY, SYSCALL_MAX_FILES } = mipsSyscalls;
 if (typeof coreModules?.coreStore?.createStore !== "function") {
   throw new Error("[mars-web] coreStore module was not loaded before core runtime.");
@@ -890,37 +896,53 @@ const MANUAL_PSEUDO_EXPANSION_OPS = new Set([
 ]);
 
 const EXCEPTION_CODES = {
+  TLB_MOD: 1,
+  TLB_LOAD: 2,
+  TLB_STORE: 3,
   ADDRESS_LOAD: 4,
   ADDRESS_STORE: 5,
   SYSCALL: 8,
   BREAKPOINT: 9,
   RESERVED: 10,
+  COPROCESSOR_UNUSABLE: 11,
   OVERFLOW: 12,
   TRAP: 13,
   DIVIDE_BY_ZERO: 15
 };
 
 const EXCEPTION_GROUPS = {
+  [EXCEPTION_CODES.TLB_MOD]: "tlb",
+  [EXCEPTION_CODES.TLB_LOAD]: "tlb",
+  [EXCEPTION_CODES.TLB_STORE]: "tlb",
   [EXCEPTION_CODES.ADDRESS_LOAD]: "address",
   [EXCEPTION_CODES.ADDRESS_STORE]: "address",
   [EXCEPTION_CODES.SYSCALL]: "syscall",
   [EXCEPTION_CODES.BREAKPOINT]: "trap",
   [EXCEPTION_CODES.RESERVED]: "instruction",
+  [EXCEPTION_CODES.COPROCESSOR_UNUSABLE]: "instruction",
   [EXCEPTION_CODES.OVERFLOW]: "arithmetic",
   [EXCEPTION_CODES.TRAP]: "trap",
   [EXCEPTION_CODES.DIVIDE_BY_ZERO]: "arithmetic"
 };
 
 const EXCEPTION_DETAILS = {
+  [EXCEPTION_CODES.TLB_MOD]: "run_tlb_modified",
+  [EXCEPTION_CODES.TLB_LOAD]: "run_tlb_load",
+  [EXCEPTION_CODES.TLB_STORE]: "run_tlb_store",
   [EXCEPTION_CODES.ADDRESS_LOAD]: "run_memory_read",
   [EXCEPTION_CODES.ADDRESS_STORE]: "run_memory_write",
   [EXCEPTION_CODES.SYSCALL]: "run_syscall",
   [EXCEPTION_CODES.BREAKPOINT]: "run_break_instruction",
   [EXCEPTION_CODES.RESERVED]: "run_reserved_instruction",
+  [EXCEPTION_CODES.COPROCESSOR_UNUSABLE]: "run_coprocessor_unusable",
   [EXCEPTION_CODES.OVERFLOW]: "run_overflow",
   [EXCEPTION_CODES.TRAP]: "run_trap",
   [EXCEPTION_CODES.DIVIDE_BY_ZERO]: "run_divide_by_zero"
 };
+
+const PRIVILEGED_SYSTEM_OPCODES = new Set([
+  "mfc0", "mtc0", "eret", "tlbr", "tlbwi", "tlbwr", "tlbp", "wait", "di", "ei"
+]);
 
 // Shared opcode groups used by the interpreter's per-instruction dispatch.
 // Keeping these sets outside executeInstruction avoids allocating fresh arrays
@@ -963,6 +985,7 @@ const MAX_PREPROCESS_TEXT_UNITS = 16 * 1024 * 1024;
 const MAX_INCLUDE_DEPTH = 64;
 
 const COP0_REGISTERS = {
+  ...(mipsSystem?.SYSTEM_COP0_REGISTERS || {}),
   vaddr: 8,
   badvaddr: 8,
   status: 12,
@@ -1044,6 +1067,9 @@ class CapturedMachineState {
     // history and clone only if finalization observes a replacement.
     this.bitmapMmioConfig = engine.bitmapMmioConfig;
     this.pendingExternalInterrupt = engine.pendingExternalInterrupt | 0;
+    this.systemUndo = (captureMemory && engine.system?.isAnyActive?.())
+      ? engine.system.captureUndo()
+      : null;
     this.estimatedBytes = 128;
     // Inline 1st GPR undo slot avoids allocating an array on most instructions.
     this.r0i = -1;
@@ -1681,6 +1707,75 @@ const COMPILED_FLAG_DELAY_SLOT = 1;
 const COMPILED_FLAG_ABS_ADDR = 2;
 const COMPILED_FLAG_VALID = 4;
 
+// Compact typed-array decoded instruction table for fast System Mode (ELF) execution.
+// Preserves full MIPS32 delay-slot semantics, kseg0/kseg1 direct mapping, and MMIO/TLB fallbacks.
+function buildSystemCompiledTable(textRows) {
+  if (!Array.isArray(textRows) || textRows.length === 0) return null;
+  let minAddr = 0xffffffff;
+  let maxAddr = 0;
+  let countValid = 0;
+  for (let i = 0; i < textRows.length; i += 1) {
+    const addr = textRows[i].address >>> 0;
+    if ((addr & 3) !== 0) continue;
+    if (addr < minAddr) minAddr = addr;
+    if (addr > maxAddr) maxAddr = addr;
+    countValid += 1;
+  }
+  if (countValid === 0 || maxAddr < minAddr) return null;
+  const count = ((maxAddr - minAddr) >>> 2) + 1;
+  if (count <= 0 || count > MAX_COMPILED_TEXT_WORDS) return null;
+
+  const words = new Uint32Array(count);
+  const ops = new Uint8Array(count);
+  const rs = new Uint8Array(count);
+  const rt = new Uint8Array(count);
+  const rd = new Uint8Array(count);
+  const shamt = new Uint8Array(count);
+  const funct = new Uint8Array(count);
+  const simm = new Int32Array(count);
+  const uimm = new Uint32Array(count);
+  const valid = new Uint8Array(count);
+
+  for (let i = 0; i < textRows.length; i += 1) {
+    const row = textRows[i];
+    const addr = row.address >>> 0;
+    if (addr < minAddr || addr > maxAddr || (addr & 3) !== 0) continue;
+    const rawHex = row.machineCodeHex;
+    const word = (typeof rawHex === "string" ? (Number.parseInt(rawHex, 16) >>> 0) : (row.machineCodeWord >>> 0));
+    const idx = (addr - minAddr) >>> 2;
+    words[idx] = word;
+    ops[idx] = (word >>> 26) & 0x3f;
+    rs[idx] = (word >>> 21) & 0x1f;
+    rt[idx] = (word >>> 16) & 0x1f;
+    rd[idx] = (word >>> 11) & 0x1f;
+    shamt[idx] = (word >>> 6) & 0x1f;
+    funct[idx] = word & 0x3f;
+    const imm16 = word & 0xffff;
+    uimm[idx] = imm16;
+    simm[idx] = (imm16 << 16) >> 16;
+    valid[idx] = 1;
+  }
+
+  const physBase = (minAddr >= 0x80000000 && minAddr < 0xc0000000) ? ((minAddr & 0x1fffffff) >>> 0) : minAddr;
+  const physEnd = (physBase + (count << 2)) >>> 0;
+  return {
+    base: minAddr >>> 0,
+    end: (minAddr + (count << 2)) >>> 0,
+    physBase,
+    physEnd,
+    words,
+    ops,
+    rs,
+    rt,
+    rd,
+    shamt,
+    funct,
+    simm,
+    uimm,
+    valid
+  };
+}
+
 function buildCompiledTextTable(entries, textBase) {
   if (!Array.isArray(entries) || entries.length === 0) return null;
   let minAddr = 0xffffffff;
@@ -1879,6 +1974,8 @@ class MarsEngine {
     this.memoryAccessObservers = new Set();
     this.memoryAccessObserverCount = 0;
     this.nextMemoryObserverGeneration = 0;
+    this._memObsMin = 0xffffffff;
+    this._memObsMax = 0;
     this.instructionObservers = new Set();
     this.instructionObserverCount = 0;
     this.instructionObserverGenerations = new WeakMap();
@@ -1902,10 +1999,49 @@ class MarsEngine {
   }
 
   setSettings(settings = {}) {
+    const prevAny = Boolean(this.system?.isAnyActive?.());
+    const prevPriv = Boolean(this.system?.isPrivilegeActive?.());
     this.settings = { ...this.settings, ...(settings && typeof settings === "object" ? settings : {}) };
     this.backstepHistoryPolicy = null;
     this.trimExecutionHistory();
+    const nextAny = Boolean(this.system?.isAnyActive?.());
+    const nextPriv = Boolean(this.system?.isPrivilegeActive?.());
+    if (this.system && (prevAny !== nextAny || prevPriv !== nextPriv)) {
+      if (nextAny && !prevAny) {
+        this.system.reset();
+        if (nextPriv && (this.cop0Registers[COP0_REGISTERS.status] | 0) === COP0_DEFAULT_STATUS) {
+          this.cop0Registers[COP0_REGISTERS.status] = 0x0000ff01;
+        }
+      } else if (!nextAny && prevAny) {
+        this.system.reset();
+        this.cop0Registers[COP0_REGISTERS.status] = COP0_DEFAULT_STATUS;
+      }
+      if (this.program?.textRows?.length) {
+        this.program.physicalTextRowByAddress = this.system.isMmuActive()
+          ? new Map(this.program.textRows.map((row) => [
+              ((row.address >>> 0) >= 0x80000000 && (row.address >>> 0) < 0xc0000000)
+                ? ((row.address & 0x1fffffff) >>> 0)
+                : (row.address >>> 0),
+              row
+            ]))
+          : null;
+      }
+    }
     return { ...this.settings };
+  }
+
+  recomputeMemoryObserverBounds() {
+    let min = 0xffffffff;
+    let max = 0;
+    this.memoryAccessObservers.forEach((entry) => {
+      if (!entry) return;
+      const s = entry.start >>> 0;
+      const e = entry.end >>> 0;
+      if (s < min) min = s;
+      if (e > max) max = e;
+    });
+    this._memObsMin = min;
+    this._memObsMax = max;
   }
 
   registerMemoryObserver(observer = {}) {
@@ -1921,9 +2057,12 @@ class MarsEngine {
     };
     this.memoryAccessObservers.add(entry);
     this.memoryAccessObserverCount += 1;
+    if (entry.start < this._memObsMin) this._memObsMin = entry.start;
+    if (entry.end > this._memObsMax) this._memObsMax = entry.end;
     return () => {
       if (this.memoryAccessObservers.delete(entry)) {
         this.memoryAccessObserverCount -= 1;
+        this.recomputeMemoryObserverBounds();
       }
     };
   }
@@ -2460,6 +2599,12 @@ class MarsEngine {
     // Coprocessor state
     this.cop0Registers = new Int32Array(32);
     this.cop0Registers[COP0_REGISTERS.status] = COP0_DEFAULT_STATUS;
+    this.system = mipsSystem
+      ? mipsSystem.createMipsSystem(this, { toHex, translateText })
+      : null;
+    if (this.system && this._systemUartHooks) {
+      this.system.attachUart(this._systemUartHooks);
+    }
     this.cop1Registers = new Int32Array(32);
     this._cop1Float32 = IS_LITTLE_ENDIAN ? new Float32Array(this.cop1Registers.buffer, this.cop1Registers.byteOffset, 32) : null;
     this._cop1Float64 = (IS_LITTLE_ENDIAN && (this.cop1Registers.byteOffset & 7) === 0)
@@ -2472,12 +2617,27 @@ class MarsEngine {
     this.memoryWords = new Map();
     this._memPages = new Map();
     this._dirtyMemPages = [];
+    this._fbDirtySeq = 0;
+    this._fbDirtyMin = 0xffffffff;
+    this._fbDirtyMax = 0;
+    this._fbMirror = null;
+    this._fbMirrorBase = 0;
+    this._fbMirrorCols = 0;
+    this._fbMirrorRows = 0;
+    this._fbMirrorSpan = 0;
+    this._fbDirtyRows = null;
+    this._fbDirtyHasRows = false;
     this.zeroTextWords = new Set();
     this.reservedHeapMappedBytes = 0;
     this.breakpoints = new Set();
     this.breakpointsEnabled = true;
     this.decodedInstructionCache = new Map();
     this.compiledText = null;
+    this.systemCompiled = null;
+    this._fbMirror = null;
+    this._fbDirtyRows = null;
+    this._fbDirtyHasRows = false;
+    this._fbMirrorSpan = 0;
     this._tracedScratchState = null;
     this._regHexValues = new Int32Array(35);
     this._regHexStrings = new Array(35).fill("0x00000000");
@@ -2495,6 +2655,13 @@ class MarsEngine {
     this.lastMemoryWriteAddress = null;
     this.bitmapMmioConfig = null;
     this.pendingExternalInterrupt = 0;
+    this._perfInstructions = 0;
+    this._perfCompiledSteps = 0;
+    this._perfMemReads = 0;
+    this._perfMemWrites = 0;
+    this._perfBytesRead = 0;
+    this._perfBytesWritten = 0;
+    this._perfSyscalls = 0;
 
     this.openFiles = this.createStdioOpenFileTable();
     this.virtualFileSystem = this.cloneVirtualFileSystemMap(this.persistentVirtualFileSystem);
@@ -2545,6 +2712,10 @@ class MarsEngine {
     const command = value >>> 0;
     if (command === BITMAP_MMIO_PROTOCOL.commandClear) {
       this.bitmapMmioConfig = null;
+      this._fbMirror = null;
+      this._fbDirtyRows = null;
+      this._fbDirtyHasRows = false;
+      this._fbMirrorSpan = 0;
       return;
     }
     if (command !== BITMAP_MMIO_PROTOCOL.commandApply) return;
@@ -2560,7 +2731,13 @@ class MarsEngine {
       unitHeight: this.readRawWord(addresses.unitHeight),
       baseAddress: this.readRawWord(addresses.framebuffer)
     }, this.memoryMap);
-    if (config) this.bitmapMmioConfig = config;
+    if (config) {
+      this.bitmapMmioConfig = config;
+      this._fbMirror = null;
+      this._fbDirtyRows = null;
+      this._fbDirtyHasRows = false;
+      this._fbMirrorSpan = 0;
+    }
   }
 
   applyUndoPairs(target, pairs) {
@@ -2904,6 +3081,9 @@ class MarsEngine {
     if (state.fc !== undefined) this.fpuControlStatus = clamp32(state.fc);
     if (state.hp !== undefined) this.heapPointer = state.hp >>> 0;
     if (state.xi !== undefined) this.pendingExternalInterrupt = state.xi | 0;
+    if (state.systemUndo && this.system) {
+      this.system.restoreUndo(state.systemUndo);
+    }
     this.activeHistoryJournal = null;
     this.activeRuntimeMemoryAccesses = null;
 
@@ -3055,6 +3235,12 @@ class MarsEngine {
     this.breakpointResumeAddress = null;
     this.lastMemoryWriteAddress = snapshot.lastMemoryWriteAddress == null ? null : (snapshot.lastMemoryWriteAddress >>> 0);
     this.pendingExternalInterrupt = state.pendingExternalInterrupt & EXTERNAL_INTERRUPT_CAUSE_MASK;
+    if (this.system) {
+      this.system.reset();
+      if (snapshot.systemState && typeof snapshot.systemState === "object") {
+        if (!this.system.importState(snapshot.systemState)) return false;
+      }
+    }
     this.bitmapMmioConfig = bitmapMmioConfig;
     const registerCount = USER_REGISTER_NAMES.length + EXTRA_REGISTER_NAMES.length;
     this.registers = mipsRuntimeState.registerBank(snapshot.registers, registerCount);
@@ -3080,6 +3266,11 @@ class MarsEngine {
 
     this.executionHistory = new mipsHistory.ExecutionHistory();
     this.compiledText = null;
+    this.systemCompiled = null;
+    this._fbMirror = null;
+    this._fbDirtyRows = null;
+    this._fbDirtyHasRows = false;
+    this._fbMirrorSpan = 0;
     this._tracedScratchState = null;
     this._regHexValues = new Int32Array(35);
     this._regHexStrings = new Array(35).fill("0x00000000");
@@ -3095,7 +3286,22 @@ class MarsEngine {
     this.lastProgramArguments = resources.lastProgramArguments;
     this.imageHandles = resources.imageHandles;
     this.nextImageHandleId = resources.nextImageHandleId;
-    if (resources.program) this.program = resources.program;
+    if (resources.program) {
+      this.program = resources.program;
+      if (!this.program.sortedLabels && this.program.labels instanceof Map) {
+        this.program.sortedLabels = [...this.program.labels.entries()]
+          .map(([label, address]) => ({ label, address, addressHex: toHex(address) }))
+          .sort((a, b) => a.address - b.address);
+      }
+      if (this.system?.isMmuActive?.() && Array.isArray(this.program.textRows)) {
+        this.program.physicalTextRowByAddress = new Map(this.program.textRows.map((row) => [
+          ((row.address >>> 0) >= 0x80000000 && (row.address >>> 0) < 0xc0000000)
+            ? ((row.address & 0x1fffffff) >>> 0)
+            : (row.address >>> 0),
+          row
+        ]));
+      }
+    }
 
     if (!state.preserveBreakpoints && Array.isArray(snapshot.breakpoints)) {
       this.breakpoints = new Set(
@@ -3116,9 +3322,15 @@ class MarsEngine {
   }
 
   getReferenceInstructionCandidates(opcode) {
+    const key = String(opcode ?? "").toLowerCase();
     const index = getReferenceBasicInstructionsIndex();
-    if (!(index instanceof Map)) return [];
-    return index.get(String(opcode ?? "").toLowerCase()) ?? [];
+    const base = (index instanceof Map ? index.get(key) : null) ?? [];
+    if (this.settings?.strictMarsCompatibility === true || !mipsSystem?.SYSTEM_INSTRUCTION_CANDIDATES) {
+      return base;
+    }
+    const extra = mipsSystem.SYSTEM_INSTRUCTION_CANDIDATES[key];
+    if (!extra) return base;
+    return base.length ? base.concat(extra) : extra;
   }
 
   chooseReferenceInstructionExample(opcode, operandCount = 0) {
@@ -3357,7 +3569,16 @@ class MarsEngine {
       return reportType(index);
     };
 
-    if (["nop", "syscall", "eret"].includes(opcode)) return true;
+    if (["nop", "syscall", "eret", "tlbr", "tlbwi", "tlbwr", "tlbp", "wait"].includes(opcode)) return true;
+    if (opcode === "sync") {
+      return operandCount === 0 || expectImmediate(1, { min: 0, max: 31 });
+    }
+    if (opcode === "di" || opcode === "ei") {
+      return operandCount === 0 || expectRegister(1);
+    }
+    if (opcode === "rdhwr") {
+      return expectRegister(1) && (reg(2) !== null || expectImmediate(2, { min: 0, max: 31 }));
+    }
     if (opcode === "break") {
       return operandCount === 0 || expectImmediate(1, { min: 0, max: 0xfffff });
     }
@@ -3372,7 +3593,9 @@ class MarsEngine {
     if (["sllv", "srlv", "srav"].includes(opcode)) return expectRegister(1) && expectRegister(2) && expectRegister(3);
     if (["mult", "multu", "div", "divu", "madd", "maddu", "msub", "msubu"].includes(opcode)) return expectRegister(1) && expectRegister(2);
     if (["mfhi", "mflo", "mthi", "mtlo"].includes(opcode)) return expectRegister(1);
-    if (["mfc0", "mtc0"].includes(opcode)) return expectRegister(1) && expectCop0Register(2);
+    if (["mfc0", "mtc0"].includes(opcode)) {
+      return expectRegister(1) && expectCop0Register(2) && (operandCount === 2 || expectImmediate(3, { min: 0, max: 7 }));
+    }
     if (["mfc1", "mtc1"].includes(opcode)) return expectRegister(1) && expectFloatRegister(2);
     if (["cfc1", "ctc1"].includes(opcode)) return expectRegister(1) && expectCop1ControlRegister(2);
     if (["lw", "sw", "lb", "lbu", "sb", "lh", "lhu", "sh", "ll", "sc", "lwl", "lwr", "swl", "swr"].includes(opcode)) return expectRegister(1) && expectMemory(2);
@@ -3514,6 +3737,25 @@ class MarsEngine {
     if (opcode === "syscall") return markDelegate("syscall");
 
     if (opcode === "eret") return entry;
+    if (["tlbr", "tlbwi", "tlbwr", "tlbp", "wait"].includes(opcode)) return entry;
+    if (opcode === "sync") {
+      const stype = tokens.length >= 2 ? imm(1) : 0;
+      entry.immediate = Number.isFinite(stype) ? (stype & 0x1f) : 0;
+      return entry;
+    }
+    if (opcode === "di" || opcode === "ei") {
+      entry.rt = tokens.length >= 2 ? reg(1) : 0;
+      return entry.rt === null ? markDelegate() : entry;
+    }
+    if (opcode === "rdhwr") {
+      entry.rt = reg(1);
+      const namedReg = tokens[2] ? reg(2) : null;
+      const hwNum = namedReg !== null
+        ? namedReg
+        : (tokens[2] ? (normalizeRegisterToken(tokens[2]).match(/^\d+$/) ? Number.parseInt(normalizeRegisterToken(tokens[2]), 10) : imm(2)) : Number.NaN);
+      entry.rd = Number.isFinite(hwNum) ? (hwNum & 0x1f) : null;
+      return (entry.rt === null || entry.rd === null) ? markDelegate() : entry;
+    }
 
     if (opcode === "break") {
       const code = tokens.length >= 2 ? imm(1) : 0;
@@ -3593,6 +3835,7 @@ class MarsEngine {
     if (["mfc0", "mtc0"].includes(opcode)) {
       entry.rt = reg(1);
       entry.rd = cop0(2);
+      entry.sel = tokens.length >= 4 ? ((imm(3) | 0) & 0x7) : 0;
       return (entry.rt === null || entry.rd === null) ? markDelegate() : entry;
     }
 
@@ -4098,7 +4341,7 @@ class MarsEngine {
   }
 
   assertWritableAddress(address, byteLength = 1) {
-    if (this.settings.selfModifyingCode) return;
+    if (this.settings.selfModifyingCode || this.system?.isMmuActive?.()) return;
     const size = normalizeMemoryRangeLength(byteLength);
     if (size > 1) {
       const firstTextAddress = findFirstTextAddressInRange(this.memoryMap, address, size);
@@ -4638,6 +4881,13 @@ class MarsEngine {
     entries.forEach(([entryAddress, value]) => this.setByteRaw(entryAddress, value));
     const dirtyWords = new Set(entries.map(([entryAddress]) => entryAddress & ~0x3));
     dirtyWords.forEach((baseAddress) => this.syncWordCache(baseAddress));
+    if (this.system?.isMmuActive?.() && addr >= 0x80000000 && addr < 0xc0000000) {
+      const physAddr = (addr & 0x1fffffff) >>> 0;
+      const physEntries = bytes.map((value, index) => [((physAddr + index) >>> 0), value]);
+      physEntries.forEach(([entryAddress, value]) => this.setByteRaw(entryAddress, value));
+      const physDirty = new Set(physEntries.map(([entryAddress]) => entryAddress & ~0x3));
+      physDirty.forEach((baseAddress) => this.syncWordCache(baseAddress));
+    }
   }
 
   writeAssemblyInstructionWord(address, value) {
@@ -4661,6 +4911,35 @@ class MarsEngine {
     const cachedWord = word | 0;
     if (cachedWord === 0) this.memoryWords.delete(addr);
     else this.memoryWords.set(addr, cachedWord);
+    if (this.system?.isMmuActive?.() && addr >= 0x80000000 && addr < 0xc0000000) {
+      const physAddr = (addr & 0x1fffffff) >>> 0;
+      this.setByteRaw(physAddr, word & 0xff);
+      this.setByteRaw(physAddr + 1, (word >>> 8) & 0xff);
+      this.setByteRaw(physAddr + 2, (word >>> 16) & 0xff);
+      this.setByteRaw(physAddr + 3, (word >>> 24) & 0xff);
+      if (cachedWord === 0) this.memoryWords.delete(physAddr);
+      else this.memoryWords.set(physAddr, cachedWord);
+    }
+  }
+
+  readPhysicalByte(address) {
+    return this.getByte(address >>> 0) & 0xff;
+  }
+
+  writePhysicalByte(address, value) {
+    const addr = address >>> 0;
+    const byteValue = value & 0xff;
+    const wordAddress = (addr & ~0x3) >>> 0;
+    if (this.memoryBytes.has(addr) === false && byteValue !== 0) {
+      this.ensureMemoryWriteCapacity(addr, 1);
+    }
+    if (this.activeHistoryJournal || this.activeSyscallJournal) this.recordMemoryChange(addr, byteValue);
+    this.setByteRaw(addr, byteValue);
+    this.syncWordCache(wordAddress);
+    if (this.zeroTextWords.has(wordAddress)) this.zeroTextWords.delete(wordAddress);
+    if (this.llReservationAddress != null && ((this.llReservationAddress >>> 0) & ~0x3) === wordAddress) {
+      this.llReservationAddress = null;
+    }
   }
 
   setByteRaw(address, value) {
@@ -4807,10 +5086,23 @@ class MarsEngine {
   }
 
   readByte(address, signed = true) {
-    const addr = address >>> 0;
+    let addr = address >>> 0;
+    if (this.system?.isMemoryHookActive?.()) {
+      const tx = this.system.translateAddress(addr, "read");
+      if (!tx.ok) throw new mipsSystem.MarsSystemException(tx.code, tx.message, tx.badVaddr, tx.refill, tx.detail);
+      if (tx.isMmio && this.system.handlesMmioAddress(tx.paddr)) {
+        const raw = this.system.readMmio(tx.paddr, 1) & 0xff;
+        this._perfMemReads += 1;
+        this._perfBytesRead += 1;
+        return signed ? ((raw << 24) >> 24) : raw;
+      }
+      addr = tx.paddr;
+    }
     this.assertAddressInStrictMemoryModel(addr, 1, "read");
     const value = this.getByte(addr);
     const result = signed ? ((value << 24) >> 24) : value;
+    this._perfMemReads += 1;
+    this._perfBytesRead += 1;
     if (this.activeRuntimeMemoryAccesses !== null || this.memoryAccessObservers.size > 0) {
       this.notifyMemoryObservers("read", addr, 1, result);
     }
@@ -4818,8 +5110,21 @@ class MarsEngine {
   }
 
   writeByte(address, value) {
-    const addr = address >>> 0;
+    let addr = address >>> 0;
+    if (this.system?.isMemoryHookActive?.()) {
+      const tx = this.system.translateAddress(addr, "write");
+      if (!tx.ok) throw new mipsSystem.MarsSystemException(tx.code, tx.message, tx.badVaddr, tx.refill, tx.detail);
+      if (tx.isMmio && this.system.handlesMmioAddress(tx.paddr)) {
+        this.system.writeMmio(tx.paddr, 1, value & 0xff);
+        this._perfMemWrites += 1;
+        this._perfBytesWritten += 1;
+        return;
+      }
+      addr = tx.paddr;
+    }
     this.writeByteAtomic(addr, value);
+    this._perfMemWrites += 1;
+    this._perfBytesWritten += 1;
     if (this.activeRuntimeMemoryAccesses !== null || this.memoryAccessObservers.size > 0) {
       this.notifyMemoryObservers("write", addr, 1, value & 0xff);
     }
@@ -4858,7 +5163,18 @@ class MarsEngine {
   }
 
   readHalf(address, signed = true) {
-    const addr = address >>> 0;
+    let addr = address >>> 0;
+    if (this.system?.isMemoryHookActive?.()) {
+      const tx = this.system.translateAddress(addr, "read");
+      if (!tx.ok) throw new mipsSystem.MarsSystemException(tx.code, tx.message, tx.badVaddr, tx.refill, tx.detail);
+      if (tx.isMmio && this.system.handlesMmioAddress(tx.paddr)) {
+        const raw = this.system.readMmio(tx.paddr, 2) & 0xffff;
+        this._perfMemReads += 1;
+        this._perfBytesRead += 2;
+        return signed ? signExtend16(raw) : zeroExtend16(raw);
+      }
+      addr = tx.paddr;
+    }
     this.assertAddressInStrictMemoryModel(addr, 2, "read");
     if (addr % 2 !== 0) {
       throw new MarsMemoryAccessError(
@@ -4872,6 +5188,8 @@ class MarsEngine {
       ? ((this.getByte(addr) | (this.getByte(addr + 1) << 8)) & 0xffff)
       : ((cachedWord >>> ((addr & 0x2) << 3)) & 0xffff);
     const result = signed ? signExtend16(value) : zeroExtend16(value);
+    this._perfMemReads += 1;
+    this._perfBytesRead += 2;
     if (this.activeRuntimeMemoryAccesses !== null || this.memoryAccessObservers.size > 0) {
       this.notifyMemoryObservers("read", addr, 2, result);
     }
@@ -4879,8 +5197,21 @@ class MarsEngine {
   }
 
   writeHalf(address, value) {
-    const addr = address >>> 0;
+    let addr = address >>> 0;
+    if (this.system?.isMemoryHookActive?.()) {
+      const tx = this.system.translateAddress(addr, "write");
+      if (!tx.ok) throw new mipsSystem.MarsSystemException(tx.code, tx.message, tx.badVaddr, tx.refill, tx.detail);
+      if (tx.isMmio && this.system.handlesMmioAddress(tx.paddr)) {
+        this.system.writeMmio(tx.paddr, 2, value & 0xffff);
+        this._perfMemWrites += 1;
+        this._perfBytesWritten += 2;
+        return;
+      }
+      addr = tx.paddr;
+    }
     const numeric = this.writeHalfAtomic(addr, value);
+    this._perfMemWrites += 1;
+    this._perfBytesWritten += 2;
     if (this.activeRuntimeMemoryAccesses !== null || this.memoryAccessObservers.size > 0) {
       this.notifyMemoryObservers("write", addr, 2, numeric);
     }
@@ -4941,7 +5272,18 @@ class MarsEngine {
   }
 
   readWord(address) {
-    const addr = address >>> 0;
+    let addr = address >>> 0;
+    if (this.system?.isMemoryHookActive?.()) {
+      const tx = this.system.translateAddress(addr, "read");
+      if (!tx.ok) throw new mipsSystem.MarsSystemException(tx.code, tx.message, tx.badVaddr, tx.refill, tx.detail);
+      if (tx.isMmio && this.system.handlesMmioAddress(tx.paddr)) {
+        const result = this.system.readMmio(tx.paddr, 4) | 0;
+        this._perfMemReads += 1;
+        this._perfBytesRead += 4;
+        return result;
+      }
+      addr = tx.paddr;
+    }
     this.assertAddressInStrictMemoryModel(addr, 4, "read");
     if (addr % 4 !== 0) {
       throw new MarsMemoryAccessError(
@@ -4953,6 +5295,8 @@ class MarsEngine {
     // The word cache is sparse but complete for nonzero aligned words; a miss
     // therefore represents four zero bytes without consulting the byte map.
     const result = this.memoryWords.get(addr) ?? 0;
+    this._perfMemReads += 1;
+    this._perfBytesRead += 4;
     if (this.activeRuntimeMemoryAccesses !== null || this.memoryAccessObservers.size > 0) {
       this.notifyMemoryObservers("read", addr, 4, result);
     }
@@ -5017,8 +5361,22 @@ class MarsEngine {
   }
 
   writeWord(address, value) {
-    const addr = address >>> 0;
+    let addr = address >>> 0;
+    if (this.system?.isMemoryHookActive?.()) {
+      const tx = this.system.translateAddress(addr, "write");
+      if (!tx.ok) throw new mipsSystem.MarsSystemException(tx.code, tx.message, tx.badVaddr, tx.refill, tx.detail);
+      if (tx.isMmio && this.system.handlesMmioAddress(tx.paddr)) {
+        this.system.writeMmio(tx.paddr, 4, value | 0);
+        this._perfMemWrites += 1;
+        this._perfBytesWritten += 4;
+        return;
+      }
+      addr = tx.paddr;
+    }
     const numeric = this.writeWordAtomic(addr, value);
+    this._perfMemWrites += 1;
+    this._perfBytesWritten += 4;
+    this.markFramebufferDirty(addr, 4);
     this.handleBitmapMmioCommandWrite(addr, numeric);
     if (this.activeRuntimeMemoryAccesses !== null || this.memoryAccessObservers.size > 0) {
       this.notifyMemoryObservers("write", addr, 4, numeric | 0);
@@ -5064,6 +5422,16 @@ class MarsEngine {
     }
     const low = lowWord >>> 0;
     const high = highWord >>> 0;
+    if (this.system?.isMemoryHookActive?.()) {
+      // Translate & verify both words atomically before mutating memory
+      const tx0 = this.system.translateAddress(addr, "write");
+      if (!tx0.ok) throw tx0.exception;
+      const tx1 = this.system.translateAddress((addr + 4) >>> 0, "write");
+      if (!tx1.ok) throw tx1.exception;
+      this.writeWord(addr, low | 0);
+      this.writeWord((addr + 4) >>> 0, high | 0);
+      return;
+    }
     this.writeBytesAtomic(addr, [
       low & 0xff,
       (low >>> 8) & 0xff,
@@ -5232,7 +5600,9 @@ class MarsEngine {
       this.cop0Registers[COP0_REGISTERS.status] | COP0_STATUS_EXCEPTION_LEVEL
     );
 
-    const handlerAddress = (this.memoryMap.exceptionHandlerAddress ?? EXCEPTION_HANDLER_ADDRESS) >>> 0;
+    const handlerAddress = (this.system?.isMmuActive?.()
+      ? this.system.getExceptionVector(0, false, false)
+      : (this.memoryMap.exceptionHandlerAddress ?? EXCEPTION_HANDLER_ADDRESS)) >>> 0;
     const message = translateText("External interrupt {cause}.", { cause: toHex(value) });
     if (this.hasInstructionAt(handlerAddress)) {
       return { nextPc: handlerAddress, message, exception: true, interrupt: true, faultGroup: "interrupt", faultDetail: "run_interrupt" };
@@ -5260,7 +5630,9 @@ class MarsEngine {
       this.cop0Registers[COP0_REGISTERS.status] | (1 << 1)
     );
 
-    const handlerAddress = (this.memoryMap.exceptionHandlerAddress ?? EXCEPTION_HANDLER_ADDRESS) >>> 0;
+    const handlerAddress = (this.system?.isMmuActive?.()
+      ? this.system.getExceptionVector(code, false, exceptionLevelActive)
+      : (this.memoryMap.exceptionHandlerAddress ?? EXCEPTION_HANDLER_ADDRESS)) >>> 0;
     if (this.hasInstructionAt(handlerAddress)) {
       return {
         nextPc: handlerAddress,
@@ -5279,6 +5651,249 @@ class MarsEngine {
       faultGroup,
       faultDetail,
       exceptionContextCaptured: !exceptionLevelActive
+    };
+  }
+
+  raiseSystemException(err) {
+    this.llReservationAddress = null;
+    const code = (err?.exceptionCode ?? err?.code ?? EXCEPTION_CODES.RESERVED) | 0;
+    const badAddress = Number.isFinite(err?.badAddress) ? (err.badAddress >>> 0)
+      : (Number.isFinite(err?.badVaddr) ? (err.badVaddr >>> 0) : null);
+    const refill = err?.refill === true;
+    const faultGroup = EXCEPTION_GROUPS[code] ?? "other";
+    const faultDetail = err?.detail ?? EXCEPTION_DETAILS[code] ?? "run_other";
+    const exceptionLevelActive = (this.cop0Registers[COP0_REGISTERS.status] & (1 << 1)) !== 0;
+    const preserved = this.cop0Registers[COP0_REGISTERS.cause]
+      & (exceptionLevelActive ? 0xffffff83 : 0x7fffff83);
+    this.setCop0Value(COP0_REGISTERS.cause, preserved | ((code & 0x1f) << 2));
+    if (badAddress !== null) {
+      if (
+        code === EXCEPTION_CODES.TLB_MOD
+        || code === EXCEPTION_CODES.TLB_LOAD
+        || code === EXCEPTION_CODES.TLB_STORE
+      ) {
+        this.system?.updateTlbExceptionRegs?.(badAddress);
+      } else {
+        this.setCop0Value(COP0_REGISTERS.vaddr, badAddress | 0);
+      }
+    }
+    if (!exceptionLevelActive) {
+      this.setCop0Value(COP0_REGISTERS.epc, this.pc);
+    }
+    this.setCop0Value(
+      COP0_REGISTERS.status,
+      this.cop0Registers[COP0_REGISTERS.status] | (1 << 1)
+    );
+    const handlerAddress = this.system?.getExceptionVector
+      ? this.system.getExceptionVector(code, refill, exceptionLevelActive)
+      : ((this.memoryMap.exceptionHandlerAddress ?? EXCEPTION_HANDLER_ADDRESS) >>> 0);
+    if (this.hasInstructionAt(handlerAddress)) {
+      return {
+        nextPc: handlerAddress,
+        message: err?.message ?? translateText("exception {code}", { code }),
+        exception: true,
+        faultGroup,
+        faultDetail,
+        exceptionContextCaptured: !exceptionLevelActive
+      };
+    }
+    return {
+      halt: true,
+      message: err?.message ?? translateText("exception {code}", { code }),
+      exception: true,
+      faultGroup,
+      faultDetail,
+      exceptionContextCaptured: !exceptionLevelActive
+    };
+  }
+
+  attachSystemUart(hooks) {
+    this._systemUartHooks = hooks && typeof hooks === "object" ? hooks : null;
+    this.system?.attachUart?.(this._systemUartHooks);
+  }
+
+  injectSystemUartRx(data) {
+    this.system?.injectUartRx?.(data);
+  }
+
+  readSystemUartTx() {
+    return this.system?.readUartTx?.() ?? new Uint8Array(0);
+  }
+
+  injectSystemMouseEvent(event) {
+    this.system?.injectMouseEvent?.(event);
+  }
+
+  attachBlockDiskImage(bytes, options = {}) {
+    this.system?.attachDiskImage?.(bytes, options);
+  }
+
+  exportBlockDiskImage() {
+    return this.system?.exportDiskImage?.() ?? new Uint8Array(0);
+  }
+
+  getSystemStateSummary() {
+    return this.system?.getSummary?.() ?? null;
+  }
+
+  loadElf(rawBytes, options = {}) {
+    const bytes = rawBytes instanceof Uint8Array
+      ? rawBytes
+      : (rawBytes instanceof ArrayBuffer ? new Uint8Array(rawBytes) : Uint8Array.from(rawBytes || []));
+    if (bytes.length < 52 || bytes[0] !== 0x7f || bytes[1] !== 0x45 || bytes[2] !== 0x4c || bytes[3] !== 0x46) {
+      return { ok: false, errors: [{ message: "Invalid ELF32 header magic." }] };
+    }
+    if (bytes[4] !== 1 || bytes[5] !== 1) {
+      return { ok: false, errors: [{ message: "Only ELF32 little-endian binaries are supported." }] };
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const eType = view.getUint16(16, true);
+    const eMachine = view.getUint16(18, true);
+    if (eType !== 2) {
+      return { ok: false, errors: [{ message: `ELF e_type=${eType} is not executable (expected ET_EXEC=2).` }] };
+    }
+    if (eMachine !== 8) {
+      return { ok: false, errors: [{ message: `ELF e_machine=${eMachine} is not MIPS (expected EM_MIPS=8).` }] };
+    }
+    const eEntry = view.getUint32(24, true);
+    const ePhoff = view.getUint32(28, true);
+    const eShoff = view.getUint32(32, true);
+    const ePhentsize = view.getUint16(42, true);
+    const ePhnum = view.getUint16(44, true);
+    const eShentsize = view.getUint16(46, true);
+    const eShnum = view.getUint16(48, true);
+
+    if (ePhnum > 0 && ePhentsize < 32) {
+      return { ok: false, errors: [{ message: `Invalid ELF32 program header entry size: ${ePhentsize}.` }] };
+    }
+    if (eShnum > 0 && eShentsize < 40) {
+      return { ok: false, errors: [{ message: `Invalid ELF32 section header entry size: ${eShentsize}.` }] };
+    }
+    const maxBssBytes = Math.min(this.getMaxMemoryBytes(), 64 * 1024 * 1024);
+    const parsedSegments = [];
+    for (let i = 0; i < ePhnum; i += 1) {
+      const off = ePhoff + i * ePhentsize;
+      if (off < 0 || off + 32 > bytes.length) {
+        return { ok: false, errors: [{ message: `Truncated ELF32 program header #${i}.` }] };
+      }
+      const pType = view.getUint32(off, true);
+      if (pType !== 1) continue; // PT_LOAD
+      const pOffset = view.getUint32(off + 4, true);
+      const pVaddr = view.getUint32(off + 8, true);
+      const pFilesz = view.getUint32(off + 16, true);
+      const pMemsz = view.getUint32(off + 20, true);
+      const pFlags = view.getUint32(off + 24, true);
+      if (pFilesz > pMemsz) {
+        return { ok: false, errors: [{ message: `ELF32 segment #${i} has p_filesz > p_memsz.` }] };
+      }
+      if (pOffset + pFilesz > bytes.length) {
+        return { ok: false, errors: [{ message: `ELF32 segment #${i} extends past end of file.` }] };
+      }
+      if (pMemsz > 0 && (pVaddr + pMemsz) > 0x1_0000_0000) {
+        return { ok: false, errors: [{ message: `ELF32 segment #${i} wraps 32-bit address space.` }] };
+      }
+      if ((pMemsz - pFilesz) > maxBssBytes) {
+        return { ok: false, errors: [{ message: `ELF32 segment #${i} BSS exceeds memory limit.` }] };
+      }
+      parsedSegments.push({ pOffset, pVaddr, pFilesz, pMemsz, pFlags });
+    }
+
+    this.reset();
+    const textRows = [];
+    const segments = [];
+    const labels = new Map();
+
+    for (const seg of parsedSegments) {
+      const { pOffset, pVaddr, pFilesz, pMemsz, pFlags } = seg;
+      if (pFilesz > 0) {
+        const segBytes = bytes.subarray(pOffset, pOffset + pFilesz);
+        this.writeAssemblyBytesAtomic(pVaddr, segBytes);
+      }
+      // BSS (pMemsz > pFilesz) relies on sparse zero-initialized memory.
+      const isExec = (pFlags & 1) !== 0;
+      if (isExec) {
+        for (let pos = 0; pos + 4 <= pFilesz; pos += 4) {
+          const addr = (pVaddr + pos) >>> 0;
+          const bOff = pOffset + pos;
+          const word = (bytes[bOff] | (bytes[bOff + 1] << 8) | (bytes[bOff + 2] << 16) | (bytes[bOff + 3] << 24)) >>> 0;
+          const decoded = decodeInstructionWordToStatement(word, addr) || "nop";
+          const codeHex = toHex(word);
+          textRows.push({
+            index: textRows.length,
+            address: addr,
+            addressHex: toHex(addr),
+            line: textRows.length + 1,
+            source: decoded,
+            basic: decoded,
+            code: codeHex,
+            machineCodeHex: codeHex
+          });
+        }
+      }
+      segments.push({ vaddr: pVaddr, filesz: pFilesz, memsz: pMemsz, flags: pFlags });
+    }
+
+    // Load symbol table (.symtab + .strtab) if present
+    if (eShoff > 0 && eShnum > 0) {
+      const shdrs = [];
+      for (let i = 0; i < eShnum; i += 1) {
+        const off = eShoff + i * eShentsize;
+        if (off + 40 > bytes.length) break;
+        shdrs.push({
+          type: view.getUint32(off + 4, true),
+          offset: view.getUint32(off + 16, true),
+          size: view.getUint32(off + 20, true),
+          link: view.getUint32(off + 24, true)
+        });
+      }
+      const symtab = shdrs.find((s) => s.type === 2);
+      if (symtab && shdrs[symtab.link]) {
+        const strtab = shdrs[symtab.link];
+        const count = Math.floor(symtab.size / 16);
+        for (let i = 1; i < count; i += 1) {
+          const off = symtab.offset + i * 16;
+          if (off + 16 > bytes.length) break;
+          const nameOff = view.getUint32(off, true);
+          const value = view.getUint32(off + 4, true);
+          let end = strtab.offset + nameOff;
+          let name = "";
+          while (end < bytes.length && end < strtab.offset + strtab.size && bytes[end] !== 0) {
+            name += String.fromCharCode(bytes[end]);
+            end += 1;
+          }
+          if (name) labels.set(name, value >>> 0);
+        }
+      }
+    }
+
+    this.program.source = String(options.sourceName || "kernel.elf");
+    this.program.textRows = textRows;
+    this.program.textRowByAddress = new Map(textRows.map((row) => [row.address >>> 0, row]));
+    this.program.physicalTextRowByAddress = this.system?.isMmuActive?.()
+      ? new Map(textRows.map((row) => [
+          ((row.address >>> 0) >= 0x80000000 && (row.address >>> 0) < 0xc0000000)
+            ? ((row.address & 0x1fffffff) >>> 0)
+            : (row.address >>> 0),
+          row
+        ]))
+      : null;
+    this.program.labels = labels;
+    this.program.sortedLabels = [...labels.entries()]
+      .map(([label, address]) => ({ label, address, addressHex: toHex(address) }))
+      .sort((a, b) => a.address - b.address);
+    this.program.warnings = [];
+    this.program.errors = [];
+    this.compiledText = null;
+    this.systemCompiled = this.system?.isAnyActive?.() ? buildSystemCompiledTable(textRows) : null;
+    this.pc = eEntry >>> 0;
+    this.assembled = true;
+    this.halted = false;
+    return {
+      ok: true,
+      entryPoint: this.pc,
+      segments,
+      symbolCount: labels.size,
+      instructionCount: textRows.length
     };
   }
 
@@ -7201,7 +7816,16 @@ class MarsEngine {
           .sort((a, b) => a.address - b.address);
     this.program.textRows = textRows;
     this.program.textRowByAddress = new Map(textRows.map((row) => [row.address >>> 0, row]));
+    this.program.physicalTextRowByAddress = this.system?.isMmuActive?.()
+      ? new Map(textRows.map((row) => [
+          ((row.address >>> 0) >= 0x80000000 && (row.address >>> 0) < 0xc0000000)
+            ? ((row.address & 0x1fffffff) >>> 0)
+            : (row.address >>> 0),
+          row
+        ]))
+      : null;
     this.compiledText = buildCompiledTextTable(compiledEntries, this.memoryMap.textBase >>> 0);
+    this.systemCompiled = null;
     this.program.warnings = warnings;
     this.program.errors = errors;
     this.lastMemoryWriteAddress = null;
@@ -7301,13 +7925,23 @@ class MarsEngine {
   }
 
   hasInstructionAt(address) {
-    const assembled = this.program.textRowByAddress?.has(address)
-      ?? this.program.textRows.some((row) => row.address === address);
-    return assembled || this.hasDynamicInstruction(address);
+    const addr = address >>> 0;
+    const assembled = this.program.textRowByAddress?.has(addr)
+      ?? this.program.textRows.some((row) => row.address === addr);
+    if (assembled) return true;
+    if (this.hasDynamicInstruction(addr)) return true;
+    if (this.system?.isMmuActive?.() || this.system?.isPrivilegeActive?.()) {
+      const tx = this.system.translateAddress(addr, "fetch");
+      if (!tx.ok) return true; // Let step() fetch & raise the exact TLB/privilege fault.
+      if (this.program.physicalTextRowByAddress?.has(tx.paddr)) return true;
+      if (this.memoryWords.has(tx.paddr) || this.zeroTextWords.has(tx.paddr)) return true;
+    }
+    return false;
   }
 
   canUseCompiledExecution() {
     return this.compiledText !== null
+      && !this.system?.isAnyActive?.()
       && this.step === PROTO_STEP
       && this.executeInstruction === PROTO_EXECUTE_INSTRUCTION
       && this.captureState === PROTO_CAPTURE_STATE
@@ -7404,7 +8038,9 @@ class MarsEngine {
     const hasObservers = this.instructionObservers.size > 0;
     const strictMode = this.settings?.strictMarsCompatibility === true;
     let hasMemObs = this.memoryAccessObservers.size > 0;
-    let fastMemAllowed = !strictMode && !hasMemObs && this.activeRuntimeMemoryAccesses === null;
+    let memObsMin = this._memObsMin;
+    let memObsMax = this._memObsMax;
+    let fastMemAllowed = !strictMode && this.activeRuntimeMemoryAccesses === null;
     const strictEntry = getStrictMemoryRangesEntry(this.memoryMap);
     const textStart = strictEntry.textStart;
     const textEnd = strictEntry.textEnd;
@@ -7436,6 +8072,10 @@ class MarsEngine {
     let steps = this.steps;
     let lastMemWrite = this.lastMemoryWriteAddress;
     let batchExecuted = 0;
+    let batchReads = 0;
+    let batchWrites = 0;
+    let batchReadBytes = 0;
+    let batchWriteBytes = 0;
     let lastExecutedPc = pc;
     let lastExecutedIdx = -1;
 
@@ -7925,7 +8565,7 @@ class MarsEngine {
           const addr = ((flagsArr[idx] & COMPILED_FLAG_ABS_ADDR) !== 0
             ? targetArr[idx]
             : ((regs[srcB] + imm) >>> 0)) >>> 0;
-          if (fastMemAllowed) {
+          if (fastMemAllowed && (!hasMemObs || (addr + 7) < memObsMin || addr > memObsMax)) {
             if (opId === OP_LW || opId === OP_LWC1) {
               if ((addr & 3) === 0) {
                 const pageIdx = addr >>> 12;
@@ -7935,6 +8575,8 @@ class MarsEngine {
                   lastPageWords = lastPage.words;
                 }
                 const wordVal = lastPageWords[(addr >>> 2) & 1023] | 0;
+                batchReads += 1;
+                batchReadBytes += 4;
                 if (opId === OP_LW) writeCompiledReg(regs, prevState, dst, wordVal);
                 else writeCompiledCop1(cop1, prevState, dst, wordVal);
                 break;
@@ -7987,6 +8629,8 @@ class MarsEngine {
                   }
                 }
                 touchedMemory = true;
+                batchWrites += 1;
+                batchWriteBytes += 4;
                 lastMemWrite = addr;
                 if (prevState !== null && iterInitialLastMemWrite !== lastMemWrite) prevState.mw = iterInitialLastMemWrite;
                 break;
@@ -7999,6 +8643,8 @@ class MarsEngine {
                 lastPageWords = lastPage.words;
               }
               const b = (lastPageWords[(addr >>> 2) & 1023] >>> ((addr & 3) << 3)) & 0xff;
+              batchReads += 1;
+              batchReadBytes += 1;
               writeCompiledReg(regs, prevState, dst, opId === OP_LB ? ((b << 24) >> 24) : b);
               break;
             } else if (opId === OP_LH || opId === OP_LHU) {
@@ -8010,8 +8656,69 @@ class MarsEngine {
                   lastPageWords = lastPage.words;
                 }
                 const h = (lastPageWords[(addr >>> 2) & 1023] >>> ((addr & 2) << 3)) & 0xffff;
+                batchReads += 1;
+                batchReadBytes += 2;
                 writeCompiledReg(regs, prevState, dst, opId === OP_LH ? ((h << 16) >> 16) : h);
                 break;
+              }
+            } else if (opId === OP_SB || opId === OP_SH) {
+              const isHalf = opId === OP_SH;
+              const width = isHalf ? 2 : 1;
+              if ((!isHalf || (addr & 1) === 0) && this.llReservationAddress === null) {
+                const endAddr = addr + width;
+                const inHeap = addr >= heapBase && endAddr <= heapLimit && endAddr <= 0xffffffff;
+                const outHeap = endAddr <= 0xffffffff && (endAddr <= heapBase || addr >= heapLimit);
+                if (!inHeap && outHeap && memHeadroom < 0) {
+                  memHeadroom = this.getMaxMemoryBytes() - this.getAccountedMemoryUsageBytes();
+                }
+                if (
+                  (endAddr <= textStart || addr >= textEnd)
+                  && (endAddr <= ktextStart || addr >= ktextEnd)
+                  && (endAddr <= bitmapCmdAddr || addr >= (bitmapCmdAddr + 4))
+                  && (inHeap || (outHeap && memHeadroom >= width))
+                ) {
+                  const pageIdx = addr >>> 12;
+                  if (pageIdx !== lastPageIdx) {
+                    lastPage = this._getOrLoadMemPage(pageIdx);
+                    lastPageIdx = pageIdx;
+                    lastPageWords = lastPage.words;
+                  }
+                  const wordIdx = (addr >>> 2) & 1023;
+                  const wordAddr = (addr & ~3) >>> 0;
+                  const oldWord = lastPageWords[wordIdx] | 0;
+                  const shift = (addr & (isHalf ? 2 : 3)) << 3;
+                  const mask = (isHalf ? 0xffff : 0xff) << shift;
+                  const writeVal = ((oldWord & ~mask) | (((regs[dst] & (isHalf ? 0xffff : 0xff)) << shift))) | 0;
+                  if (oldWord !== writeVal) {
+                    if (prevState !== null) {
+                      recordWordDeltaToJournal(prevState, wordAddr, oldWord >>> 0, writeVal >>> 0);
+                    }
+                    lastPageWords[wordIdx] = writeVal;
+                    const dirtyIdx = wordIdx >>> 5;
+                    const dirtyBit = 1 << (wordIdx & 31);
+                    if ((lastPage.dirty[dirtyIdx] & dirtyBit) === 0) {
+                      lastPage.dirty[dirtyIdx] |= dirtyBit;
+                      if (!lastPage.hasDirty) {
+                        lastPage.hasDirty = true;
+                        dirtyPages.push(lastPage);
+                      }
+                    }
+                    if (!inHeap) {
+                      const oldU = oldWord >>> 0;
+                      const newU = writeVal >>> 0;
+                      if (((oldU & 0xff) === 0) !== ((newU & 0xff) === 0)) memHeadroom -= (newU & 0xff) !== 0 ? 1 : -1;
+                      if (((oldU & 0xff00) === 0) !== ((newU & 0xff00) === 0)) memHeadroom -= (newU & 0xff00) !== 0 ? 1 : -1;
+                      if (((oldU & 0xff0000) === 0) !== ((newU & 0xff0000) === 0)) memHeadroom -= (newU & 0xff0000) !== 0 ? 1 : -1;
+                      if (((oldU & 0xff000000) === 0) !== ((newU & 0xff000000) === 0)) memHeadroom -= (newU & 0xff000000) !== 0 ? 1 : -1;
+                    }
+                  }
+                  touchedMemory = true;
+                  batchWrites += 1;
+                  batchWriteBytes += width;
+                  lastMemWrite = addr;
+                  if (prevState !== null && iterInitialLastMemWrite !== lastMemWrite) prevState.mw = iterInitialLastMemWrite;
+                  break;
+                }
               }
             } else if (opId === OP_LDC1) {
               if ((addr & 7) === 0 && (addr & 4095) <= 4088) {
@@ -8022,6 +8729,8 @@ class MarsEngine {
                   lastPageWords = lastPage.words;
                 }
                 const wordIdx = (addr >>> 2) & 1023;
+                batchReads += 1;
+                batchReadBytes += 8;
                 writeCompiledCop1(cop1, prevState, dst, lastPageWords[wordIdx]);
                 writeCompiledCop1(cop1, prevState, dst + 1, lastPageWords[wordIdx + 1]);
                 break;
@@ -8385,7 +9094,9 @@ class MarsEngine {
         steps = this.steps;
         lastMemWrite = this.lastMemoryWriteAddress;
         hasMemObs = this.memoryAccessObservers.size > 0;
-        fastMemAllowed = !strictMode && !hasMemObs && this.activeRuntimeMemoryAccesses === null;
+        memObsMin = this._memObsMin;
+        memObsMax = this._memObsMax;
+        fastMemAllowed = !strictMode && this.activeRuntimeMemoryAccesses === null;
         heapLimit = this.heapPointer >>> 0;
         memHeadroom = -1;
         if (this._memPages !== memPagesRef) {
@@ -8454,6 +9165,12 @@ class MarsEngine {
     history.bytes = histBytes;
     this.pc = pc;
     this.steps = steps;
+    this._perfInstructions += batchExecuted;
+    this._perfCompiledSteps += batchExecuted;
+    this._perfMemReads += batchReads;
+    this._perfMemWrites += batchWrites;
+    this._perfBytesRead += batchReadBytes;
+    this._perfBytesWritten += batchWriteBytes;
     this.lastMemoryWriteAddress = lastMemWrite;
     this.activeHistoryJournal = null;
     return {
@@ -8473,7 +9190,670 @@ class MarsEngine {
     };
   }
 
+  ensureFramebufferMirror() {
+    const bm = this.bitmapMmioConfig;
+    if (!bm) {
+      this._fbMirror = null;
+      this._fbDirtyRows = null;
+      this._fbMirrorSpan = 0;
+      this._fbDirtyHasRows = false;
+      return null;
+    }
+    const cols = Math.max(1, Math.floor(bm.displayWidth / bm.unitWidth));
+    const rows = Math.max(1, Math.floor(bm.displayHeight / bm.unitHeight));
+    const pixels = cols * rows;
+    const base = bm.baseAddress >>> 0;
+    const span = pixels * 4;
+    if (
+      this._fbMirror
+      && this._fbMirrorBase === base
+      && this._fbMirrorCols === cols
+      && this._fbMirrorRows === rows
+    ) {
+      return this._fbMirror;
+    }
+    const mirror = new Uint32Array(pixels);
+    const mem = this.memoryWords;
+    let addr = base;
+    for (let i = 0; i < pixels; i += 1) {
+      mirror[i] = (mem.get(addr) ?? 0) >>> 0;
+      addr = (addr + 4) >>> 0;
+    }
+    const dirtyRows = new Uint32Array(Math.ceil(rows / 32));
+    dirtyRows.fill(0xffffffff);
+    this._fbMirror = mirror;
+    this._fbMirrorBase = base;
+    this._fbMirrorCols = cols;
+    this._fbMirrorRows = rows;
+    this._fbMirrorSpan = span;
+    this._fbDirtyRows = dirtyRows;
+    this._fbDirtyHasRows = true;
+    return mirror;
+  }
+
+  markFramebufferDirty(paddr, byteLen = 4) {
+    const bm = this.bitmapMmioConfig;
+    if (!bm) return;
+    const start = bm.baseAddress >>> 0;
+    const cols = Math.max(1, Math.floor(bm.displayWidth / bm.unitWidth));
+    const rows = Math.max(1, Math.floor(bm.displayHeight / bm.unitHeight));
+    const span = (cols * rows) * 4;
+    const offset = ((paddr >>> 0) - start) >>> 0;
+    if (offset >= span) return;
+    const end = Math.min(span - 1, offset + Math.max(1, byteLen | 0) - 1);
+    const addrLo = (start + offset) >>> 0;
+    const addrHi = (start + end) >>> 0;
+    if (addrLo < this._fbDirtyMin) this._fbDirtyMin = addrLo;
+    if (addrHi > this._fbDirtyMax) this._fbDirtyMax = addrHi;
+    this._fbDirtySeq = (this._fbDirtySeq + 1) >>> 0;
+    if (this._fbMirror && this._fbMirrorBase === start && this._fbMirrorSpan === span) {
+      const wLo = offset >>> 2;
+      const wHi = end >>> 2;
+      const mem = this.memoryWords;
+      for (let w = wLo; w <= wHi; w += 1) {
+        this._fbMirror[w] = (mem.get((start + (w << 2)) >>> 0) ?? 0) >>> 0;
+      }
+      const rLo = (wLo / cols) | 0;
+      const rHi = (wHi / cols) | 0;
+      for (let r = rLo; r <= rHi; r += 1) {
+        this._fbDirtyRows[r >>> 5] |= (1 << (r & 31));
+      }
+      this._fbDirtyHasRows = true;
+    }
+  }
+
+  consumeFramebufferDirtyRange() {
+    if (this._fbDirtyMax < this._fbDirtyMin) return null;
+    const out = { seq: this._fbDirtySeq >>> 0, minAddr: this._fbDirtyMin >>> 0, maxAddr: this._fbDirtyMax >>> 0 };
+    this._fbDirtyMin = 0xffffffff;
+    this._fbDirtyMax = 0;
+    return out;
+  }
+
+  consumeFramebufferDirtySnapshot() {
+    const mirror = this.ensureFramebufferMirror();
+    if (!mirror || !this._fbDirtyHasRows) return null;
+    const rows = this._fbDirtyRows;
+    const copy = new Uint32Array(rows);
+    rows.fill(0);
+    this._fbDirtyHasRows = false;
+    this._fbDirtyMin = 0xffffffff;
+    this._fbDirtyMax = 0;
+    return {
+      mirror,
+      dirtyRows: copy,
+      cols: this._fbMirrorCols,
+      rows: this._fbMirrorRows,
+      base: this._fbMirrorBase
+    };
+  }
+
+  getFramebufferDirtySeq() {
+    return this._fbDirtySeq >>> 0;
+  }
+
+  runSystemFastSlice(timeBudgetMs = 6, nowFn = null, chunkSteps = 2048) {
+    const sys = this.system;
+    const sc = this.systemCompiled;
+    if (
+      !sys
+      || !sc
+      || !this.assembled
+      || this.halted
+      || this.pendingExternalInterrupt !== 0
+      || (this.breakpointsEnabled !== false && this.breakpoints.size > 0)
+      || this.instructionObservers.size > 0
+      || (this.memoryAccessObservers.size > 0 && (this._memObsMin < 0xc0000000 || this._memObsMax < this._memObsMin))
+      || this.activeRuntimeMemoryAccesses !== null
+      || this.settings.selfModifyingCode === true
+      || this.delayedBranchTarget !== null
+      || this.delayedBranchAddress !== null
+      || !sys.isKernelMode()
+      || sys.hasDeliverableInterrupt()
+    ) {
+      return null;
+    }
+
+    const base = sc.base;
+    const end = sc.end;
+    const physBase = sc.physBase;
+    const physEnd = sc.physEnd;
+    const ops = sc.ops;
+    const rsArr = sc.rs;
+    const rtArr = sc.rt;
+    const rdArr = sc.rd;
+    const shamtArr = sc.shamt;
+    const functArr = sc.funct;
+    const simmArr = sc.simm;
+    const uimmArr = sc.uimm;
+    const validArr = sc.valid;
+    const regs = this.registers;
+    const mem = this.memoryWords;
+    const mbytes = this.memoryBytes;
+    const mmuActive = sys.isMmuActive();
+    const tickActive = sys.isTickActive();
+    const sysDevActive = sys.isSystemDevicesActive();
+    const mmioBase = (this.memoryMap?.mmioBase ?? DEFAULT_MEMORY_MAP.mmioBase) >>> 0;
+    const sysMmioStart = (mmioBase + 0x100) >>> 0;
+    const sysMmioEnd = (mmioBase + 0x420) >>> 0;
+    const sysMmioInline = sysDevActive && (
+      this.memoryAccessObservers.size === 0
+      || (this._memObsMax >= this._memObsMin && (this._memObsMax < sysMmioStart || this._memObsMin >= sysMmioEnd))
+    );
+    const maxBytes = this.getMaxMemoryBytes();
+    const maxWordsSafe = Number.isFinite(maxBytes) && maxBytes > 0 ? Math.max(0, Math.floor(maxBytes / 4) - 1024) : 0x7fffffff;
+    const bm = this.bitmapMmioConfig;
+    const fbMirror = bm ? this.ensureFramebufferMirror() : null;
+    const fbStart = fbMirror ? this._fbMirrorBase : 0;
+    const fbSpan = fbMirror ? this._fbMirrorSpan : 0;
+    const fbCols = fbMirror ? this._fbMirrorCols : 0;
+    const fbDirtyRows = fbMirror ? this._fbDirtyRows : null;
+    let fbDirtyLo = this._fbDirtyMin;
+    let fbDirtyHi = this._fbDirtyMax;
+    let fbDirtyBump = false;
+
+    const hasClock = typeof nowFn === "function";
+    const startedAt = hasClock ? nowFn() : 0;
+    const budget = Number.isFinite(timeBudgetMs) && timeBudgetMs > 0 ? timeBudgetMs : 6;
+    const chunk = Math.max(1, chunkSteps | 0);
+    const maxSliceSteps = Math.min(MAX_ENGINE_GO_STEPS, Math.max(chunk, 32768));
+
+    let pc = this.pc >>> 0;
+    let steps = this.steps;
+    let lastMemWrite = this.lastMemoryWriteAddress;
+    let executed = 0;
+    let memReads = 0;
+    let memWrites = 0;
+    let bytesRead = 0;
+    let bytesWritten = 0;
+    let pendingDelay = -1;
+    let delayOrigin = 0;
+    let lastExecPc = pc;
+    let stopped = false;
+
+    const syncOut = () => {
+      this.pc = pc >>> 0;
+      this.steps = steps;
+      this._perfInstructions += executed;
+      this._perfCompiledSteps += executed;
+      this._perfMemReads += memReads;
+      this._perfMemWrites += memWrites;
+      this._perfBytesRead += bytesRead;
+      this._perfBytesWritten += bytesWritten;
+      this.lastMemoryWriteAddress = lastMemWrite;
+      if (fbDirtyBump) {
+        this._fbDirtyMin = fbDirtyLo;
+        this._fbDirtyMax = fbDirtyHi;
+        this._fbDirtyHasRows = true;
+        this._fbDirtySeq = (this._fbDirtySeq + 1) >>> 0;
+      }
+      if (pendingDelay >= 0) {
+        this.delayedBranchTarget = pendingDelay >>> 0;
+        this.delayedBranchAddress = delayOrigin >>> 0;
+      } else {
+        this.delayedBranchTarget = null;
+        this.delayedBranchAddress = null;
+      }
+      if (executed > 0 && (this.executionHistory.count !== 0 || this.executionHistory.bytes !== 0)) {
+        this.clearExecutionHistory();
+      }
+    };
+
+    while (executed < maxSliceSteps || (pendingDelay >= 0 && executed < maxSliceSteps + 2)) {
+      if (pc < base || pc >= end || (pc & 3) !== 0) break;
+      const idx = (pc - base) >>> 2;
+      if (validArr[idx] === 0) break;
+
+      const op = ops[idx];
+      let branchTarget = -1;
+      let isFallback = false;
+
+      if (op === 0) {
+        const fn = functArr[idx];
+        const rs = rsArr[idx];
+        const rt = rtArr[idx];
+        const rd = rdArr[idx];
+        switch (fn) {
+          case 0x00: { // sll / nop
+            if (rd !== 0) regs[rd] = (regs[rt] << shamtArr[idx]) | 0;
+            break;
+          }
+          case 0x02: { // srl
+            if (rd !== 0) regs[rd] = (regs[rt] >>> shamtArr[idx]) | 0;
+            break;
+          }
+          case 0x03: { // sra
+            if (rd !== 0) regs[rd] = (regs[rt] >> shamtArr[idx]) | 0;
+            break;
+          }
+          case 0x04: { // sllv
+            if (rd !== 0) regs[rd] = (regs[rt] << (regs[rs] & 31)) | 0;
+            break;
+          }
+          case 0x06: { // srlv
+            if (rd !== 0) regs[rd] = (regs[rt] >>> (regs[rs] & 31)) | 0;
+            break;
+          }
+          case 0x07: { // srav
+            if (rd !== 0) regs[rd] = (regs[rt] >> (regs[rs] & 31)) | 0;
+            break;
+          }
+          case 0x08: { // jr
+            if (pendingDelay >= 0) { isFallback = true; break; }
+            branchTarget = regs[rs] >>> 0;
+            break;
+          }
+          case 0x09: { // jalr
+            if (pendingDelay >= 0) { isFallback = true; break; }
+            const link = (pc + 8) >>> 0;
+            branchTarget = regs[rs] >>> 0;
+            if (rd !== 0) regs[rd] = link | 0;
+            break;
+          }
+          case 0x10: { // mfhi
+            if (rd !== 0) regs[rd] = regs[32] | 0;
+            break;
+          }
+          case 0x11: { // mthi
+            regs[32] = regs[rs] | 0;
+            break;
+          }
+          case 0x12: { // mflo
+            if (rd !== 0) regs[rd] = regs[33] | 0;
+            break;
+          }
+          case 0x13: { // mtlo
+            regs[33] = regs[rs] | 0;
+            break;
+          }
+          case 0x18: { // mult
+            const av = regs[rs] | 0;
+            const bv = regs[rt] | 0;
+            regs[33] = Math.imul(av, bv);
+            regs[32] = mulSignedHi32(av, bv);
+            break;
+          }
+          case 0x19: { // multu
+            const av = regs[rs] >>> 0;
+            const bv = regs[rt] >>> 0;
+            regs[33] = Math.imul(av, bv);
+            regs[32] = mulUnsignedHi32(av, bv);
+            break;
+          }
+          case 0x1a: { // div
+            const bv = regs[rt] | 0;
+            if (bv !== 0) {
+              const av = regs[rs] | 0;
+              regs[33] = (av === -2147483648 && bv === -1) ? av : ((av / bv) | 0);
+              regs[32] = (av === -2147483648 && bv === -1) ? 0 : ((av % bv) | 0);
+            }
+            break;
+          }
+          case 0x1b: { // divu
+            const bv = regs[rt] >>> 0;
+            if (bv !== 0) {
+              const av = regs[rs] >>> 0;
+              regs[33] = Math.trunc(av / bv) | 0;
+              regs[32] = (av % bv) | 0;
+            }
+            break;
+          }
+          case 0x21: { // addu
+            if (rd !== 0) regs[rd] = (regs[rs] + regs[rt]) | 0;
+            break;
+          }
+          case 0x23: { // subu
+            if (rd !== 0) regs[rd] = (regs[rs] - regs[rt]) | 0;
+            break;
+          }
+          case 0x24: { // and
+            if (rd !== 0) regs[rd] = (regs[rs] & regs[rt]) | 0;
+            break;
+          }
+          case 0x25: { // or
+            if (rd !== 0) regs[rd] = (regs[rs] | regs[rt]) | 0;
+            break;
+          }
+          case 0x26: { // xor
+            if (rd !== 0) regs[rd] = (regs[rs] ^ regs[rt]) | 0;
+            break;
+          }
+          case 0x27: { // nor
+            if (rd !== 0) regs[rd] = (~(regs[rs] | regs[rt])) | 0;
+            break;
+          }
+          case 0x2a: { // slt
+            if (rd !== 0) regs[rd] = (regs[rs] | 0) < (regs[rt] | 0) ? 1 : 0;
+            break;
+          }
+          case 0x2b: { // sltu
+            if (rd !== 0) regs[rd] = (regs[rs] >>> 0) < (regs[rt] >>> 0) ? 1 : 0;
+            break;
+          }
+          default:
+            isFallback = true;
+            break;
+        }
+      } else {
+        switch (op) {
+          case 0x01: { // REGIMM (bltz, bgez)
+            if (pendingDelay >= 0) { isFallback = true; break; }
+            const rtCode = rtArr[idx];
+            const val = regs[rsArr[idx]] | 0;
+            if (rtCode === 0) {
+              if (val < 0) branchTarget = (pc + 4 + (simmArr[idx] << 2)) >>> 0;
+            } else if (rtCode === 1) {
+              if (val >= 0) branchTarget = (pc + 4 + (simmArr[idx] << 2)) >>> 0;
+            } else {
+              isFallback = true;
+            }
+            break;
+          }
+          case 0x02: { // j
+            if (pendingDelay >= 0) { isFallback = true; break; }
+            branchTarget = (((pc + 4) & 0xf0000000) | ((sc.words[idx] & 0x03ffffff) << 2)) >>> 0;
+            break;
+          }
+          case 0x03: { // jal
+            if (pendingDelay >= 0) { isFallback = true; break; }
+            const link = (pc + 8) >>> 0;
+            branchTarget = (((pc + 4) & 0xf0000000) | ((sc.words[idx] & 0x03ffffff) << 2)) >>> 0;
+            regs[31] = link | 0;
+            break;
+          }
+          case 0x04: { // beq
+            if (pendingDelay >= 0) { isFallback = true; break; }
+            if ((regs[rsArr[idx]] | 0) === (regs[rtArr[idx]] | 0)) {
+              branchTarget = (pc + 4 + (simmArr[idx] << 2)) >>> 0;
+            }
+            break;
+          }
+          case 0x05: { // bne
+            if (pendingDelay >= 0) { isFallback = true; break; }
+            if ((regs[rsArr[idx]] | 0) !== (regs[rtArr[idx]] | 0)) {
+              branchTarget = (pc + 4 + (simmArr[idx] << 2)) >>> 0;
+            }
+            break;
+          }
+          case 0x06: { // blez
+            if (pendingDelay >= 0) { isFallback = true; break; }
+            if ((regs[rsArr[idx]] | 0) <= 0) {
+              branchTarget = (pc + 4 + (simmArr[idx] << 2)) >>> 0;
+            }
+            break;
+          }
+          case 0x07: { // bgtz
+            if (pendingDelay >= 0) { isFallback = true; break; }
+            if ((regs[rsArr[idx]] | 0) > 0) {
+              branchTarget = (pc + 4 + (simmArr[idx] << 2)) >>> 0;
+            }
+            break;
+          }
+          case 0x09: { // addiu
+            const t = rtArr[idx];
+            if (t !== 0) regs[t] = (regs[rsArr[idx]] + simmArr[idx]) | 0;
+            break;
+          }
+          case 0x0a: { // slti
+            const t = rtArr[idx];
+            if (t !== 0) regs[t] = (regs[rsArr[idx]] | 0) < simmArr[idx] ? 1 : 0;
+            break;
+          }
+          case 0x0b: { // sltiu
+            const t = rtArr[idx];
+            if (t !== 0) regs[t] = (regs[rsArr[idx]] >>> 0) < (simmArr[idx] >>> 0) ? 1 : 0;
+            break;
+          }
+          case 0x0c: { // andi
+            const t = rtArr[idx];
+            if (t !== 0) regs[t] = (regs[rsArr[idx]] & uimmArr[idx]) | 0;
+            break;
+          }
+          case 0x0d: { // ori
+            const t = rtArr[idx];
+            if (t !== 0) regs[t] = (regs[rsArr[idx]] | uimmArr[idx]) | 0;
+            break;
+          }
+          case 0x0e: { // xori
+            const t = rtArr[idx];
+            if (t !== 0) regs[t] = (regs[rsArr[idx]] ^ uimmArr[idx]) | 0;
+            break;
+          }
+          case 0x0f: { // lui
+            const t = rtArr[idx];
+            if (t !== 0) regs[t] = (uimmArr[idx] << 16) | 0;
+            break;
+          }
+          case 0x20: { // lb
+            const addr = (regs[rsArr[idx]] + simmArr[idx]) >>> 0;
+            if (addr < 0x80000000 || addr >= 0xc0000000) { isFallback = true; break; }
+            const paddr = mmuActive ? ((addr & 0x1fffffff) >>> 0) : addr;
+            const w = mem.get((paddr & ~3) >>> 0) | 0;
+            const byte = (w >>> ((paddr & 3) << 3)) & 0xff;
+            const t = rtArr[idx];
+            if (t !== 0) regs[t] = (byte << 24) >> 24;
+            memReads += 1;
+            bytesRead += 1;
+            break;
+          }
+          case 0x21: { // lh
+            const addr = (regs[rsArr[idx]] + simmArr[idx]) >>> 0;
+            if ((addr & 1) !== 0 || addr < 0x80000000 || addr >= 0xc0000000) { isFallback = true; break; }
+            const paddr = mmuActive ? ((addr & 0x1fffffff) >>> 0) : addr;
+            const w = mem.get((paddr & ~3) >>> 0) | 0;
+            const half = (w >>> ((paddr & 2) << 3)) & 0xffff;
+            const t = rtArr[idx];
+            if (t !== 0) regs[t] = (half << 16) >> 16;
+            memReads += 1;
+            bytesRead += 2;
+            break;
+          }
+          case 0x23: { // lw
+            const addr = (regs[rsArr[idx]] + simmArr[idx]) >>> 0;
+            if ((addr & 3) !== 0) { isFallback = true; break; }
+            if (addr >= 0x80000000 && addr < 0xc0000000) {
+              const paddr = mmuActive ? ((addr & 0x1fffffff) >>> 0) : addr;
+              const t = rtArr[idx];
+              if (t !== 0) regs[t] = mem.get(paddr) | 0;
+              memReads += 1;
+              bytesRead += 4;
+              break;
+            }
+            if (sysMmioInline && addr >= sysMmioStart && addr < sysMmioEnd && sys.handlesMmioAddress(addr)) {
+              const t = rtArr[idx];
+              const v = sys.readMmio(addr, 4) | 0;
+              if (t !== 0) regs[t] = v;
+              memReads += 1;
+              bytesRead += 4;
+              break;
+            }
+            isFallback = true;
+            break;
+          }
+          case 0x24: { // lbu
+            const addr = (regs[rsArr[idx]] + simmArr[idx]) >>> 0;
+            if (addr >= 0x80000000 && addr < 0xc0000000) {
+              const paddr = mmuActive ? ((addr & 0x1fffffff) >>> 0) : addr;
+              const w = mem.get((paddr & ~3) >>> 0) | 0;
+              const t = rtArr[idx];
+              if (t !== 0) regs[t] = (w >>> ((paddr & 3) << 3)) & 0xff;
+              memReads += 1;
+              bytesRead += 1;
+              break;
+            }
+            if (sysMmioInline && addr >= sysMmioStart && addr < sysMmioEnd && sys.handlesMmioAddress(addr)) {
+              const t = rtArr[idx];
+              const v = sys.readMmio(addr, 1) & 0xff;
+              if (t !== 0) regs[t] = v;
+              memReads += 1;
+              bytesRead += 1;
+              break;
+            }
+            isFallback = true;
+            break;
+          }
+          case 0x25: { // lhu
+            const addr = (regs[rsArr[idx]] + simmArr[idx]) >>> 0;
+            if ((addr & 1) !== 0 || addr < 0x80000000 || addr >= 0xc0000000) { isFallback = true; break; }
+            const paddr = mmuActive ? ((addr & 0x1fffffff) >>> 0) : addr;
+            const w = mem.get((paddr & ~3) >>> 0) | 0;
+            const t = rtArr[idx];
+            if (t !== 0) regs[t] = (w >>> ((paddr & 2) << 3)) & 0xffff;
+            memReads += 1;
+            bytesRead += 2;
+            break;
+          }
+          case 0x28: { // sb
+            const addr = (regs[rsArr[idx]] + simmArr[idx]) >>> 0;
+            if (sysMmioInline && addr >= sysMmioStart && addr < sysMmioEnd && sys.handlesMmioAddress(addr)) {
+              sys.writeMmio(addr, 1, regs[rtArr[idx]] & 0xff);
+              memWrites += 1;
+              bytesWritten += 1;
+              break;
+            }
+            if (addr < 0x80000000 || addr >= 0xc0000000) { isFallback = true; break; }
+            const paddr = mmuActive ? ((addr & 0x1fffffff) >>> 0) : addr;
+            const aligned = (paddr & ~3) >>> 0;
+            if (aligned >= physBase && aligned < physEnd) { isFallback = true; break; }
+            const byte = regs[rtArr[idx]] & 0xff;
+            const shift = (paddr & 3) << 3;
+            const prev = mem.get(aligned);
+            if (prev === undefined && mem.size >= maxWordsSafe) { isFallback = true; break; }
+            const next = (((prev | 0) & ~(0xff << shift)) | (byte << shift)) | 0;
+            if (next === 0) mem.delete(aligned);
+            else mem.set(aligned, next);
+            if (byte === 0) mbytes.delete(paddr);
+            else mbytes.set(paddr, byte);
+            if (this.llReservationAddress === aligned) this.llReservationAddress = null;
+            lastMemWrite = aligned;
+            memWrites += 1;
+            bytesWritten += 1;
+            break;
+          }
+          case 0x29: { // sh
+            const addr = (regs[rsArr[idx]] + simmArr[idx]) >>> 0;
+            if ((addr & 1) !== 0 || addr < 0x80000000 || addr >= 0xc0000000) { isFallback = true; break; }
+            const paddr = mmuActive ? ((addr & 0x1fffffff) >>> 0) : addr;
+            const aligned = (paddr & ~3) >>> 0;
+            if (aligned >= physBase && aligned < physEnd) { isFallback = true; break; }
+            const half = regs[rtArr[idx]] & 0xffff;
+            const shift = (paddr & 2) << 3;
+            const prev = mem.get(aligned);
+            if (prev === undefined && mem.size >= maxWordsSafe) { isFallback = true; break; }
+            const next = (((prev | 0) & ~(0xffff << shift)) | (half << shift)) | 0;
+            if (next === 0) mem.delete(aligned);
+            else mem.set(aligned, next);
+            const b0 = half & 0xff;
+            const b1 = (half >>> 8) & 0xff;
+            if (b0 === 0) mbytes.delete(paddr); else mbytes.set(paddr, b0);
+            const p1 = (paddr + 1) >>> 0;
+            if (b1 === 0) mbytes.delete(p1); else mbytes.set(p1, b1);
+            if (this.llReservationAddress === aligned) this.llReservationAddress = null;
+            lastMemWrite = aligned;
+            memWrites += 1;
+            bytesWritten += 2;
+            break;
+          }
+          case 0x2b: { // sw
+            const addr = (regs[rsArr[idx]] + simmArr[idx]) >>> 0;
+            if ((addr & 3) !== 0) { isFallback = true; break; }
+            if (sysMmioInline && addr >= sysMmioStart && addr < sysMmioEnd && sys.handlesMmioAddress(addr)) {
+              sys.writeMmio(addr, 4, regs[rtArr[idx]] | 0);
+              memWrites += 1;
+              bytesWritten += 4;
+              break;
+            }
+            if (addr < 0x80000000 || addr >= 0xc0000000) { isFallback = true; break; }
+            const paddr = mmuActive ? ((addr & 0x1fffffff) >>> 0) : addr;
+            if (paddr >= physBase && paddr < physEnd) { isFallback = true; break; }
+            const val = regs[rtArr[idx]] | 0;
+            if (val === 0) {
+              mem.delete(paddr);
+              mbytes.delete(paddr);
+              mbytes.delete((paddr + 1) >>> 0);
+              mbytes.delete((paddr + 2) >>> 0);
+              mbytes.delete((paddr + 3) >>> 0);
+            } else {
+              if (!mem.has(paddr) && mem.size >= maxWordsSafe) { isFallback = true; break; }
+              mem.set(paddr, val);
+              const b0 = val & 0xff;
+              const b1 = (val >>> 8) & 0xff;
+              const b2 = (val >>> 16) & 0xff;
+              const b3 = (val >>> 24) & 0xff;
+              if (b0 === 0) mbytes.delete(paddr); else mbytes.set(paddr, b0);
+              const p1 = (paddr + 1) >>> 0;
+              if (b1 === 0) mbytes.delete(p1); else mbytes.set(p1, b1);
+              const p2 = (paddr + 2) >>> 0;
+              if (b2 === 0) mbytes.delete(p2); else mbytes.set(p2, b2);
+              const p3 = (paddr + 3) >>> 0;
+              if (b3 === 0) mbytes.delete(p3); else mbytes.set(p3, b3);
+            }
+            if (this.llReservationAddress === paddr) this.llReservationAddress = null;
+            const fbOff = (paddr - fbStart) >>> 0;
+            if (fbSpan > 0 && fbOff < fbSpan) {
+              const fbWordIdx = fbOff >>> 2;
+              fbMirror[fbWordIdx] = val >>> 0;
+              const fbRow = (fbWordIdx / fbCols) | 0;
+              fbDirtyRows[fbRow >>> 5] |= (1 << (fbRow & 31));
+              if (paddr < fbDirtyLo) fbDirtyLo = paddr;
+              if (paddr > fbDirtyHi) fbDirtyHi = paddr;
+              fbDirtyBump = true;
+            }
+            lastMemWrite = paddr;
+            memWrites += 1;
+            bytesWritten += 4;
+            break;
+          }
+          default:
+            isFallback = true;
+            break;
+        }
+      }
+
+      if (isFallback) break;
+      if (regs[0] !== 0) regs[0] = 0;
+
+      lastExecPc = pc;
+      steps += 1;
+      executed += 1;
+      if (tickActive) sys.onInstructionRetired();
+
+      if (pendingDelay >= 0) {
+        pc = pendingDelay >>> 0;
+        pendingDelay = -1;
+        if (sys.hasDeliverableInterrupt()) break;
+      } else if (branchTarget >= 0) {
+        pendingDelay = branchTarget >>> 0;
+        delayOrigin = pc;
+        pc = (pc + 4) >>> 0;
+      } else {
+        pc = (pc + 4) >>> 0;
+        if (sys.hasDeliverableInterrupt()) break;
+      }
+
+      if (pendingDelay < 0 && (executed & 2047) === 0 && hasClock && (nowFn() - startedAt) >= budget) break;
+    }
+
+    syncOut();
+    if (executed === 0) return null;
+    return {
+      executed,
+      stopped,
+      lastResult: {
+        ok: true,
+        done: stopped,
+        exception: false,
+        executedAddress: lastExecPc,
+        message: ""
+      },
+      lastMemoryWriteAddress: lastMemWrite
+    };
+  }
+
   runFastSlice(timeBudgetMs = 6, nowFn = null, chunkSteps = 2048) {
+    if (this.system?.isAnyActive?.()) {
+      return this.runSystemFastSlice(timeBudgetMs, nowFn, chunkSteps);
+    }
     if (
       !this.assembled
       || this.halted
@@ -8869,6 +10249,11 @@ class MarsEngine {
     if (regs[0] !== 0) regs[0] = 0;
 
     this.steps += 1;
+    this._perfInstructions += 1;
+    if (this.system?.isTickActive?.()) {
+      this.system.onInstructionRetired();
+    }
+    this._perfCompiledSteps += 1;
     let isException = false;
     let haltReason;
     let resultMessage;
@@ -9104,11 +10489,22 @@ class MarsEngine {
       });
     }
 
+    let fetchAddr = currentPc;
+    let fetchFault = null;
+    if (this.system?.isMmuActive?.() || this.system?.isPrivilegeActive?.()) {
+      const tx = this.system.translateAddress(currentPc, "fetch");
+      if (!tx.ok) {
+        fetchFault = tx;
+      } else {
+        fetchAddr = tx.paddr;
+      }
+    }
+
     const textRowByAddress = this.program.textRowByAddress;
     const row = textRowByAddress
-      ? textRowByAddress.get(currentPc)
+      ? (textRowByAddress.get(currentPc) ?? this.program.physicalTextRowByAddress?.get(fetchAddr) ?? null)
       : this.program.textRows.find((entry) => entry.address === currentPc);
-    if (!row && !this.hasDynamicInstruction(currentPc)) {
+    if (!fetchFault && !row && !this.hasDynamicInstruction(fetchAddr) && !(this.system?.isMmuActive?.() && this.memoryWords.has(fetchAddr))) {
       this.breakpointResumeAddress = null;
       this.halted = true;
       return attachSnapshot({
@@ -9119,18 +10515,18 @@ class MarsEngine {
       });
     }
 
-    const cachedWord = this.memoryWords.get(currentPc);
+    const cachedWord = this.memoryWords.get(fetchAddr);
     // Sparse memory caches omit zero words. A zero assembled instruction is
     // already recorded on its text row, so avoid four byte reads in this case.
     const assembledZeroWord = row?.machineCodeHex === "0x00000000";
-    const machineWord = (cachedWord ?? (
-      assembledZeroWord || (this.zeroTextWords.size > 0 && this.zeroTextWords.has(currentPc))
+    const machineWord = fetchFault ? 0 : (cachedWord ?? (
+      assembledZeroWord || (this.zeroTextWords.size > 0 && this.zeroTextWords.has(fetchAddr))
         ? 0
         : composeWord(
-          this.getByte(currentPc),
-          this.getByte((currentPc + 1) >>> 0),
-          this.getByte((currentPc + 2) >>> 0),
-          this.getByte((currentPc + 3) >>> 0)
+          this.getByte(fetchAddr),
+          this.getByte((fetchAddr + 1) >>> 0),
+          this.getByte((fetchAddr + 2) >>> 0),
+          this.getByte((fetchAddr + 3) >>> 0)
         )
     )) >>> 0;
     const cachedInstruction = this.decodedInstructionCache.get(currentPc);
@@ -9171,10 +10567,16 @@ class MarsEngine {
     let result;
     // A latched device interrupt is taken in place of the instruction at the current
     // PC, which is where EPC points and where eret resumes.
-    const interruptDelivered = this.pendingExternalInterrupt !== 0 && this.canDeliverExternalInterrupt();
+    const marsInterrupt = this.pendingExternalInterrupt !== 0 && this.canDeliverExternalInterrupt();
+    const systemInterrupt = !marsInterrupt && (this.system?.hasDeliverableInterrupt?.() === true);
+    const interruptDelivered = marsInterrupt || systemInterrupt;
     try {
-      result = interruptDelivered
+      result = marsInterrupt
         ? this.deliverExternalInterrupt()
+        : systemInterrupt
+        ? this.system.deliverInterrupt()
+        : fetchFault
+        ? this.raiseSystemException(fetchFault)
         : decodedInstruction
         ? this.executeInstruction(decodedInstruction, decodedEntry.tokens, decodedEntry)
         : this.raiseException(
@@ -9182,7 +10584,9 @@ class MarsEngine {
             translateText("Unsupported machine instruction {instruction}.", { instruction: toHex(machineWord) })
           );
     } catch (error) {
-      if (
+      if (error?.isSystemException === true) {
+        result = this.raiseSystemException(error);
+      } else if (
         error instanceof MarsMemoryAccessError
         || (error && typeof error === "object" && (error.memoryAccessKind === "read" || error.memoryAccessKind === "write"))
       ) {
@@ -9219,6 +10623,10 @@ class MarsEngine {
     this.breakpointResumeAddress = null;
 
     this.steps += 1;
+    this._perfInstructions += 1;
+    if (this.system?.isTickActive?.()) {
+      this.system.onInstructionRetired();
+    }
 
     const sequentialPc = (this.pc + 4) >>> 0;
     const pendingBranchTarget = this.delayedBranchTarget == null ? null : (this.delayedBranchTarget >>> 0);
@@ -9230,7 +10638,6 @@ class MarsEngine {
     if (
       result.exception
       && result.exceptionContextCaptured !== false
-      && this.settings.delayedBranching
       && pendingBranchAddress !== null
     ) {
       this.setCop0Value(
@@ -9261,6 +10668,14 @@ class MarsEngine {
       } else if (typeof result.nextPc === "number") {
         resolvedNextPc = result.nextPc >>> 0;
       }
+    } else if (pendingBranchTarget !== null) {
+      // Finish an in-flight delay slot handed off from runSystemFastSlice()
+      // even when the UI delayedBranching preference is disabled.
+      this.delayedBranchTarget = null;
+      this.delayedBranchAddress = null;
+      resolvedNextPc = typeof result.nextPc === "number"
+        ? (result.nextPc >>> 0)
+        : pendingBranchTarget;
     } else {
       this.delayedBranchTarget = null;
       this.delayedBranchAddress = null;
@@ -9486,6 +10901,10 @@ class MarsEngine {
       return { ok: false, message: translateText("[error] Failed to save to browser storage.") };
     }
     this.executionHistory.popRaw();
+    this._fbMirror = null;
+    this._fbDirtyRows = null;
+    this._fbDirtyHasRows = false;
+    this._fbMirrorSpan = 0;
 
     return {
       ok: true,
@@ -9670,6 +11089,7 @@ class MarsEngine {
       cop1: cop1Copy,
       fpuFlags: fpuCopy,
       fpuControlStatus: this.getFpuControlStatus(),
+      ...(this.system?.isAnyActive?.() ? { systemSummary: this.system.getSummary() } : {}),
       warnings: this.program.warnings.length === 0 ? [] : this.program.warnings.map((warning) => ({ ...warning })),
       errors: this.program.errors.length === 0 ? [] : this.program.errors.map((error) => ({ ...error }))
     };
@@ -9728,7 +11148,44 @@ class MarsEngine {
     }
     return preparedInstruction.jumpTargetValue;
   }
+  resetPerfCounters() {
+    this._perfInstructions = 0;
+    this._perfCompiledSteps = 0;
+    this._perfMemReads = 0;
+    this._perfMemWrites = 0;
+    this._perfBytesRead = 0;
+    this._perfBytesWritten = 0;
+    this._perfSyscalls = 0;
+  }
+
+  getPerfCounters() {
+    return {
+      instructions: this._perfInstructions || 0,
+      compiledSteps: this._perfCompiledSteps || 0,
+      memReads: this._perfMemReads || 0,
+      memWrites: this._perfMemWrites || 0,
+      bytesRead: this._perfBytesRead || 0,
+      bytesWritten: this._perfBytesWritten || 0,
+      syscalls: this._perfSyscalls || 0,
+      steps: this.steps || 0,
+      pc: this.pc >>> 0,
+      halted: this.halted === true,
+      assembled: this.assembled === true,
+      memoryWordCount: this.memoryWords?.size || 0,
+      memoryByteCount: this.memoryBytes?.size || 0,
+      heapBytes: this.memoryMap?.heapBase != null ? Math.max(0, (this.heapPointer >>> 0) - (this.memoryMap.heapBase >>> 0)) : 0,
+      historyCount: this.executionHistory?.count || 0,
+      historyBytes: this.executionHistory?.bytes || 0,
+      historyCapacity: this.backstepHistoryPolicy?.maxBacksteps || 0,
+      compiledCount: this.compiledText?.opIds?.length || 0,
+      breakpointsCount: this.breakpoints?.size || 0,
+      observerCount: (this.instructionObservers?.size || 0) + (this.memoryAccessObservers?.size || 0),
+      pagedCacheCount: this._memPages?.size || 0
+    };
+  }
+
   executeSyscall() {
+    this._perfSyscalls += 1;
     const service = this.registers[2] | 0;
     const outerHistoryJournal = this.activeHistoryJournal;
     const syscallTransaction = this.captureState({ captureMemory: true });
@@ -9800,14 +11257,69 @@ class MarsEngine {
       return EMPTY_INSTRUCTION_RESULT;
     }
 
+    if (this.system?.isPrivilegeActive?.() && PRIVILEGED_SYSTEM_OPCODES.has(opcode) && this.system.isUserMode()) {
+      return this.raiseSystemException({
+        exceptionCode: EXCEPTION_CODES.COPROCESSOR_UNUSABLE,
+        detail: "run_coprocessor_unusable",
+        message: translateText("Privileged instruction '{opcode}' executed in user mode.", { opcode })
+      });
+    }
+
     if (opcode === "eret") {
       this.llReservationAddress = null;
+      const status = this.cop0Registers[COP0_REGISTERS.status] | 0;
+      if ((status & (1 << 2)) !== 0) {
+        // ERL set: clear ERL and return to ErrorEPC ($30)
+        this.setCop0Value(COP0_REGISTERS.status, status & ~(1 << 2));
+        this.forceZeroRegister();
+        return { nextPc: this.cop0Registers[COP0_REGISTERS.errorepc] >>> 0, noDelay: true };
+      }
       this.setCop0Value(
         COP0_REGISTERS.status,
-        this.cop0Registers[COP0_REGISTERS.status] & ~(1 << 1)
+        status & ~(1 << 1)
       );
       this.forceZeroRegister();
       return { nextPc: this.cop0Registers[COP0_REGISTERS.epc] >>> 0, noDelay: true };
+    }
+
+    if (opcode === "tlbr") { this.system?.executeTlbr?.(); return EMPTY_INSTRUCTION_RESULT; }
+    if (opcode === "tlbwi") { this.system?.executeTlbwi?.(); return EMPTY_INSTRUCTION_RESULT; }
+    if (opcode === "tlbwr") { this.system?.executeTlbwr?.(); return EMPTY_INSTRUCTION_RESULT; }
+    if (opcode === "tlbp") { this.system?.executeTlbp?.(); return EMPTY_INSTRUCTION_RESULT; }
+    if (opcode === "sync") { return EMPTY_INSTRUCTION_RESULT; }
+    if (opcode === "wait") {
+      if (this.pendingExternalInterrupt !== 0 || this.system?.hasDeliverableInterrupt?.()) {
+        return EMPTY_INSTRUCTION_RESULT;
+      }
+      // In System Mode with no pending interrupt or queued device input,
+      // yield one UI frame (~16 ms) instead of pinning a CPU core at 100%.
+      if (this.system?.isSystemDevicesActive?.() && !this.system.hasPendingInput?.()) {
+        return { sleepMs: 16 };
+      }
+      return { sleepMs: 1 };
+    }
+    if (opcode === "di" || opcode === "ei") {
+      const rt = tokens.length >= 2 ? this.resolvePreparedRegisterOperand(tokens, registerOperands, 1) : 0;
+      const oldStatus = this.cop0Registers[COP0_REGISTERS.status] | 0;
+      if (rt !== null && rt !== 0) this.setRegisterValue(rt, oldStatus);
+      this.setCop0Value(COP0_REGISTERS.status, opcode === "ei" ? (oldStatus | 1) : (oldStatus & ~1));
+      this.forceZeroRegister();
+      return EMPTY_INSTRUCTION_RESULT;
+    }
+    if (opcode === "rdhwr" && tokens.length >= 3) {
+      const rt = this.resolvePreparedRegisterOperand(tokens, registerOperands, 1);
+      const rdNorm = normalizeRegisterToken(tokens[2]);
+      const rd = /^\d+$/.test(rdNorm) ? Number.parseInt(rdNorm, 10) : this.resolvePreparedImmediateOperand(tokens, immediateOperands, 2);
+      if (rt !== null && Number.isFinite(rd)) {
+        const hw = rd | 0;
+        let val = 0;
+        if (hw === 2) val = this.cop0Registers[COP0_REGISTERS.count] | 0;
+        else if (hw === 3) val = 1;
+        else if (hw === 29) val = this.system ? this.system.readCop0(4, 2) : 0;
+        this.setRegisterValue(rt, val);
+      }
+      this.forceZeroRegister();
+      return EMPTY_INSTRUCTION_RESULT;
     }
 
     if (opcode === "break") {
@@ -9889,6 +11401,7 @@ class MarsEngine {
         if (opcode === "lw") this.setRegisterValue(gpr, this.readWord(addr));
         else this.writeWord(addr, this.registers[gpr]);
       } catch (error) {
+        if (error?.isSystemException === true) return this.raiseSystemException(error);
         const writeOp = opcode === "sw";
         return this.raiseException(
           writeOp ? EXCEPTION_CODES.ADDRESS_STORE : EXCEPTION_CODES.ADDRESS_LOAD,
@@ -9921,6 +11434,7 @@ class MarsEngine {
         else if (opcode === "lhu") this.setRegisterValue(gpr, this.readHalf(addr, false));
         else this.writeHalf(addr, this.registers[gpr]);
       } catch (error) {
+        if (error?.isSystemException === true) return this.raiseSystemException(error);
         return this.raiseException(
           writeOp ? EXCEPTION_CODES.ADDRESS_STORE : EXCEPTION_CODES.ADDRESS_LOAD,
           error?.message ?? translateText("memory exception"),
@@ -10121,9 +11635,16 @@ class MarsEngine {
     if (EXECUTION_OPCODE_GROUPS.cop0.has(opcode) && tokens.length >= 3) {
       const rt = this.resolvePreparedRegisterOperand(tokens, registerOperands, 1);
       const rd = this.resolveCop0Register(tokens[2]);
+      const sel = tokens.length >= 4 ? ((this.resolvePreparedImmediateOperand(tokens, immediateOperands, 3) | 0) & 0x7) : 0;
       if (rt !== null && rd !== null) {
-        if (opcode === "mfc0") this.setRegisterValue(rt, this.cop0Registers[rd] | 0);
-        else this.setCop0Value(rd, this.registers[rt] | 0);
+        if (opcode === "mfc0") {
+          const sysActive = Boolean(this.system?.isAnyActive?.());
+          this.setRegisterValue(rt, sysActive ? this.system.readCop0(rd, sel) : (this.cop0Registers[rd] | 0));
+        } else {
+          const val = this.registers[rt] | 0;
+          if (this.system?.isAnyActive?.()) this.system.writeCop0(rd, sel, val);
+          else this.setCop0Value(rd, val);
+        }
       }
       this.forceZeroRegister();
       return EMPTY_INSTRUCTION_RESULT;
@@ -10173,17 +11694,29 @@ class MarsEngine {
         if (opcode === "ll") {
           const loadedValue = this.readWord(addr);
           this.setRegisterValue(gpr, loadedValue);
-          this.llReservationAddress = addr;
+          if (this.system?.isMemoryHookActive?.()) {
+            const tx = this.system.translateAddress(addr, "read");
+            this.llReservationAddress = tx.ok ? (tx.paddr >>> 0) : addr;
+          } else {
+            this.llReservationAddress = addr;
+          }
         }
         else if (opcode === "sc") {
           this.assertAddressInStrictMemoryModel(addr, 4, "write");
           if (addr % 4 !== 0) {
             throw new Error(translateText("Address not aligned on word boundary: {address}", { address: toHex(addr) }));
           }
-          this.assertWritableAddress(addr, 4);
+          let checkAddr = addr;
+          if (this.system?.isMemoryHookActive?.()) {
+            const tx = this.system.translateAddress(addr, "write");
+            if (!tx.ok) throw tx.exception;
+            checkAddr = tx.paddr >>> 0;
+          } else {
+            this.assertWritableAddress(addr, 4);
+          }
           const source = this.registers[gpr] | 0;
           const succeeded = this.llReservationAddress != null
-            && (this.llReservationAddress >>> 0) === addr;
+            && (this.llReservationAddress >>> 0) === checkAddr;
           this.llReservationAddress = null;
           if (succeeded) this.writeWord(addr, source);
           this.setRegisterValue(gpr, succeeded ? 1 : 0);
@@ -10203,24 +11736,44 @@ class MarsEngine {
           const source = this.registers[gpr] | 0;
           const width = (addr % 4) + 1;
           const baseAddress = (addr - width + 1) >>> 0;
-          const values = Array.from(
-            { length: width },
-            (_unused, index) => getWordByte(source, 4 - width + index)
-          );
-          this.writeBytesAtomic(baseAddress, values);
-          if (this.activeRuntimeMemoryAccesses !== null || this.memoryAccessObservers.size > 0) {
+          if (this.system?.isMemoryHookActive?.()) {
             for (let i = 0; i < width; i += 1) {
-              this.notifyMemoryObservers("write", (addr - i) >>> 0, 1, getWordByte(source, 3 - i));
+              const tx = this.system.translateAddress((baseAddress + i) >>> 0, "write");
+              if (!tx.ok) throw tx.exception;
+            }
+            for (let i = 0; i < width; i += 1) {
+              this.writeByte((baseAddress + i) >>> 0, getWordByte(source, 4 - width + i));
+            }
+          } else {
+            const values = Array.from(
+              { length: width },
+              (_unused, index) => getWordByte(source, 4 - width + index)
+            );
+            this.writeBytesAtomic(baseAddress, values);
+            if (this.activeRuntimeMemoryAccesses !== null || this.memoryAccessObservers.size > 0) {
+              for (let i = 0; i < width; i += 1) {
+                this.notifyMemoryObservers("write", (addr - i) >>> 0, 1, getWordByte(source, 3 - i));
+              }
             }
           }
         } else if (opcode === "swr") {
           const source = this.registers[gpr] | 0;
           const width = 4 - (addr % 4);
-          const values = Array.from({ length: width }, (_unused, index) => getWordByte(source, index));
-          this.writeBytesAtomic(addr, values);
-          if (this.activeRuntimeMemoryAccesses !== null || this.memoryAccessObservers.size > 0) {
+          if (this.system?.isMemoryHookActive?.()) {
             for (let i = 0; i < width; i += 1) {
-              this.notifyMemoryObservers("write", (addr + i) >>> 0, 1, getWordByte(source, i));
+              const tx = this.system.translateAddress((addr + i) >>> 0, "write");
+              if (!tx.ok) throw tx.exception;
+            }
+            for (let i = 0; i < width; i += 1) {
+              this.writeByte((addr + i) >>> 0, getWordByte(source, i));
+            }
+          } else {
+            const values = Array.from({ length: width }, (_unused, index) => getWordByte(source, index));
+            this.writeBytesAtomic(addr, values);
+            if (this.activeRuntimeMemoryAccesses !== null || this.memoryAccessObservers.size > 0) {
+              for (let i = 0; i < width; i += 1) {
+                this.notifyMemoryObservers("write", (addr + i) >>> 0, 1, getWordByte(source, i));
+              }
             }
           }
         } else if (opcode === "lwc1") this.setCop1Value(fpr, this.readWord(addr));
@@ -10235,6 +11788,7 @@ class MarsEngine {
           this.writeDoubleWords(addr, this.cop1Registers[fpr], this.cop1Registers[fpr + 1]);
         }
       } catch (error) {
+        if (error?.isSystemException === true) return this.raiseSystemException(error);
         const writeOp = EXECUTION_OPCODE_GROUPS.memoryWrite.has(opcode);
         return this.raiseException(writeOp ? EXCEPTION_CODES.ADDRESS_STORE : EXCEPTION_CODES.ADDRESS_LOAD, error?.message ?? translateText("memory exception"), addr);
       }

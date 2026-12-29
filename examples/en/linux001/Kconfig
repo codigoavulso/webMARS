@@ -1,0 +1,12 @@
+# Linux 0.01 MIPS32 Kernel Configuration
+config MINIX_FS
+  bool "Enable Minix v1 filesystem on Block Disk DMA"
+  default y
+
+config PAGING_TLB
+  bool "Enable kuseg TLB paging verification"
+  default y
+
+config LINUX_JIFFY_CYCLES
+  int "Instructions per COP0 timer jiffy"
+  default 2500

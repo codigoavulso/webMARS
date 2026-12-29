@@ -143,12 +143,22 @@ function renderLayout(root) {
         </div>
 
         <div class="toolbar-group toolbar-benchmark-group benchmark-panel-hidden">
-          <div id="benchmark-status" class="benchmark-status" role="status" aria-live="polite" aria-label="Local performance benchmarks">
-            <span class="benchmark-title">Bench</span>
-            <span id="benchmark-compile" class="benchmark-value">Compile: —</span>
-            <span id="benchmark-assemble" class="benchmark-value">Assemble: —</span>
-            <span id="benchmark-run" class="benchmark-value">Run: —</span>
+          <div id="benchmark-status" class="benchmark-status" role="status" aria-live="off" aria-label="Local performance benchmarks">
+            <button id="benchmark-open-htop" class="benchmark-title benchmark-htop-btn" type="button" title="Open HTOP">HTOP</button>
+            <span class="benchmark-meter" aria-hidden="true">
+              <span id="benchmark-bar-vm" class="benchmark-seg benchmark-seg-vm"></span>
+              <span id="benchmark-bar-tools" class="benchmark-seg benchmark-seg-tools"></span>
+              <span id="benchmark-bar-ui" class="benchmark-seg benchmark-seg-ui"></span>
+              <span id="benchmark-bar-other" class="benchmark-seg benchmark-seg-other"></span>
+              <span id="benchmark-bar-long" class="benchmark-seg benchmark-seg-long"></span>
+            </span>
             <span id="benchmark-cpu" class="benchmark-value benchmark-cpu">JS: —</span>
+            <span id="benchmark-mips" class="benchmark-value benchmark-mips">0 i/s</span>
+            <span id="benchmark-io" class="benchmark-value benchmark-io">R:0 W:0</span>
+            <span id="benchmark-fps" class="benchmark-value benchmark-fps">— fps</span>
+            <span id="benchmark-compile" class="benchmark-value benchmark-extra">Compile: —</span>
+            <span id="benchmark-assemble" class="benchmark-value benchmark-extra">Assemble: —</span>
+            <span id="benchmark-run" class="benchmark-value benchmark-extra">Run: —</span>
           </div>
         </div>
       </section>
@@ -462,10 +472,19 @@ function renderLayout(root) {
     benchmarks: {
       group: root.querySelector(".toolbar-benchmark-group"),
       root: root.querySelector("#benchmark-status"),
+      openHtop: root.querySelector("#benchmark-open-htop"),
+      barVm: root.querySelector("#benchmark-bar-vm"),
+      barTools: root.querySelector("#benchmark-bar-tools"),
+      barUi: root.querySelector("#benchmark-bar-ui"),
+      barOther: root.querySelector("#benchmark-bar-other"),
+      barLong: root.querySelector("#benchmark-bar-long"),
       compile: root.querySelector("#benchmark-compile"),
       assemble: root.querySelector("#benchmark-assemble"),
       run: root.querySelector("#benchmark-run"),
-      cpu: root.querySelector("#benchmark-cpu")
+      cpu: root.querySelector("#benchmark-cpu"),
+      mips: root.querySelector("#benchmark-mips"),
+      io: root.querySelector("#benchmark-io"),
+      fps: root.querySelector("#benchmark-fps")
     },
     execute: {
       textBody: root.querySelector("#text-segment-body"),
@@ -558,7 +577,7 @@ function createWindowManager(refs) {
   const LINKED_EDGE_TOLERANCE_PX = 6;
   const MOVE_SNAP_MIN_SPAN_PX = 24;
   const EDGE_TOUCH_TOLERANCE_PX = 1.5;
-  const SHARED_SPLITTER_THICKNESS_PX = 6;
+  const SHARED_SPLITTER_THICKNESS_PX = 8;
   const SHARED_SPLITTER_MIN_SPAN_PX = 48;
   const STACKED_MINIMIZED_HEIGHT_PX = 24;
   const TOOL_DESKTOP_MAX_WIDTH_RATIO = 0.66;
@@ -1783,7 +1802,7 @@ function createWindowManager(refs) {
     entry.element.classList.remove("stacked-tool-zoomed");
   }
 
-  function applySnapToMetrics(entry, baseMetrics, directions = "") {
+  function applySnapToMetrics(entry, baseMetrics, directions = "", excludeIds = null) {
     const metrics = clampMetrics(entry, baseMetrics);
     const desktopRect = getDesktopRect();
     const isMoveOperation = directions === "move";
@@ -1793,6 +1812,7 @@ function createWindowManager(refs) {
     const hasSouth = !isMoveOperation && directions.includes("s");
     const targets = [...windows.values()].filter((candidate) => {
       if (candidate === entry || !isVisibleEntry(candidate)) return false;
+      if (excludeIds && excludeIds.has(candidate.id)) return false;
       return true;
     });
 
@@ -2125,6 +2145,88 @@ function createWindowManager(refs) {
     };
   }
 
+  function getLinkedResizeWindowIds(linkedResize) {
+    if (!linkedResize?.edgeGroups?.length) return null;
+    const ids = new Set();
+    linkedResize.edgeGroups.forEach((group) => {
+      (group.nodes || []).forEach((nodeKey) => {
+        const parsed = parseEdgeNodeKey(nodeKey);
+        if (parsed?.id) ids.add(parsed.id);
+      });
+    });
+    return ids.size ? ids : null;
+  }
+
+  function computeLinkedDeltaRange(linkedResize, sourceEdge) {
+    if (!linkedResize?.edgeGroups?.length) return null;
+    const group = linkedResize.edgeGroups.find((entry) => entry.sourceEdge === sourceEdge);
+    if (!group) return null;
+    const desktopRect = getDesktopRect();
+    let minDelta = -Infinity;
+    let maxDelta = Infinity;
+    group.nodes.forEach((nodeKey) => {
+      const parsed = parseEdgeNodeKey(nodeKey);
+      if (!parsed) return;
+      const target = windows.get(parsed.id);
+      const start = linkedResize.startMetricsById[parsed.id];
+      if (!target || !start || !canUseDesktopLinkedResize(target)) return;
+      const { minWidth, minHeight } = getMinSize(target);
+      const effMinW = desktopRect.width > 0 ? Math.min(minWidth, desktopRect.width) : minWidth;
+      const effMinH = desktopRect.height > 0 ? Math.min(minHeight, desktopRect.height) : minHeight;
+      if (parsed.edge === "w") {
+        minDelta = Math.max(minDelta, -start.left);
+        maxDelta = Math.min(maxDelta, start.width - effMinW);
+      } else if (parsed.edge === "e") {
+        minDelta = Math.max(minDelta, effMinW - start.width);
+        if (desktopRect.width > 0) {
+          maxDelta = Math.min(maxDelta, desktopRect.width - (start.left + start.width));
+        }
+      } else if (parsed.edge === "n") {
+        minDelta = Math.max(minDelta, -start.top);
+        maxDelta = Math.min(maxDelta, start.height - effMinH);
+      } else if (parsed.edge === "s") {
+        minDelta = Math.max(minDelta, effMinH - start.height);
+        if (desktopRect.height > 0) {
+          maxDelta = Math.min(maxDelta, desktopRect.height - (start.top + start.height));
+        }
+      }
+    });
+    if (!Number.isFinite(minDelta)) minDelta = -Infinity;
+    if (!Number.isFinite(maxDelta)) maxDelta = Infinity;
+    if (minDelta > maxDelta) return { min: 0, max: 0 };
+    return { min: minDelta, max: maxDelta };
+  }
+
+  function clampSourceMetricsForLinkedResize(linkedResize, sourceMetrics) {
+    if (!linkedResize || !sourceMetrics) return sourceMetrics;
+    const clamped = { ...sourceMetrics };
+    const start = linkedResize.sourceStart;
+    linkedResize.edgeGroups.forEach((group) => {
+      const range = computeLinkedDeltaRange(linkedResize, group.sourceEdge);
+      if (!range) return;
+      if (group.sourceEdge === "w") {
+        const rawDelta = clamped.left - start.left;
+        const delta = Math.max(range.min, Math.min(range.max, rawDelta));
+        clamped.left = start.left + delta;
+        clamped.width = start.width - delta;
+      } else if (group.sourceEdge === "e") {
+        const rawDelta = (clamped.left + clamped.width) - (start.left + start.width);
+        const delta = Math.max(range.min, Math.min(range.max, rawDelta));
+        clamped.width = start.width + delta;
+      } else if (group.sourceEdge === "n") {
+        const rawDelta = clamped.top - start.top;
+        const delta = Math.max(range.min, Math.min(range.max, rawDelta));
+        clamped.top = start.top + delta;
+        clamped.height = start.height - delta;
+      } else if (group.sourceEdge === "s") {
+        const rawDelta = (clamped.top + clamped.height) - (start.top + start.height);
+        const delta = Math.max(range.min, Math.min(range.max, rawDelta));
+        clamped.height = start.height + delta;
+      }
+    });
+    return clamped;
+  }
+
   function applyLinkedResizeState(linkedResize, sourceMetrics) {
     if (!linkedResize || !sourceMetrics) return;
     const sourceStart = linkedResize.sourceStart;
@@ -2301,11 +2403,18 @@ function createWindowManager(refs) {
     if (next.height !== start.height && resizing.entry.element.classList.contains("interaction-dialog")) {
       resizing.entry.element.classList.add("dialog-user-sized");
     }
-    const nextMetrics = event.altKey
+    const activeLinked = !event.altKey ? resizing.linkedResize : null;
+    const linkedExcludeIds = activeLinked ? getLinkedResizeWindowIds(activeLinked) : null;
+    let nextMetrics = event.altKey
       ? clampMetrics(resizing.entry, next)
-      : applySnapToMetrics(resizing.entry, next, directions);
+      : applySnapToMetrics(resizing.entry, next, directions, linkedExcludeIds);
+    if (activeLinked) {
+      nextMetrics = clampSourceMetricsForLinkedResize(activeLinked, nextMetrics);
+    }
     setWindowMetrics(resizing.entry, nextMetrics, false);
-    applyLinkedResizeState(resizing.linkedResize, nextMetrics);
+    if (activeLinked) {
+      applyLinkedResizeState(activeLinked, nextMetrics);
+    }
   }
 
   function stopResizing() {
@@ -2321,11 +2430,27 @@ function createWindowManager(refs) {
     if (!state.entry) return;
     state.entry.element.classList.remove("window-dragging");
     try {
+      const activeLinked = !state.lastAltKey ? state.linkedResize : null;
       if (!isStackedMode() && !state.lastAltKey) {
-        const snapped = applySnapToMetrics(state.entry, readWindowMetrics(state.entry), state.direction);
-        setWindowMetrics(state.entry, snapped, true);
+        const excludeIds = activeLinked ? getLinkedResizeWindowIds(activeLinked) : null;
+        let snapped = applySnapToMetrics(state.entry, readWindowMetrics(state.entry), state.direction, excludeIds);
+        if (activeLinked) {
+          snapped = clampSourceMetricsForLinkedResize(activeLinked, snapped);
+          setWindowMetrics(state.entry, snapped, true);
+          applyLinkedResizeState(activeLinked, snapped);
+        } else {
+          setWindowMetrics(state.entry, snapped, true);
+        }
       }
       clampWindow(state.entry, true, true);
+      if (activeLinked) {
+        const linkedIds = getLinkedResizeWindowIds(activeLinked);
+        linkedIds?.forEach((id) => {
+          if (id === state.entry.id) return;
+          const target = windows.get(id);
+          if (target) clampWindow(target, true, true);
+        });
+      }
     } finally {
       scheduleSharedSplitterRefresh();
       if (!isStackedMode()) scheduleDesktopLayoutSave(80);
@@ -2377,6 +2502,28 @@ function createWindowManager(refs) {
       return;
     }
 
+    if (sharedDragging.linkedResize && !isStackedMode()) {
+      const sourceEdge = sharedDragging.orientation === "vertical" ? "e" : "s";
+      const range = computeLinkedDeltaRange(sharedDragging.linkedResize, sourceEdge);
+      const clampedDelta = range ? Math.max(range.min, Math.min(range.max, delta)) : delta;
+      const start = sharedDragging.linkedResize.sourceStart;
+      const sourceMetrics = sharedDragging.orientation === "vertical"
+        ? { left: start.left, top: start.top, width: start.width + clampedDelta, height: start.height }
+        : { left: start.left, top: start.top, width: start.width, height: start.height + clampedDelta };
+      setWindowMetrics(sharedDragging.first, sourceMetrics, false);
+      applyLinkedResizeState(sharedDragging.linkedResize, sourceMetrics);
+      if (sharedDragging.captureTarget?.style) {
+        if (sharedDragging.orientation === "vertical") {
+          const boundary = sourceMetrics.left + sourceMetrics.width;
+          sharedDragging.captureTarget.style.left = px(boundary - (SHARED_SPLITTER_THICKNESS_PX / 2));
+        } else {
+          const boundary = sourceMetrics.top + sourceMetrics.height;
+          sharedDragging.captureTarget.style.top = px(boundary - (SHARED_SPLITTER_THICKNESS_PX / 2));
+        }
+      }
+      return;
+    }
+
     const firstStart = sharedDragging.firstStart;
     const secondStart = sharedDragging.secondStart;
     const firstMin = getMinSize(sharedDragging.first).minWidth;
@@ -2401,6 +2548,9 @@ function createWindowManager(refs) {
         width: (secondStart.left + secondStart.width) - boundary,
         height: secondStart.height
       }, false);
+      if (sharedDragging.captureTarget?.style) {
+        sharedDragging.captureTarget.style.left = px(boundary - (SHARED_SPLITTER_THICKNESS_PX / 2));
+      }
       return;
     }
 
@@ -2420,6 +2570,9 @@ function createWindowManager(refs) {
       width: secondStart.width,
       height: (secondStart.top + secondStart.height) - boundary
     }, false);
+    if (sharedDragging.captureTarget?.style) {
+      sharedDragging.captureTarget.style.top = px(boundary - (SHARED_SPLITTER_THICKNESS_PX / 2));
+    }
   }
 
   function stopSharedSplitterDragging() {
@@ -2435,6 +2588,17 @@ function createWindowManager(refs) {
     try {
       if (isStackedMode() && state.orientation === "horizontal") {
         layoutStackedWindows(true);
+      } else if (state.linkedResize) {
+        const linkedIds = getLinkedResizeWindowIds(state.linkedResize);
+        if (linkedIds?.size) {
+          linkedIds.forEach((id) => {
+            const target = windows.get(id);
+            if (target) clampWindow(target, true, true);
+          });
+        } else {
+          clampWindow(state.first, true, true);
+          clampWindow(state.second, true, true);
+        }
       } else {
         clampWindow(state.first, true, true);
         clampWindow(state.second, true, true);
@@ -2664,12 +2828,15 @@ function createWindowManager(refs) {
     sharedSplitters.clear();
   }
 
-  function createSharedSplitter(orientation, first, second, metrics) {
+  function createSharedSplitter(orientation, first, second, metrics, extraEntries = []) {
     const splitter = document.createElement("div");
     splitter.className = `desktop-shared-splitter ${orientation === "vertical" ? "splitter-vertical" : "splitter-horizontal"}`;
-    const firstZ = Number.parseInt(first?.element?.style?.zIndex || "0", 10) || WINDOW_Z_BASE;
-    const secondZ = Number.parseInt(second?.element?.style?.zIndex || "0", 10) || WINDOW_Z_BASE;
-    splitter.style.zIndex = `${Math.max(WINDOW_Z_BASE, Math.min(WINDOW_Z_MAX - 1, Math.max(firstZ, secondZ) + 1))}`;
+    const groupEntries = [first, second, ...extraEntries].filter(Boolean);
+    const maxZ = groupEntries.reduce(
+      (best, entry) => Math.max(best, Number.parseInt(entry?.element?.style?.zIndex || "0", 10) || WINDOW_Z_BASE),
+      WINDOW_Z_BASE
+    );
+    splitter.style.zIndex = `${Math.max(WINDOW_Z_BASE, Math.min(WINDOW_Z_MAX - 1, maxZ + 1))}`;
     splitter.style.left = px(metrics.left);
     splitter.style.top = px(metrics.top);
     splitter.style.width = px(metrics.width);
@@ -2681,11 +2848,14 @@ function createWindowManager(refs) {
       if (event.button !== 0) return;
       if (isStackedMode() && orientation === "horizontal" && (first.minimized || second.minimized)) return;
       event.preventDefault();
+      event.stopPropagation();
       stopAllWindowInteractions();
+      const sourceDirection = orientation === "vertical" ? "e" : "s";
       sharedDragging = {
         orientation,
         first,
         second,
+        linkedResize: isStackedMode() ? null : buildLinkedResizeState(first, sourceDirection),
         pointerId: event.pointerId,
         captureTarget: splitter,
         startPointer: orientation === "vertical" ? event.clientX : event.clientY,
@@ -2705,6 +2875,7 @@ function createWindowManager(refs) {
 
   function refreshSharedSplitters() {
     const entries = [...windows.values()].filter((entry) => entry.kind === "native" && isVisibleEntry(entry) && !entry.maximized);
+    const segments = [];
     for (let i = 0; i < entries.length; i += 1) {
       for (let j = i + 1; j < entries.length; j += 1) {
         const a = entries[i];
@@ -2712,41 +2883,98 @@ function createWindowManager(refs) {
         const aMetrics = readWindowMetrics(a);
         const bMetrics = readWindowMetrics(b);
 
-        if (nearlyEqual(aMetrics.left + aMetrics.width, bMetrics.left) || nearlyEqual(bMetrics.left + bMetrics.width, aMetrics.left)) {
+        if (nearlyLinkedEdge(aMetrics.left + aMetrics.width, bMetrics.left) || nearlyLinkedEdge(bMetrics.left + bMetrics.width, aMetrics.left)) {
           const leftEntry = (aMetrics.left <= bMetrics.left) ? a : b;
           const rightEntry = leftEntry === a ? b : a;
           const leftMetrics = leftEntry === a ? aMetrics : bMetrics;
           const rightMetrics = rightEntry === a ? aMetrics : bMetrics;
-          const overlap = overlapSize(leftMetrics.top, leftMetrics.top + leftMetrics.height, rightMetrics.top, rightMetrics.top + rightMetrics.height);
+          const spanStart = Math.max(leftMetrics.top, rightMetrics.top);
+          const spanEnd = Math.min(leftMetrics.top + leftMetrics.height, rightMetrics.top + rightMetrics.height);
+          const overlap = spanEnd - spanStart;
           if (overlap >= SHARED_SPLITTER_MIN_SPAN_PX) {
             const boundary = (leftMetrics.left + leftMetrics.width + rightMetrics.left) / 2;
-            createSharedSplitter("vertical", leftEntry, rightEntry, {
-              left: boundary - (SHARED_SPLITTER_THICKNESS_PX / 2),
-              top: Math.max(leftMetrics.top, rightMetrics.top),
-              width: SHARED_SPLITTER_THICKNESS_PX,
-              height: overlap
+            segments.push({
+              orientation: "vertical",
+              first: leftEntry,
+              second: rightEntry,
+              boundary,
+              spanStart,
+              spanEnd,
+              entries: [leftEntry, rightEntry]
             });
           }
         }
 
-        if (nearlyEqual(aMetrics.top + aMetrics.height, bMetrics.top) || nearlyEqual(bMetrics.top + bMetrics.height, aMetrics.top)) {
+        if (nearlyLinkedEdge(aMetrics.top + aMetrics.height, bMetrics.top) || nearlyLinkedEdge(bMetrics.top + bMetrics.height, aMetrics.top)) {
           const topEntry = (aMetrics.top <= bMetrics.top) ? a : b;
           const bottomEntry = topEntry === a ? b : a;
           const topMetrics = topEntry === a ? aMetrics : bMetrics;
           const bottomMetrics = bottomEntry === a ? aMetrics : bMetrics;
-          const overlap = overlapSize(topMetrics.left, topMetrics.left + topMetrics.width, bottomMetrics.left, bottomMetrics.left + bottomMetrics.width);
+          const spanStart = Math.max(topMetrics.left, bottomMetrics.left);
+          const spanEnd = Math.min(topMetrics.left + topMetrics.width, bottomMetrics.left + bottomMetrics.width);
+          const overlap = spanEnd - spanStart;
           if (overlap >= SHARED_SPLITTER_MIN_SPAN_PX) {
             const boundary = (topMetrics.top + topMetrics.height + bottomMetrics.top) / 2;
-            createSharedSplitter("horizontal", topEntry, bottomEntry, {
-              left: Math.max(topMetrics.left, bottomMetrics.left),
-              top: boundary - (SHARED_SPLITTER_THICKNESS_PX / 2),
-              width: overlap,
-              height: SHARED_SPLITTER_THICKNESS_PX
+            segments.push({
+              orientation: "horizontal",
+              first: topEntry,
+              second: bottomEntry,
+              boundary,
+              spanStart,
+              spanEnd,
+              entries: [topEntry, bottomEntry]
             });
           }
         }
       }
     }
+
+    // Merge collinear contiguous segments (e.g., Principal|Registers and Messages|Registers)
+    // into one unified splitter handle so the entire shared edge behaves identically.
+    const merged = [];
+    const mergeGapTolerance = LINKED_EDGE_TOLERANCE_PX + 2;
+    for (const orientation of ["vertical", "horizontal"]) {
+      const group = segments
+        .filter((seg) => seg.orientation === orientation)
+        .sort((a, b) => (a.boundary - b.boundary) || (a.spanStart - b.spanStart));
+      for (const seg of group) {
+        const target = merged.find((item) => (
+          item.orientation === orientation
+          && Math.abs(item.boundary - seg.boundary) <= LINKED_EDGE_TOLERANCE_PX
+          && seg.spanStart <= item.spanEnd + mergeGapTolerance
+          && seg.spanEnd >= item.spanStart - mergeGapTolerance
+        ));
+        if (!target) {
+          merged.push({ ...seg, entries: [...seg.entries] });
+        } else {
+          target.boundary = (target.boundary + seg.boundary) / 2;
+          target.spanStart = Math.min(target.spanStart, seg.spanStart);
+          target.spanEnd = Math.max(target.spanEnd, seg.spanEnd);
+          seg.entries.forEach((entry) => {
+            if (!target.entries.includes(entry)) target.entries.push(entry);
+          });
+        }
+      }
+    }
+
+    merged.forEach((seg) => {
+      const extras = seg.entries.filter((entry) => entry !== seg.first && entry !== seg.second);
+      if (seg.orientation === "vertical") {
+        createSharedSplitter("vertical", seg.first, seg.second, {
+          left: seg.boundary - (SHARED_SPLITTER_THICKNESS_PX / 2),
+          top: seg.spanStart,
+          width: SHARED_SPLITTER_THICKNESS_PX,
+          height: seg.spanEnd - seg.spanStart
+        }, extras);
+      } else {
+        createSharedSplitter("horizontal", seg.first, seg.second, {
+          left: seg.spanStart,
+          top: seg.boundary - (SHARED_SPLITTER_THICKNESS_PX / 2),
+          width: seg.spanEnd - seg.spanStart,
+          height: SHARED_SPLITTER_THICKNESS_PX
+        }, extras);
+      }
+    });
   }
 
   function scheduleSharedSplitterRefresh() {
@@ -2881,18 +3109,17 @@ function createWindowManager(refs) {
       if (entry.minimized) return;
       if (isStackedMode() && isStackedFlowEntry(entry)) {
         layoutStackedWindows(true);
-        return;
       }
-      if (dragging || resizing || sharedDragging) clampWindow(entry, true, true);
     });
 
     if (typeof ResizeObserver === "function") {
       const observer = new ResizeObserver(() => {
-        if (entry.maximized) return;
+        if (entry.maximized || dragging || resizing || sharedDragging) return;
         if (isStackedMode() && isStackedFlowEntry(entry)) return;
         if (entry.resizeFrame !== null) window.cancelAnimationFrame(entry.resizeFrame);
         entry.resizeFrame = window.requestAnimationFrame(() => {
           entry.resizeFrame = null;
+          if (entry.maximized || dragging || resizing || sharedDragging) return;
           clampWindow(entry, true, false);
         });
       });
@@ -4772,14 +4999,166 @@ function scrollElementWithinContainer(target, container, options = {}) {
     if (event.detail?.mode !== "run" && bottomPane === "messages") setBottomPane("data");
   });
 
+  const VIRTUAL_TEXT_THRESHOLD = 150;
+  const VIRTUAL_TEXT_OVERSCAN = 12;
+  const VIRTUAL_TEXT_DEFAULT_ROW_HEIGHT = 20;
   let lastDataColumns = getDataColumns();
+  let textRowMap = new Map();
+  let lastCurrentTextRow = null;
+  let lastScrolledTextRow = null;
+  let lastScrolledDataAddress = null;
+  let dataCellCache = null;
+  let cachedTextHeaderHeight = -1;
+  let cachedDataHeaderHeight = -1;
+  let executeScrollFrame = null;
+  let pendingTextScrollRow = null;
+  let pendingDataScrollCell = null;
+  let virtualTextState = null;
+  let virtualScrollBound = false;
+  let virtualScrollFrame = null;
+  let lastVirtualPc = null;
+
+  function buildTextRowHtml(row, isCurrent, disableHighlights, displayAddressesHex) {
+    const checked = row.breakpoint ? "checked" : "";
+    const classes = [];
+    if (isCurrent && !disableHighlights) classes.push("current-row", "updated-row");
+    const cls = classes.join(" ");
+    return `<tr class="${cls}" data-text-address="${row.address}"><td><input type="checkbox" data-breakpoint-address="${row.address}" ${checked}></td><td>${formatProgramAddress(row.address, row.addressHex, displayAddressesHex)}</td><td>${escapeHtml(row.code)}</td><td>${escapeHtml(row.basic)}</td><td>${escapeHtml(row.source)}</td></tr>`;
+  }
+
+  function renderVirtualTextSlice(force = false) {
+    const state = virtualTextState;
+    if (!state) return null;
+    const wrap = state.wrap;
+    const total = state.rows.length;
+    const rowH = state.rowHeight;
+    const viewH = Math.max(180, wrap.clientHeight || 320);
+    const scrollTop = Math.max(0, wrap.scrollTop || 0);
+    const visibleStart = Math.max(0, Math.floor(scrollTop / rowH));
+    const visibleCount = Math.max(10, Math.ceil(viewH / rowH));
+    const start = Math.max(0, visibleStart - VIRTUAL_TEXT_OVERSCAN);
+    const end = Math.min(total, visibleStart + visibleCount + VIRTUAL_TEXT_OVERSCAN);
+    if (!force && start === state.lastStart && end === state.lastEnd) {
+      return lastCurrentTextRow;
+    }
+    state.lastStart = start;
+    state.lastEnd = end;
+    const topH = start * rowH;
+    const bottomH = Math.max(0, (total - end) * rowH);
+    const activePc = state.disableHighlights || !Number.isFinite(state.activePc) ? -1 : (state.activePc >>> 0);
+    const parts = [];
+    if (topH > 0) {
+      parts.push(`<tr class="virtual-spacer" aria-hidden="true"><td colspan="5" style="height:${topH}px;padding:0;border:0"></td></tr>`);
+    }
+    for (let i = start; i < end; i += 1) {
+      const row = state.rows[i];
+      parts.push(buildTextRowHtml(row, (row.address >>> 0) === activePc, state.disableHighlights, state.displayAddressesHex));
+    }
+    if (bottomH > 0) {
+      parts.push(`<tr class="virtual-spacer" aria-hidden="true"><td colspan="5" style="height:${bottomH}px;padding:0;border:0"></td></tr>`);
+    }
+    execute.textBody.innerHTML = parts.join("");
+    textRowMap = new Map();
+    lastCurrentTextRow = null;
+    if (execute.textBody.rows) {
+      const domRows = execute.textBody.rows;
+      for (let i = 0; i < domRows.length; i += 1) {
+        const tr = domRows[i];
+        const rawAddr = tr.dataset?.textAddress;
+        if (rawAddr != null && rawAddr !== "") {
+          const addr = Number(rawAddr) >>> 0;
+          textRowMap.set(addr, tr);
+          if (tr.classList?.contains("current-row")) lastCurrentTextRow = tr;
+        }
+      }
+      if (!state.rowHeightMeasured) {
+        const sample = domRows[topH > 0 ? 1 : 0];
+        const measured = sample?.getBoundingClientRect?.().height || 0;
+        if (measured >= 12 && measured <= 48) {
+          state.rowHeight = measured;
+          state.rowHeightMeasured = true;
+        }
+      }
+    }
+    return lastCurrentTextRow;
+  }
+
+  function ensureVirtualScrollListener(wrap) {
+    if (virtualScrollBound || !wrap || typeof wrap.addEventListener !== "function") return;
+    virtualScrollBound = true;
+    wrap.addEventListener("scroll", () => {
+      if (!virtualTextState || virtualScrollFrame !== null) return;
+      if (typeof window.requestAnimationFrame !== "function") {
+        renderVirtualTextSlice(false);
+        return;
+      }
+      virtualScrollFrame = window.requestAnimationFrame(() => {
+        virtualScrollFrame = null;
+        renderVirtualTextSlice(false);
+      });
+    }, { passive: true });
+  }
+
+  function clearExecuteScrollState() {
+    if (executeScrollFrame !== null && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(executeScrollFrame);
+    }
+    executeScrollFrame = null;
+    pendingTextScrollRow = null;
+    pendingDataScrollCell = null;
+  }
+
+  function scheduleExecuteScroll(textRow, dataCell) {
+    if (textRow) pendingTextScrollRow = textRow;
+    if (dataCell) pendingDataScrollCell = dataCell;
+    if (!pendingTextScrollRow && !pendingDataScrollCell) return;
+    if (typeof window.requestAnimationFrame !== "function") return;
+    if (executeScrollFrame !== null) return;
+    executeScrollFrame = window.requestAnimationFrame(() => {
+      executeScrollFrame = null;
+      const tRow = pendingTextScrollRow;
+      const dCell = pendingDataScrollCell;
+      pendingTextScrollRow = null;
+      pendingDataScrollCell = null;
+      if (tRow && tRow.isConnected) {
+        const textTableWrap = execute.textBody.closest?.(".text-table-wrap");
+        if (textTableWrap) {
+          if (cachedTextHeaderHeight < 0) {
+            const textHeader = textTableWrap.querySelector?.("thead");
+            cachedTextHeaderHeight = textHeader instanceof HTMLElement ? textHeader.getBoundingClientRect().height : 0;
+          }
+          scrollElementWithinContainer(tRow, textTableWrap, {
+            topInset: cachedTextHeaderHeight,
+            margin: 6
+          });
+        }
+      }
+      if (dCell && dCell.isConnected) {
+        const dataTableWrap = execute.dataBody.closest?.(".data-table-wrap");
+        if (dataTableWrap) {
+          if (cachedDataHeaderHeight < 0) {
+            const dataHeader = dataTableWrap.querySelector?.("thead");
+            cachedDataHeaderHeight = dataHeader instanceof HTMLElement ? dataHeader.getBoundingClientRect().height : 0;
+          }
+          scrollElementWithinContainer(dCell, dataTableWrap, {
+            topInset: cachedDataHeaderHeight,
+            margin: 6
+          });
+        }
+      }
+    });
+  }
+
   window.addEventListener("resize", () => {
+    cachedTextHeaderHeight = -1;
+    cachedDataHeaderHeight = -1;
     refreshDataControlLabels();
     // The desktop split has no switcher, so anything on loan goes home.
     if (getDataColumns() === DATA_COLUMNS_DESKTOP && bottomPane !== "data") setBottomPane("data");
     const columns = getDataColumns();
     if (columns === lastDataColumns) return;
     lastDataColumns = columns;
+    dataCellCache = null;
     // Halving the row also halves the page, so the current offset has to land
     // on a boundary of the new geometry before the table is drawn again.
     const pageBytes = getDataPageBytes();
@@ -4828,7 +5207,9 @@ function scrollElementWithinContainer(target, container, options = {}) {
       }
       // The incremental path only moves highlights, so it has to be sure the table
       // on screen is still the program this snapshot describes.
-      const renderedRowCount = execute.textBody.querySelectorAll("tr[data-text-address]").length;
+      const renderedRowCount = execute.textBody.dataset?.rowCount != null
+        ? Number(execute.textBody.dataset.rowCount)
+        : execute.textBody.querySelectorAll("tr[data-text-address]").length;
       const incrementalRuntime = options.incrementalRuntime === true
         && lastSnapshot
         && sameAssembly
@@ -4853,24 +5234,109 @@ function scrollElementWithinContainer(target, container, options = {}) {
         focusDataAddress
       };
 
-      if (incrementalRuntime) {
-        execute.textBody.querySelectorAll("tr.current-row, tr.updated-row").forEach((row) => {
-          row.classList.remove("current-row", "updated-row");
-        });
-        if (!disableHighlights && Number.isFinite(snapshot.pc)) {
-          const currentRow = execute.textBody.querySelector(`tr[data-text-address="${snapshot.pc >>> 0}"]`);
-          currentRow?.classList.add("current-row", "updated-row");
+      let currentTextRow = null;
+      if (incrementalRuntime && virtualTextState) {
+        const nextPc = Number.isFinite(snapshot.pc) ? (snapshot.pc >>> 0) : null;
+        virtualTextState.activePc = nextPc;
+        virtualTextState.disableHighlights = disableHighlights;
+        if (lastCurrentTextRow) {
+          lastCurrentTextRow.classList.remove("current-row", "updated-row");
+          lastCurrentTextRow = null;
+        }
+        if (!disableHighlights && nextPc !== null) {
+          currentTextRow = textRowMap.get(nextPc) || null;
+          if (currentTextRow) {
+            currentTextRow.classList.add("current-row", "updated-row");
+            lastCurrentTextRow = currentTextRow;
+          } else if (!disableAutoScroll && nextPc !== lastVirtualPc) {
+            const idx = virtualTextState.addrToIndex.get(nextPc);
+            if (idx != null) {
+              const rowH = virtualTextState.rowHeight;
+              const viewH = Math.max(180, virtualTextState.wrap.clientHeight || 320);
+              virtualTextState.wrap.scrollTop = Math.max(0, (idx * rowH) - (viewH * 0.35));
+              currentTextRow = renderVirtualTextSlice(true);
+            }
+          }
+        }
+        lastVirtualPc = nextPc;
+      } else if (incrementalRuntime) {
+        if (textRowMap.size > 0) {
+          if (lastCurrentTextRow) {
+            lastCurrentTextRow.classList.remove("current-row", "updated-row");
+            lastCurrentTextRow = null;
+          }
+          if (!disableHighlights && Number.isFinite(snapshot.pc)) {
+            currentTextRow = textRowMap.get(snapshot.pc >>> 0) || null;
+            if (currentTextRow) {
+              currentTextRow.classList.add("current-row", "updated-row");
+              lastCurrentTextRow = currentTextRow;
+            }
+          }
+        } else {
+          execute.textBody.querySelectorAll("tr.current-row, tr.updated-row").forEach((row) => {
+            row.classList.remove("current-row", "updated-row");
+          });
+          if (!disableHighlights && Number.isFinite(snapshot.pc)) {
+            currentTextRow = execute.textBody.querySelector(`tr[data-text-address="${snapshot.pc >>> 0}"]`);
+            currentTextRow?.classList.add("current-row", "updated-row");
+            lastCurrentTextRow = currentTextRow;
+          }
         }
       } else {
-        execute.textBody.innerHTML = snapshot.textRows.length
-          ? snapshot.textRows.map((row) => {
-              const checked = row.breakpoint ? "checked" : "";
-              const classes = [];
-              if (row.isCurrent && !disableHighlights) classes.push("current-row", "updated-row");
-              const cls = classes.join(" ");
-              return `<tr class="${cls}" data-text-address="${row.address}"><td><input type="checkbox" data-breakpoint-address="${row.address}" ${checked}></td><td>${formatProgramAddress(row.address, row.addressHex, displayAddressesHex)}</td><td>${escapeHtml(row.code)}</td><td>${escapeHtml(row.basic)}</td><td>${escapeHtml(row.source)}</td></tr>`;
-            }).join("")
-          : `<tr><td colspan="5" class="muted">${escapeHtml(translateText("No text segment loaded."))}</td></tr>`;
+        const textWrap = typeof document?.createElement === "function"
+          ? execute.textBody.closest?.(".text-table-wrap")
+          : null;
+        if (textWrap && snapshot.textRows.length > VIRTUAL_TEXT_THRESHOLD) {
+          const addrToIndex = new Map();
+          let activePc = Number.isFinite(snapshot.pc) ? (snapshot.pc >>> 0) : null;
+          for (let i = 0; i < snapshot.textRows.length; i += 1) {
+            const row = snapshot.textRows[i];
+            addrToIndex.set(row.address >>> 0, i);
+            if (row.isCurrent && activePc === null) activePc = row.address >>> 0;
+          }
+          virtualTextState = {
+            rows: snapshot.textRows,
+            addrToIndex,
+            wrap: textWrap,
+            displayAddressesHex,
+            disableHighlights,
+            activePc,
+            rowHeight: VIRTUAL_TEXT_DEFAULT_ROW_HEIGHT,
+            rowHeightMeasured: false,
+            lastStart: -1,
+            lastEnd: -1
+          };
+          lastVirtualPc = activePc;
+          ensureVirtualScrollListener(textWrap);
+          if (execute.textBody.dataset) execute.textBody.dataset.rowCount = String(snapshot.textRows.length);
+          currentTextRow = renderVirtualTextSlice(true);
+          lastScrolledTextRow = null;
+        } else {
+          virtualTextState = null;
+          lastVirtualPc = null;
+          execute.textBody.innerHTML = snapshot.textRows.length
+            ? snapshot.textRows.map((row) => buildTextRowHtml(row, row.isCurrent, disableHighlights, displayAddressesHex)).join("")
+            : `<tr><td colspan="5" class="muted">${escapeHtml(translateText("No text segment loaded."))}</td></tr>`;
+          if (execute.textBody.dataset) execute.textBody.dataset.rowCount = String(snapshot.textRows.length);
+          textRowMap = new Map();
+          lastCurrentTextRow = null;
+          lastScrolledTextRow = null;
+          if (execute.textBody.rows && execute.textBody.rows.length > 0 && snapshot.textRows.length > 0) {
+            const domRows = execute.textBody.rows;
+            for (let i = 0; i < domRows.length; i += 1) {
+              const tr = domRows[i];
+              const rawAddr = tr.dataset?.textAddress;
+              if (rawAddr != null && rawAddr !== "") {
+                const addr = Number(rawAddr) >>> 0;
+                textRowMap.set(addr, tr);
+                if (tr.classList?.contains("current-row")) {
+                  lastCurrentTextRow = tr;
+                  currentTextRow = tr;
+                }
+              }
+            }
+          }
+        }
 
         execute.labelsList.innerHTML = snapshot.labels.length
           ? snapshot.labels.map((entry) => `<li>${escapeHtml(entry.label)} = ${formatProgramAddress(entry.address, entry.addressHex, displayAddressesHex)}</li>`).join("")
@@ -4901,54 +5367,157 @@ function scrollElementWithinContainer(target, container, options = {}) {
       }
 
       const pageStart = getPageStart(snapshot);
+      const dataCols = getDataColumns();
       const memoryWords = snapshot.memoryWords instanceof Map ? snapshot.memoryWords : new Map(snapshot.memoryWords ?? []);
-      const rows = [];
-      for (let rowIndex = 0; rowIndex < DATA_ROWS_PER_PAGE; rowIndex += 1) {
-        const rowAddress = (pageStart + rowIndex * getDataColumns() * WORD_SIZE_BYTES) >>> 0;
-        const valueCells = [];
+      const canPatchDataDom = typeof document?.createElement === "function" && execute.dataBody.rows;
+      let focusDataCell = null;
 
-        for (let col = 0; col < getDataColumns(); col += 1) {
-          const cellAddress = (rowAddress + col * WORD_SIZE_BYTES) >>> 0;
-          const rawValue = memoryWords.get(cellAddress) ?? 0;
-          const isActiveCell = activeDataAddress != null && cellAddress === activeDataAddress;
-          const cellUpdated = currentWriteAddress != null && cellAddress === currentWriteAddress;
+      if (
+        canPatchDataDom
+        && dataCellCache
+        && dataCellCache.pageStart === pageStart
+        && dataCellCache.cols === dataCols
+        && dataCellCache.displayHex === dataState.hexAddresses
+        && dataCellCache.cellTds.length === DATA_ROWS_PER_PAGE * dataCols
+      ) {
+        if (dataCellCache.activeTd) {
+          dataCellCache.activeTd.classList.remove("active-data-cell");
+          dataCellCache.activeTd = null;
+        }
+        if (dataCellCache.updatedTd) {
+          dataCellCache.updatedTd.classList.remove("updated-cell");
+          dataCellCache.updatedTd = null;
+        }
+        const valFormatChanged = dataCellCache.valHex !== dataState.hexValues || dataCellCache.ascii !== dataState.ascii;
+        dataCellCache.valHex = dataState.hexValues;
+        dataCellCache.ascii = dataState.ascii;
+        let cellIdx = 0;
+        for (let rowIndex = 0; rowIndex < DATA_ROWS_PER_PAGE; rowIndex += 1) {
+          const rowAddress = (pageStart + rowIndex * dataCols * WORD_SIZE_BYTES) >>> 0;
+          for (let col = 0; col < dataCols; col += 1) {
+            const cellAddress = (rowAddress + col * WORD_SIZE_BYTES) >>> 0;
+            const rawValue = memoryWords.get(cellAddress) ?? 0;
+            if (valFormatChanged || dataCellCache.lastRaw[cellIdx] !== rawValue) {
+              dataCellCache.lastRaw[cellIdx] = rawValue;
+              const formatted = formatValue(rawValue);
+              const span = dataCellCache.cellSpans[cellIdx];
+              if (span && span.textContent !== formatted) span.textContent = formatted;
+            }
+            if (!disableHighlights && activeDataAddress != null && cellAddress === activeDataAddress) {
+              const td = dataCellCache.cellTds[cellIdx];
+              td.classList.add("active-data-cell");
+              dataCellCache.activeTd = td;
+            }
+            if (!disableHighlights && currentWriteAddress != null && cellAddress === currentWriteAddress) {
+              const td = dataCellCache.cellTds[cellIdx];
+              td.classList.add("updated-cell");
+              dataCellCache.updatedTd = td;
+              focusDataCell = td;
+            } else if (followWrite && currentWriteAddress != null && cellAddress === currentWriteAddress) {
+              focusDataCell = dataCellCache.cellTds[cellIdx];
+            }
+            cellIdx += 1;
+          }
+        }
+      } else {
+        const rows = [];
+        const rawSnapshot = canPatchDataDom ? [] : null;
+        for (let rowIndex = 0; rowIndex < DATA_ROWS_PER_PAGE; rowIndex += 1) {
+          const rowAddress = (pageStart + rowIndex * dataCols * WORD_SIZE_BYTES) >>> 0;
+          const valueCells = [];
 
-          const cellClasses = [];
-          if (!disableHighlights && isActiveCell) cellClasses.push("active-data-cell");
-          if (!disableHighlights && cellUpdated) cellClasses.push("updated-cell");
-          const cellClass = cellClasses.join(" ");
+          for (let col = 0; col < dataCols; col += 1) {
+            const cellAddress = (rowAddress + col * WORD_SIZE_BYTES) >>> 0;
+            const rawValue = memoryWords.get(cellAddress) ?? 0;
+            if (rawSnapshot) rawSnapshot.push(rawValue);
+            const isActiveCell = activeDataAddress != null && cellAddress === activeDataAddress;
+            const cellUpdated = currentWriteAddress != null && cellAddress === currentWriteAddress;
 
-          valueCells.push(`<td class="${cellClass}" data-data-address="${cellAddress}"><span class="data-cell-text">${escapeHtml(formatValue(rawValue))}</span></td>`);
+            const cellClasses = [];
+            if (!disableHighlights && isActiveCell) cellClasses.push("active-data-cell");
+            if (!disableHighlights && cellUpdated) cellClasses.push("updated-cell");
+            const cellClass = cellClasses.join(" ");
+
+            valueCells.push(`<td class="${cellClass}" data-data-address="${cellAddress}"><span class="data-cell-text">${escapeHtml(formatValue(rawValue))}</span></td>`);
+          }
+
+          rows.push(`<tr data-row-address="${rowAddress}"><td>${formatAddress(rowAddress)}</td>${valueCells.join("")}</tr>`);
         }
 
-        rows.push(`<tr data-row-address="${rowAddress}"><td>${formatAddress(rowAddress)}</td>${valueCells.join("")}</tr>`);
+        execute.dataBody.innerHTML = rows.join("");
+        if (canPatchDataDom && execute.dataBody.rows.length === DATA_ROWS_PER_PAGE) {
+          const cellTds = [];
+          const cellSpans = [];
+          let activeTd = null;
+          let updatedTd = null;
+          let cellIdx = 0;
+          for (let r = 0; r < DATA_ROWS_PER_PAGE; r += 1) {
+            const tr = execute.dataBody.rows[r];
+            for (let c = 0; c < dataCols; c += 1) {
+              const td = tr.cells[c + 1];
+              cellTds.push(td);
+              cellSpans.push(td?.firstChild || td);
+              if (td?.classList?.contains("active-data-cell")) activeTd = td;
+              if (td?.classList?.contains("updated-cell")) {
+                updatedTd = td;
+                focusDataCell = td;
+              }
+              cellIdx += 1;
+            }
+          }
+          dataCellCache = {
+            pageStart,
+            cols: dataCols,
+            displayHex: dataState.hexAddresses,
+            valHex: dataState.hexValues,
+            ascii: dataState.ascii,
+            cellTds,
+            cellSpans,
+            lastRaw: rawSnapshot,
+            activeTd,
+            updatedTd
+          };
+        } else {
+          dataCellCache = null;
+        }
       }
-
-      execute.dataBody.innerHTML = rows.join("");
       refreshDataControlLabels();
 
       if (!disableAutoScroll) {
-        const currentRow = execute.textBody.querySelector("tr.current-row");
-        const textTableWrap = execute.textBody.closest(".text-table-wrap");
-        const textHeader = textTableWrap?.querySelector("thead");
-        if (currentRow && textTableWrap) {
-          scrollElementWithinContainer(currentRow, textTableWrap, {
-            topInset: textHeader instanceof HTMLElement ? textHeader.getBoundingClientRect().height : 0,
-            margin: 6
-          });
-        }
-
-        if (followWrite) {
-          const focusCell = execute.dataBody.querySelector(`td[data-data-address="${currentWriteAddress}"]`);
-          const dataTableWrap = execute.dataBody.closest(".data-table-wrap");
-          const dataHeader = dataTableWrap?.querySelector("thead");
-          if (focusCell && dataTableWrap) {
-            scrollElementWithinContainer(focusCell, dataTableWrap, {
-              topInset: dataHeader instanceof HTMLElement ? dataHeader.getBoundingClientRect().height : 0,
-              margin: 6
-            });
+        const nextTextScroll = (currentTextRow && currentTextRow !== lastScrolledTextRow) ? currentTextRow : null;
+        if (nextTextScroll) lastScrolledTextRow = nextTextScroll;
+        const nextDataScroll = (followWrite && currentWriteAddress != null && currentWriteAddress !== lastScrolledDataAddress)
+          ? (focusDataCell || execute.dataBody.querySelector?.(`td[data-data-address="${currentWriteAddress}"]`) || null)
+          : null;
+        if (followWrite && currentWriteAddress != null) lastScrolledDataAddress = currentWriteAddress;
+        if (nextTextScroll || nextDataScroll) {
+          if (typeof window.requestAnimationFrame === "function") {
+            scheduleExecuteScroll(nextTextScroll, nextDataScroll);
+          } else {
+            if (nextTextScroll) {
+              const textTableWrap = execute.textBody.closest?.(".text-table-wrap");
+              const textHeader = textTableWrap?.querySelector?.("thead");
+              if (textTableWrap) {
+                scrollElementWithinContainer(nextTextScroll, textTableWrap, {
+                  topInset: textHeader instanceof HTMLElement ? textHeader.getBoundingClientRect().height : 0,
+                  margin: 6
+                });
+              }
+            }
+            if (nextDataScroll) {
+              const dataTableWrap = execute.dataBody.closest?.(".data-table-wrap");
+              const dataHeader = dataTableWrap?.querySelector?.("thead");
+              if (dataTableWrap) {
+                scrollElementWithinContainer(nextDataScroll, dataTableWrap, {
+                  topInset: dataHeader instanceof HTMLElement ? dataHeader.getBoundingClientRect().height : 0,
+                  margin: 6
+                });
+              }
+            }
           }
         }
+      } else {
+        clearExecuteScrollState();
       }
 
       updateDataNavButtons();
@@ -4960,7 +5529,14 @@ function scrollElementWithinContainer(target, container, options = {}) {
         if (!(target instanceof HTMLInputElement)) return;
         const addr = target.dataset.breakpointAddress;
         if (!addr) return;
-        handler(Number(addr));
+        const numericAddr = Number(addr);
+        if (virtualTextState) {
+          const idx = virtualTextState.addrToIndex.get(numericAddr >>> 0);
+          if (idx != null && virtualTextState.rows[idx]) {
+            virtualTextState.rows[idx].breakpoint = target.checked;
+          }
+        }
+        handler(numericAddr);
       });
     }
   };
@@ -4997,6 +5573,25 @@ function createRegistersPane(refs) {
     { number: 13, name: "$13 (cause)" },
     { number: 14, name: "$14 (epc)" }
   ];
+  const cop0RowsSystemMode = [
+    { number: 0, name: "$0 (Index)" },
+    { number: 1, name: "$1 (Random)" },
+    { number: 2, name: "$2 (EntryLo0)" },
+    { number: 3, name: "$3 (EntryLo1)" },
+    { number: 4, name: "$4 (Context)" },
+    { number: 5, name: "$5 (PageMask)" },
+    { number: 6, name: "$6 (Wired)" },
+    { number: 8, name: "$8 (BadVAddr)" },
+    { number: 9, name: "$9 (Count)" },
+    { number: 10, name: "$10 (EntryHi)" },
+    { number: 11, name: "$11 (Compare)" },
+    { number: 12, name: "$12 (Status)" },
+    { number: 13, name: "$13 (Cause)" },
+    { number: 14, name: "$14 (EPC)" },
+    { number: 15, name: "$15 (PRId)" },
+    { number: 16, name: "$16 (Config)" },
+    { number: 30, name: "$30 (ErrorEPC)" }
+  ];
   const marsRegisterOrder = [
     "$zero", "$at", "$v0", "$v1", "$a0", "$a1", "$a2", "$a3",
     "$t0", "$t1", "$t2", "$t3", "$t4", "$t5", "$t6", "$t7",
@@ -5028,7 +5623,37 @@ function createRegistersPane(refs) {
   let previousCop0 = null;
   let previousCop1 = null;
   let previousFlags = null;
+  let lastCopDisplayHex = null;
+  let lastCopHighlightsDisabled = null;
+  let lastCop0SystemMode = false;
+  let lastFlagsRendered = false;
   let cop1FlagToggleHandler = null;
+  let registerRowMap = new Map();
+  let lastScrolledRegRow = null;
+  let regScrollFrame = null;
+  let pendingRegScrollRow = null;
+
+  function scheduleRegisterScroll(row) {
+    if (!row || typeof window.requestAnimationFrame !== "function") return;
+    pendingRegScrollRow = row;
+    if (regScrollFrame !== null) return;
+    regScrollFrame = window.requestAnimationFrame(() => {
+      regScrollFrame = null;
+      const target = pendingRegScrollRow;
+      pendingRegScrollRow = null;
+      if (!target || !target.isConnected || isStackedLayout()) return;
+      const registerBody = target.closest?.(".register-body");
+      if (registerBody) scrollElementWithinContainer(target, registerBody);
+    });
+  }
+
+  function arrayEquals(a, b, len) {
+    if (!a || !b) return false;
+    for (let i = 0; i < len; i += 1) {
+      if ((a[i] | 0) !== (b[i] | 0)) return false;
+    }
+    return true;
+  }
 
   refs.registers.cop1Flags?.addEventListener("change", (event) => {
     const target = event.target;
@@ -5053,22 +5678,27 @@ function createRegistersPane(refs) {
         && refs.registers.body.querySelector("tr[data-register-key]");
 
       const registerRows = sortRegistersLikeMars(Array.isArray(snapshot.registers) ? snapshot.registers : []);
+      let firstChangedRow = null;
       if (incrementalRuntime) {
-        const renderedRows = new Map(
-          Array.from(refs.registers.body.querySelectorAll("tr[data-register-key]"))
-            .map((row) => [String(row.dataset.registerKey || ""), row])
-        );
-        registerRows.forEach((register) => {
+        const renderedRows = registerRowMap.size > 0
+          ? registerRowMap
+          : new Map(
+              Array.from(refs.registers.body.querySelectorAll("tr[data-register-key]"))
+                .map((row) => [String(row.dataset.registerKey || ""), row])
+            );
+        for (let i = 0; i < registerRows.length; i += 1) {
+          const register = registerRows[i];
           const key = register.name === "$pc" ? "pc" : String(register.index);
           const changed = !disableHighlights && (changedRegisters.has(key) || changedRegisters.has(register.name));
           const row = renderedRows.get(key);
-          if (!row) return;
+          if (!row) continue;
           row.classList.toggle("updated-row", changed);
+          if (changed && !firstChangedRow) firstChangedRow = row;
           const cells = row.cells;
           if (cells[2] && cells[2].textContent !== register.valueHex) cells[2].textContent = register.valueHex;
           const decimalValue = String(register.value);
           if (cells[3] && cells[3].textContent !== decimalValue) cells[3].textContent = decimalValue;
-        });
+        }
       } else {
         const REGISTER_TOOLTIPS = {
           $zero: "constant 0",
@@ -5122,18 +5752,29 @@ function createRegistersPane(refs) {
             return `<tr class="${cls}" data-register-key="${escapeHtml(key)}" title="${escapeHtml(tip)}"><td>${displayName}</td><td>${numberCell}</td><td>${register.valueHex}</td><td>${register.value}</td></tr>`;
           })
           .join("");
-      }
-
-      if (!disableAutoScroll) {
-        const changedRow = refs.registers.body.querySelector("tr.updated-row");
-        if (changedRow && !isStackedLayout()) {
-          const registerBody = changedRow.closest(".register-body");
-          if (registerBody) scrollElementWithinContainer(changedRow, registerBody);
+        registerRowMap = new Map();
+        lastScrolledRegRow = null;
+        if (refs.registers.body.rows && refs.registers.body.rows.length > 0) {
+          const domRows = refs.registers.body.rows;
+          for (let i = 0; i < domRows.length; i += 1) {
+            const row = domRows[i];
+            const key = String(row.dataset?.registerKey || "");
+            if (key) {
+              registerRowMap.set(key, row);
+              if (!firstChangedRow && row.classList?.contains("updated-row")) firstChangedRow = row;
+            }
+          }
         }
       }
 
+      if (!disableAutoScroll && firstChangedRow && firstChangedRow !== lastScrolledRegRow && !isStackedLayout()) {
+        lastScrolledRegRow = firstChangedRow;
+        scheduleRegisterScroll(firstChangedRow);
+      }
+
+      const copFormatChanged = lastCopDisplayHex !== displayValuesHex || lastCopHighlightsDisabled !== disableHighlights;
       const cop1Values = Array.isArray(snapshot.cop1) ? snapshot.cop1 : [];
-      if (refs.registers.cop1Body) {
+      if (refs.registers.cop1Body && (copFormatChanged || !arrayEquals(previousCop1, cop1Values, 32))) {
         const cop1Rows = [];
         for (let i = 0; i < 32; i += 1) {
           const raw = cop1Values[i] | 0;
@@ -5148,12 +5789,17 @@ function createRegistersPane(refs) {
           cop1Rows.push(`<tr class="${cls}" data-cop1-index="${i}"><td>$f${i}</td><td>${escapeHtml(floatText)}</td><td>${escapeHtml(doubleText)}</td></tr>`);
         }
         refs.registers.cop1Body.innerHTML = cop1Rows.join("");
+        previousCop1 = cop1Values.slice(0, 32);
+      } else if (!previousCop1) {
+        previousCop1 = cop1Values.slice(0, 32);
       }
-      previousCop1 = cop1Values.slice(0, 32);
 
       const cop0Values = Array.isArray(snapshot.cop0) ? snapshot.cop0 : [];
-      if (refs.registers.cop0Body) {
-        const cop0Rows = cop0RowsLikeMars.map((entry) => {
+      const cop0SystemMode = snapshot.systemSummary != null || snapshot.systemState != null;
+      const cop0ModeChanged = lastCop0SystemMode !== cop0SystemMode;
+      if (refs.registers.cop0Body && (copFormatChanged || cop0ModeChanged || !arrayEquals(previousCop0, cop0Values, 32))) {
+        const activeCop0Rows = cop0SystemMode ? cop0RowsSystemMode : cop0RowsLikeMars;
+        const cop0Rows = activeCop0Rows.map((entry) => {
           const i = entry.number;
           const raw = cop0Values[i] | 0;
           const changed = !disableHighlights && previousCop0 && previousCop0[i] !== raw;
@@ -5162,11 +5808,18 @@ function createRegistersPane(refs) {
           return `<tr class="${cls}" data-cop0-index="${i}"><td>${entry.name}</td><td>${i}</td><td>${valueText}</td></tr>`;
         });
         refs.registers.cop0Body.innerHTML = cop0Rows.join("");
+        previousCop0 = cop0Values.slice(0, 32);
+        lastCop0SystemMode = cop0SystemMode;
+      } else if (!previousCop0) {
+        previousCop0 = cop0Values.slice(0, 32);
+        lastCop0SystemMode = cop0SystemMode;
       }
-      previousCop0 = cop0Values.slice(0, 32);
+      lastCopDisplayHex = displayValuesHex;
+      lastCopHighlightsDisabled = disableHighlights;
 
       const flags = Array.isArray(snapshot.fpuFlags) ? snapshot.fpuFlags : [];
-      if (refs.registers.cop1Flags) {
+      const flagsChanged = !lastFlagsRendered || !arrayEquals(previousFlags, flags, 8);
+      if (refs.registers.cop1Flags && flagsChanged) {
         refs.registers.cop1Flags.innerHTML = `<span>${escapeHtml(translateText("Condition Flags:"))}</span>${[0, 1, 2, 3, 4, 5, 6, 7].map((index) => {
           const on = flags[index] ? "cop0-flag on" : "cop0-flag";
           return `<label class="${on}"><input type="checkbox" data-cop1-flag="${index}" ${flags[index] ? "checked" : ""}>${index}</label>`;
@@ -5176,8 +5829,11 @@ function createRegistersPane(refs) {
           refs.registers.cop1Flags.classList.add("updated-row");
           window.setTimeout(() => refs.registers.cop1Flags.classList.remove("updated-row"), 160);
         }
+        lastFlagsRendered = true;
+        previousFlags = flags.slice(0, 8);
+      } else if (!previousFlags) {
+        previousFlags = flags.slice(0, 8);
       }
-      previousFlags = flags.slice(0, 8);
     }
   };
 }
@@ -5469,6 +6125,7 @@ const DEFAULT_PREFERENCES = {
   extendedAssembler: true,
   delayedBranching: false,
   strictMarsCompatibility: false,
+  systemMode: false,
   selfModifyingCode: false,
   splitMessagesRunIo: false,
   programArgumentsText: "",
@@ -5526,7 +6183,9 @@ function downloadText(filename, content) {
 function normalizeFilename(name) {
   const value = (name || "").trim();
   if (!value) return "untitled.s";
-  if (/\.(asm|s|mips|c|c0|h|h0|txt|p)$/i.test(value)) return value;
+  if (/\.(asm|s|mips|c|c0|h|h0|txt|p|ld)$/i.test(value)) return value;
+  const base = value.replace(/\\/g, "/").split("/").pop() || "";
+  if (/^(?:Makefile|Kconfig|defconfig|\.config)(?:_\d+)?$/.test(base)) return value;
   return `${value}.s`;
 }
 

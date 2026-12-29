@@ -20,7 +20,12 @@
       "switch", "case", "default", "enum", "goto"
     ]);
     const INTEGER_SPECIFIERS = new Set(["char", "int", "signed", "unsigned", "short", "long"]);
-    const NATIVE_KEYWORDS = new Set(["_Static_assert", "static", "extern", "inline", "volatile", "union", ...INTEGER_SPECIFIERS]);
+    const NATIVE_KEYWORDS = new Set([
+      "_Static_assert", "static", "extern", "inline", "volatile", "union",
+      "asm", "__asm", "__asm__", "__volatile__", "__attribute__", "__attribute",
+      "typeof", "__typeof__", "__extension__",
+      ...INTEGER_SPECIFIERS
+    ]);
     const C99_KEYWORDS = new Set(["restrict", "float", "double", "_Complex", "_Imaginary"]);
     const MULTI_CHAR_PUNCT = [
       "<<=", ">>=", "...",
@@ -41,7 +46,7 @@
     // C reads a leading zero as octal. Parsing it as decimal produced a silently
     // wrong value, so the radix is decided here once and reported to the caller,
     // which lets the C0 profiles reject a notation their reference does not define.
-    function parseIntegerDigits(rawValue) {
+    function parseIntegerDigits(rawValue, allowBinary = false) {
       const raw = String(rawValue ?? "").trim();
       if (!raw) return { ok: false, value: 0, radix: 10, reason: "Empty integer literal." };
       if (/^0[xX][0-9a-fA-F]+$/.test(raw)) {
@@ -49,6 +54,12 @@
       }
       if (/^0[xX]/.test(raw)) {
         return { ok: false, value: 0, radix: 16, reason: `Malformed hexadecimal literal '${raw}'.` };
+      }
+      if (allowBinary && /^0[bB][01]+$/.test(raw)) {
+        return { ok: true, value: Number.parseInt(raw.slice(2), 2), radix: 2 };
+      }
+      if (allowBinary && /^0[bB]/.test(raw)) {
+        return { ok: false, value: 0, radix: 2, reason: `Malformed binary literal '${raw}'.` };
       }
       if (/^0[0-9]+$/.test(raw)) {
         if (/[89]/.test(raw)) {
@@ -65,12 +76,16 @@
     function convertIntegerLiteral(rawValue, native = false) {
       const suffix = native ? (rawValue.match(/[uUlL]+$/) || [""])[0] : "";
       const digits = suffix ? rawValue.slice(0, -suffix.length) : rawValue;
-      const parsed = parseIntegerDigits(digits);
+      const parsed = parseIntegerDigits(digits, native);
       if (!parsed.ok || !native) return parsed;
       if (!/^(?:[uU]?(?:ll|LL|l|L)?|(?:ll|LL|l|L)[uU])$/.test(suffix)) {
         return { ...parsed, ok: false, reason: `Unsupported integer suffix in '${rawValue}'.` };
       }
-      const exact = BigInt(parsed.radix === 8 ? "0o" + digits.slice(1) : digits);
+      const exact = BigInt(
+        parsed.radix === 8 ? "0o" + digits.slice(1)
+          : parsed.radix === 2 ? "0b" + digits.slice(2)
+            : digits
+      );
       const unsignedSuffix = /u/i.test(suffix);
       const longLongSuffix = /ll/i.test(suffix);
       const allowUnsigned = unsignedSuffix || parsed.radix !== 10;
@@ -413,10 +428,15 @@
         if (/[0-9]/.test(ch)) {
           let value = "";
           const isHexInt = ch === "0" && (peek(1) === "x" || peek(1) === "X");
+          const isBinInt = native && ch === "0" && (peek(1) === "b" || peek(1) === "B");
           if (isHexInt) {
             value += advance();
             value += advance();
             while (!atEnd() && /[0-9a-fA-F]/.test(peek())) value += advance();
+          } else if (isBinInt) {
+            value += advance();
+            value += advance();
+            while (!atEnd() && /[01]/.test(peek())) value += advance();
           } else {
             while (!atEnd() && /[0-9]/.test(peek())) value += advance();
           }
@@ -641,13 +661,127 @@
         }
         if (token.type === "keyword" && token.value === "enum") return true;
         if (isRecordKeyword(token)) {
-          return peekToken(1)?.type === "identifier" || (c99 && peekToken(1)?.value === "{");
+          return peekToken(1)?.type === "identifier" || (c99 && peekToken(1)?.value === "{") || isGccAttributeKeyword(peekToken(1));
         }
         if (token.type !== "keyword") return false;
         if (c99 && (token.value === "float" || token.value === "double" || token.value === "_Complex" || token.value === "_Imaginary")) return true;
         if (native && INTEGER_SPECIFIERS.has(token.value)) return true;
         const normalized = normalizeTypeName(token.value);
         return allowVoid ? FUNCTION_RETURN_TYPES.has(normalized) : DECLARATION_TYPES.has(normalized);
+      }
+
+      function isGccAttributeKeyword(token = current()) {
+        return native && token?.type === "keyword" && (token.value === "__attribute__" || token.value === "__attribute");
+      }
+
+      function isAsmKeyword(token = current()) {
+        return native && token?.type === "keyword" && (token.value === "asm" || token.value === "__asm" || token.value === "__asm__");
+      }
+
+      function parseGccAttributes() {
+        const attrs = [];
+        while (isGccAttributeKeyword()) {
+          advance();
+          if (!match("punct", "(") || !match("punct", "(")) {
+            diagnostics.push(createDiagnostic("Expected '((' after '__attribute__'.", current(), "parse"));
+            break;
+          }
+          while (!atEnd() && !check("punct", ")")) {
+            const rawTok = current();
+            if (rawTok?.type !== "identifier" && rawTok?.type !== "keyword") {
+              if (match("punct", ",")) continue;
+              break;
+            }
+            const rawName = String(advance().value || "");
+            const name = rawName.replace(/^__+|__+$/g, "");
+            const args = [];
+            if (match("punct", "(")) {
+              while (!atEnd() && !check("punct", ")")) {
+                if (check("string")) {
+                  args.push(advance().value);
+                } else if (check("number")) {
+                  const conv = convertIntegerLiteral(advance().value, native);
+                  args.push(conv.ok ? conv.value : 0);
+                } else if (check("identifier") || check("keyword")) {
+                  args.push(advance().value);
+                } else {
+                  advance();
+                }
+                match("punct", ",");
+              }
+              match("punct", ")");
+            }
+            attrs.push({ name, rawName, args });
+            match("punct", ",");
+          }
+          match("punct", ")");
+          match("punct", ")");
+        }
+        return attrs;
+      }
+
+      function parseConcatStringLiteral() {
+        if (!check("string")) return "";
+        let value = "";
+        while (check("string")) {
+          value += String(advance().value ?? "");
+        }
+        return value;
+      }
+
+      function parseInlineAsmStatement(isTopLevel = false) {
+        const asmTok = advance();
+        let isVolatile = false;
+        while (match("keyword", "volatile") || match("keyword", "__volatile__")) {
+          isVolatile = true;
+        }
+        consume("punct", "(", "Expected '(' after inline assembly keyword.");
+        const template = parseConcatStringLiteral();
+        const outputs = [];
+        const inputs = [];
+        const clobbers = [];
+        if (!isTopLevel && match("punct", ":")) {
+          while (!atEnd() && !check("punct", ":") && !check("punct", ")")) {
+            const constraint = check("string") ? advance().value : "";
+            consume("punct", "(", "Expected '(' after inline asm output constraint.");
+            const expr = parseExpression();
+            consume("punct", ")", "Expected ')' after inline asm output operand.");
+            outputs.push({ constraint, expression: expr });
+            if (!match("punct", ",")) break;
+          }
+          if (match("punct", ":")) {
+            while (!atEnd() && !check("punct", ":") && !check("punct", ")")) {
+              const constraint = check("string") ? advance().value : "";
+              consume("punct", "(", "Expected '(' after inline asm input constraint.");
+              const expr = parseExpression();
+              consume("punct", ")", "Expected ')' after inline asm input operand.");
+              inputs.push({ constraint, expression: expr });
+              if (!match("punct", ",")) break;
+            }
+            if (match("punct", ":")) {
+              while (!atEnd() && !check("punct", ")")) {
+                if (check("string")) clobbers.push(advance().value);
+                else advance();
+                if (!match("punct", ",")) break;
+              }
+            }
+          }
+        }
+        consume("punct", ")", "Expected ')' after inline assembly operands.");
+        consume("punct", ";", "Expected ';' after inline assembly statement.");
+        if (isTopLevel) {
+          return { type: "top_level_asm", template, line: asmTok.line, column: asmTok.column };
+        }
+        return {
+          type: "inline_asm",
+          volatile: isVolatile,
+          template,
+          outputs,
+          inputs,
+          clobbers,
+          line: asmTok.line,
+          column: asmTok.column
+        };
       }
 
       function isTypeQualifier(token = current()) {
@@ -686,7 +820,19 @@
 
         let typeToken = null;
         let baseTypeName = "";
-        if (native && check("keyword", "enum") && (peekToken(1).value === "{" || (peekToken(1).type === "identifier" && peekToken(2).value === "{"))) {
+        let typeofExpr = null;
+        if (native && (match("keyword", "typeof") || match("keyword", "__typeof__"))) {
+          typeToken = previous();
+          consume("punct", "(", "Expected '(' after 'typeof'.");
+          if (isTypeToken(current(), true)) {
+            const inner = parseTypeSpecifier({ allowVoid: true, allowConst: true });
+            baseTypeName = inner.typeName || "int";
+          } else {
+            typeofExpr = parseExpression();
+            baseTypeName = "int";
+          }
+          consume("punct", ")", "Expected ')' after 'typeof' operand.");
+        } else if (native && check("keyword", "enum") && (peekToken(1).value === "{" || (peekToken(1).type === "identifier" && peekToken(2).value === "{"))) {
           typeToken = current();
           parseEnumItem(false);
           baseTypeName = "int";
@@ -694,7 +840,7 @@
           typeToken = advance();
           if (check("identifier")) registerTag(advance().value, typeToken);
           baseTypeName = "int";
-        } else if (native && isRecordKeyword(current()) && (peekToken(2).value === "{" || (c99 && peekToken(1).value === "{"))) {
+        } else if (native && isRecordKeyword(current()) && (peekToken(2).value === "{" || (c99 && peekToken(1).value === "{") || isGccAttributeKeyword(peekToken(1)))) {
           typeToken = current();
           const record = withParserNesting("record", () => parseStructItem(false));
           structs.push(record);
@@ -787,7 +933,8 @@
             storageClass,
             isInline,
             typeToken,
-            constToken
+            constToken,
+            ...(typeofExpr ? { typeofExpr } : {})
           };
         }
 
@@ -808,6 +955,7 @@
         const prototypes = [];
         const globals = [];
         const typedefs = [];
+        const topLevelAsm = [];
         const functionLinkage = new Map();
         let pendingContracts = [];
         try {
@@ -840,6 +988,7 @@
                 }
                 else if (topLevelItem.type === "struct_decl") structs.push(topLevelItem);
                 else if (topLevelItem.type === "typedef_decl") typedefs.push(topLevelItem);
+                else if (topLevelItem.type === "top_level_asm") topLevelAsm.push(topLevelItem);
               }
               pendingContracts = [];
             }
@@ -854,7 +1003,7 @@
           if (error !== PARSER_NESTING_LIMIT) throw error;
         }
         if (pendingContracts.length) warnDanglingContract(pendingContracts[0]);
-        return { type: "program", functions, prototypes, globals, structs, typedefs };
+        return { type: "program", functions, prototypes, globals, structs, typedefs, ...(topLevelAsm.length ? { topLevelAsm } : {}) };
       }
 
       function isFunctionAnnotation() {
@@ -878,6 +1027,9 @@
       }
 
       function parseTopLevelItem() {
+        while (native && match("keyword", "__extension__")) { /* GCC extension marker */ }
+        if (isAsmKeyword()) return parseInlineAsmStatement(true);
+        const leadingAttrs = parseGccAttributes();
         if (check("keyword", "_Static_assert")) return parseStaticAssertion();
         if (check("keyword", "typedef")) return parseTypedefItem();
         if (!native && check("keyword", "enum")) return parseEnumItem();
@@ -888,7 +1040,7 @@
             return parseStructItem();
           }
         }
-        if (!isTypeToken(current(), true) && !isTypeQualifier() && !isFileSpecifier()) {
+        if (!isTypeToken(current(), true) && !isTypeQualifier() && !isFileSpecifier() && !(native && (check("keyword", "typeof") || check("keyword", "__typeof__")))) {
           diagnostics.push(createDiagnostic("Expected top-level declaration or function definition.", current(), "parse"));
           if (!atEnd()) advance();
           return null;
@@ -897,6 +1049,9 @@
         const tagDefinition = isRecordKeyword(current()) || check("keyword", "enum");
         const typeSpec = parseTypeSpecifier({ allowVoid: true, allowConst: true, fileScope: true });
         if (native && tagDefinition && match("punct", ";")) return { type: "empty" };
+        const midAttrs = parseGccAttributes();
+        const combinedAttrs = leadingAttrs.concat(midAttrs);
+        if (combinedAttrs.length) typeSpec.attributes = combinedAttrs;
         const returnOrDeclType = typeSpec.typeName;
         if (startsGroupedPointer()) return parseDeclarationList(typeSpec, null, true, true);
         let nameToken;
@@ -932,6 +1087,9 @@
           const routine = withOrdinaryScope(() => parseRoutineHeader(returnOrDeclType, nameToken));
           routine.storageClass = typeSpec.storageClass;
           routine.returnIsConst = typeSpec.isConst;
+          if (typeSpec.attributes?.length || routine.attributes?.length) {
+            routine.attributes = (typeSpec.attributes || []).concat(routine.attributes || []);
+          }
           return routine;
         }
 
@@ -943,11 +1101,14 @@
       function parseRoutineHeader(returnOrDeclType, nameToken) {
         const { params, isVariadic } = parseParameters();
         consume("punct", ")", "Expected ')' after function parameters.");
+        const trailingAttrs = parseGccAttributes();
         const headerContracts = [];
         while (isFunctionAnnotation()) headerContracts.push(parseContractAssert(advance()));
         if (match("punct", ";")) {
           if (headerContracts.length) warnDanglingContract(headerContracts[0]);
-          return parsePrototypeFromHeader(returnOrDeclType, nameToken, params, isVariadic);
+          const proto = parsePrototypeFromHeader(returnOrDeclType, nameToken, params, isVariadic);
+          if (trailingAttrs.length && proto) proto.attributes = trailingAttrs;
+          return proto;
         }
         if (native) {
           for (const param of params) {
@@ -975,6 +1136,7 @@
           returnType: returnOrDeclType,
           params,
           isVariadic,
+          ...(trailingAttrs.length ? { attributes: trailingAttrs } : {}),
           body,
           line: nameToken.line || current().line,
           column: nameToken.column || current().column
@@ -1070,6 +1232,7 @@
 
       function parseStructItem(consumeSemicolon = true) {
         const structToken = advance();
+        const preAttrs = parseGccAttributes();
         const nameToken = (c99 && check("punct", "{"))
           ? { value: `__anon_record_${++nextLocalTag}`, line: structToken.line, column: structToken.column }
           : consume("identifier", null, "Expected tag name.");
@@ -1157,9 +1320,16 @@
           consume("punct", ";", "Expected ';' after struct field declaration.");
         }
         consume("punct", "}", "Expected '}' after struct body.");
+        const postAttrs = parseGccAttributes();
+        const structAttrs = preAttrs.concat(postAttrs);
+        const packed = structAttrs.some((a) => a.name === "packed");
+        const alignedAttr = structAttrs.find((a) => a.name === "aligned");
+        const alignOverride = (alignedAttr && Number.isFinite(Number(alignedAttr.args[0])) && Number(alignedAttr.args[0]) > 0)
+          ? (Number(alignedAttr.args[0]) | 0)
+          : 0;
         if (consumeSemicolon) consume("punct", ";", "Expected ';' after struct declaration.");
         if (native) {
-          const layout = layoutRecord(fields, structToken.value === "union", resolveConstantType, completeRecordLayouts, true);
+          const layout = layoutRecord(fields, structToken.value === "union", resolveConstantType, completeRecordLayouts, true, { packed, alignOverride });
           if (layout) completeRecordLayouts.set(normalizeTypeName(structName), layout);
         }
         return {
@@ -1168,6 +1338,7 @@
           name: structName,
           fields,
           forward: false,
+          ...(structAttrs.length ? { attributes: structAttrs, packed, alignOverride } : {}),
           line: structToken?.line || current().line,
           column: structToken?.column || current().column
         };
@@ -1396,13 +1567,14 @@
           position -= 1;
           return parseBlock();
         }
+        if (isAsmKeyword()) return parseInlineAsmStatement(false);
         if (native && check("keyword", "typedef")) return parseTypedefItem();
         if (native && (isRecordKeyword(current()) || check("keyword", "enum"))) {
           const typeSpec = parseTypeSpecifier({ allowVoid: false, allowConst: true });
           if (match("punct", ";")) return { type: "empty" };
           return parseDeclaration(typeSpec);
         }
-        if ((check("keyword") && (isDeclarationTypeName(current().value) || (native && INTEGER_SPECIFIERS.has(current().value))))
+        if ((check("keyword") && (isDeclarationTypeName(current().value) || (native && (INTEGER_SPECIFIERS.has(current().value) || current().value === "typeof" || current().value === "__typeof__"))))
           || (check("identifier") && isVisibleTypedef(String(current().value || "").trim()))
           || isTypeQualifier() || (native && check("keyword", "static"))) {
           const typeSpec = parseTypeSpecifier({ allowVoid: false, allowConst: true, blockScope: true });
@@ -1853,6 +2025,8 @@
             column: typeToken?.column || current().column
           };
         }
+        const postDeclAttrs = parseGccAttributes();
+        const declAttrs = (typeSpec?.attributes || []).concat(postDeclAttrs);
         if (requireSemicolon) consume("punct", ";", "Expected ';' after variable declaration.");
         return {
           type: compound ? "array_literal" : "declaration",
@@ -1868,6 +2042,8 @@
           arrayLength: arrayShape[0] || 1,
           name,
           initializer,
+          ...(typeSpec?.typeofExpr ? { typeofExpr: typeSpec.typeofExpr } : {}),
+          ...(declAttrs.length ? { attributes: declAttrs } : {}),
           line: typeToken?.line || current().line,
           column: typeToken?.column || current().column
         };
@@ -2618,6 +2794,17 @@
       }
 
       function parsePrimary() {
+        if (native && check("punct", "(") && peekToken(1)?.type === "punct" && peekToken(1)?.value === "{") {
+          const openTok = advance();
+          const block = parseBlock();
+          consume("punct", ")", "Expected ')' after statement expression.");
+          return {
+            type: "stmt_expr",
+            statements: block.statements || [],
+            line: openTok.line,
+            column: openTok.column
+          };
+        }
         if (match("keyword", "true")) {
           const token = previous();
           return { type: "literal", value: 1, literalType: "bool", line: token.line, column: token.column };

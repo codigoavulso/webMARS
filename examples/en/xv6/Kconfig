@@ -1,0 +1,12 @@
+# xv6-MIPS32 Kernel Configuration
+config XV6_FS_DMA
+  bool "Enable Block Disk DMA Unix filesystem"
+  default y
+
+config XV6_TLB_MMU
+  bool "Enable per-ASID kuseg TLB mapping"
+  default y
+
+config XV6_TICK_CYCLES
+  int "Instructions between COP0 scheduler ticks"
+  default 2500

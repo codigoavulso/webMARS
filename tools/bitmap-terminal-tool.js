@@ -249,6 +249,10 @@
       let config = { ...DEFAULT_CONFIG };
       let sourceImageData = null;
       let sourceData = null;
+      let sourceWords32 = null;
+      let prevFrameWords = null;
+      let frameDirtyForce = true;
+      let lastRenderAt = 0;
       let framePending = false;
       let keyQueue = createCursorQueue();
       let detachMemoryObserver = () => {};
@@ -362,11 +366,109 @@
         });
       }
 
+      function isSystemDevicesActive() {
+        return ctx.engine?.getSystemStateSummary?.()?.devicesActive === true;
+      }
+
       function queueChar(charCode) {
         if (!Number.isFinite(charCode)) return;
-        keyQueue.push(charCode & 0xff);
+        const byte = charCode & 0xff;
+        if (isSystemDevicesActive() && typeof ctx.engine?.injectSystemUartRx === "function") {
+          ctx.engine.injectSystemUartRx(byte);
+          return;
+        }
+        keyQueue.push(byte);
         feedReceiver();
       }
+
+      let mouseButtonsMask = 0;
+      let lastMoveX = -1;
+      let lastMoveY = -1;
+      const pointerButtonMap = new Map();
+
+      function resolveOberonButtonBit(event) {
+        if (event.button === 1) return 0x02;
+        if (event.button === 2) return 0x04;
+        if (event.shiftKey || event.ctrlKey || event.metaKey) return 0x02;
+        if (event.altKey) return 0x04;
+        return 0x01;
+      }
+
+      function canvasPointToFramebuffer(event) {
+        const rect = canvas.getBoundingClientRect();
+        const { cols, rows } = getGrid();
+        if (!(rect.width > 0) || !(rect.height > 0)) return { x: 0, y: 0 };
+        const x = Math.max(0, Math.min(cols - 1, Math.floor(((event.clientX - rect.left) / rect.width) * cols)));
+        const y = Math.max(0, Math.min(rows - 1, Math.floor(((event.clientY - rect.top) / rect.height) * rows)));
+        return { x, y };
+      }
+
+      function emitMouse(kind, event, buttons) {
+        if (!connected || !isSystemDevicesActive() || typeof ctx.engine?.injectSystemMouseEvent !== "function") return;
+        const { x, y } = canvasPointToFramebuffer(event);
+        if (kind === "move" && x === lastMoveX && y === lastMoveY) return;
+        lastMoveX = x;
+        lastMoveY = y;
+        ctx.engine.injectSystemMouseEvent({ kind, x, y, buttons: buttons & 0x07 });
+      }
+
+      canvas.tabIndex = 0;
+      canvas.addEventListener("contextmenu", (event) => {
+        if (connected && isSystemDevicesActive()) event.preventDefault();
+      });
+      canvas.addEventListener("pointermove", (event) => {
+        emitMouse("move", event, mouseButtonsMask);
+      });
+      canvas.addEventListener("pointerdown", (event) => {
+        if (!connected || !isSystemDevicesActive()) return;
+        canvas.focus();
+        const bit = resolveOberonButtonBit(event);
+        pointerButtonMap.set(event.button, bit);
+        mouseButtonsMask = (mouseButtonsMask | bit) & 0x07;
+        event.preventDefault();
+        emitMouse("down", event, mouseButtonsMask);
+      });
+      canvas.addEventListener("pointerup", (event) => {
+        if (!connected || !isSystemDevicesActive()) return;
+        const bit = pointerButtonMap.get(event.button) || resolveOberonButtonBit(event);
+        pointerButtonMap.delete(event.button);
+        mouseButtonsMask = (mouseButtonsMask & ~bit) & 0x07;
+        event.preventDefault();
+        emitMouse("up", event, mouseButtonsMask);
+      });
+      canvas.addEventListener("pointercancel", (event) => {
+        if (!connected || !isSystemDevicesActive()) return;
+        pointerButtonMap.clear();
+        mouseButtonsMask = 0;
+        emitMouse("up", event, 0);
+      });
+      canvas.addEventListener("keydown", (event) => {
+        if (!connected || event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.key.length === 1) {
+          queueChar(event.key.charCodeAt(0));
+          event.preventDefault();
+          return;
+        }
+        if (event.key === "Enter") {
+          queueChar(10);
+          event.preventDefault();
+          return;
+        }
+        if (event.key === "Backspace") {
+          queueChar(8);
+          event.preventDefault();
+          return;
+        }
+        if (event.key === "Tab") {
+          queueChar(9);
+          event.preventDefault();
+          return;
+        }
+        if (event.key === "Escape") {
+          queueChar(27);
+          event.preventDefault();
+        }
+      });
 
       function getGrid() {
         const cols = Math.max(1, Math.floor(config.displayWidth / config.unitWidth));
@@ -388,13 +490,17 @@
         if (!sourceImageData || sourceImageData.width !== cols || sourceImageData.height !== rows) {
           sourceImageData = sourceContext.createImageData(cols, rows);
           sourceData = sourceImageData.data;
-          for (let i = 0; i < sourceData.length; i += 4) {
-            sourceData[i] = 0;
-            sourceData[i + 1] = 0;
-            sourceData[i + 2] = 0;
-            sourceData[i + 3] = 255;
-          }
+          sourceWords32 = new Uint32Array(sourceData.buffer);
+          prevFrameWords = new Uint32Array(cols * rows);
+          sourceWords32.fill(0xff000000);
+          prevFrameWords.fill(0xffffffff);
+          frameDirtyForce = true;
         }
+      }
+
+      function invalidateFrameCache() {
+        frameDirtyForce = true;
+        if (prevFrameWords) prevFrameWords.fill(0xffffffff);
       }
 
       function resizeCanvas() {
@@ -407,6 +513,9 @@
         sourceCanvas.width = cols;
         sourceCanvas.height = rows;
         ensureImage();
+        // Assigning canvas.width/height always clears the HTML5 2D buffer to black,
+        // so force a complete repaint on the next frame.
+        invalidateFrameCache();
         displayFit.request();
       }
 
@@ -434,24 +543,118 @@
 
       function redraw(snapshot) {
         if (!connected) {
+          frameDirtyForce = true;
           clearDisplay();
           return;
         }
 
         ensureImage();
-        const memory = readMemoryWords(snapshot);
         const range = getRange();
+        const cols = range.cols;
+        const rows = range.rows;
+        const start = range.start;
+        const force = frameDirtyForce;
+        frameDirtyForce = false;
+        const drawW = cols * config.unitWidth;
+        const drawH = rows * config.unitHeight;
+        screenContext.imageSmoothingEnabled = false;
 
-        let address = range.start;
-        for (let i = 0; i < range.pixels; i += 1) {
-          setPixel(i, memory.get(address) ?? 0);
-          address = (address + 4) >>> 0;
+        // Fast path: direct Uint32Array mirror + per-row dirty bitset (zero Map.get() calls!)
+        if (typeof ctx.engine?.consumeFramebufferDirtySnapshot === "function") {
+          const snap = ctx.engine.consumeFramebufferDirtySnapshot();
+          if (snap && snap.cols === cols && snap.rows === rows && snap.base === start) {
+            const mirror = snap.mirror;
+            const dirtyRows = snap.dirtyRows;
+            let bandStart = -1;
+            let anyDrawn = false;
+            const flushBand = (r0, r1) => {
+              const h = r1 - r0 + 1;
+              sourceContext.putImageData(sourceImageData, 0, 0, 0, r0, cols, h);
+              if (!anyDrawn && force && (drawW !== canvas.width || drawH !== canvas.height)) {
+                clearDisplay();
+              }
+              screenContext.drawImage(
+                sourceCanvas,
+                0, r0, cols, h,
+                0, r0 * config.unitHeight, drawW, h * config.unitHeight
+              );
+              anyDrawn = true;
+            };
+
+            for (let r = 0; r < rows; r += 1) {
+              const isDirty = force || ((dirtyRows[r >>> 5] & (1 << (r & 31))) !== 0);
+              if (!isDirty) {
+                if (bandStart >= 0) { flushBand(bandStart, r - 1); bandStart = -1; }
+                continue;
+              }
+              let rowChanged = false;
+              let idx = r * cols;
+              for (let c = 0; c < cols; c += 1) {
+                const val = mirror[idx];
+                if (force || prevFrameWords[idx] !== val) {
+                  prevFrameWords[idx] = val;
+                  // ImageData RGBA little-endian: 0xAABBGGRR
+                  sourceWords32[idx] = (0xff000000 | ((val & 0xff) << 16) | (val & 0xff00) | ((val >>> 16) & 0xff)) >>> 0;
+                  rowChanged = true;
+                }
+                idx += 1;
+              }
+              if (rowChanged) {
+                if (bandStart < 0) bandStart = r;
+              } else if (bandStart >= 0) {
+                flushBand(bandStart, r - 1);
+                bandStart = -1;
+              }
+            }
+            if (bandStart >= 0) flushBand(bandStart, rows - 1);
+            lastRenderAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+            return;
+          }
+          if (!force && snap === null && ctx.engine?.bitmapMmioConfig) {
+            lastRenderAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+            return;
+          }
         }
 
-        sourceContext.putImageData(sourceImageData, 0, 0);
-        screenContext.imageSmoothingEnabled = false;
-        clearDisplay();
-        screenContext.drawImage(sourceCanvas, 0, 0, range.cols, range.rows, 0, 0, range.cols * config.unitWidth, range.rows * config.unitHeight);
+        const memory = readMemoryWords(snapshot);
+        let minRow = rows;
+        let maxRow = -1;
+        let address = start;
+        let idx = 0;
+        for (let r = 0; r < rows; r += 1) {
+          let rowDirty = false;
+          for (let c = 0; c < cols; c += 1) {
+            const val = (memory.get(address) ?? 0) >>> 0;
+            if (force || prevFrameWords[idx] !== val) {
+              prevFrameWords[idx] = val;
+              sourceWords32[idx] = (0xff000000 | ((val & 0xff) << 16) | (val & 0xff00) | ((val >>> 16) & 0xff)) >>> 0;
+              rowDirty = true;
+            }
+            address = (address + 4) >>> 0;
+            idx += 1;
+          }
+          if (rowDirty) {
+            if (r < minRow) minRow = r;
+            maxRow = r;
+          }
+        }
+
+        if (maxRow < 0) {
+          lastRenderAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+          return;
+        }
+
+        const dirtyRows = maxRow - minRow + 1;
+        sourceContext.putImageData(sourceImageData, 0, 0, 0, minRow, cols, dirtyRows);
+        if (force && (drawW !== canvas.width || drawH !== canvas.height)) {
+          clearDisplay();
+        }
+        screenContext.drawImage(
+          sourceCanvas,
+          0, minRow, cols, dirtyRows,
+          0, minRow * config.unitHeight, drawW, dirtyRows * config.unitHeight
+        );
+        lastRenderAt = typeof performance !== "undefined" ? performance.now() : Date.now();
       }
 
       function scheduleRender() {
@@ -557,6 +760,9 @@
           queueChar(8);
           return;
         }
+        if (event.key === "Escape") {
+          queueChar(27);
+        }
       });
 
       function updateSettingsVisibility() {
@@ -596,10 +802,14 @@
           writeByteSafe(RECEIVER_CONTROL, readyBitCleared(RECEIVER_CONTROL));
           attachMmioObserver();
           feedReceiver();
+          invalidateFrameCache();
           scheduleRender();
           kbInput.focus();
         } else {
           detachMmioObserver();
+          pointerButtonMap.clear();
+          mouseButtonsMask = 0;
+          invalidateFrameCache();
           clearDisplay();
         }
       });
@@ -610,10 +820,13 @@
         manualConfigBeforeMmio = null;
         applyConfigToControls();
         keyQueue.clear();
+        pointerButtonMap.clear();
+        mouseButtonsMask = 0;
         const { RECEIVER_CONTROL } = addresses();
         detachMmioObserver();
         if (connected) writeByteSafe(RECEIVER_CONTROL, readyBitCleared(RECEIVER_CONTROL));
         readConfig();
+        invalidateFrameCache();
         clearDisplay();
         if (connected) {
           attachMmioObserver();
@@ -635,6 +848,7 @@
 
       return {
         root: shell.root,
+        preferSnapshotOnly: true,
         isConnected: () => connected,
         open() {
           shell.open();
@@ -652,6 +866,7 @@
         },
         onSnapshot(snapshot) {
           const prevRevision = latestSnapshot?.runtimeRevision;
+          const prevSteps = latestSnapshot?.steps;
           latestSnapshot = snapshot;
           syncBitmapMmioConfig(false);
           if (!connected) return;
@@ -659,18 +874,24 @@
             attachMmioObserver();
           }
 
-          const writeAddress = Number.isFinite(snapshot?.lastMemoryWriteAddress) ? (snapshot.lastMemoryWriteAddress >>> 0) : null;
           const revisionChanged = Number.isFinite(snapshot?.runtimeRevision) && snapshot.runtimeRevision !== prevRevision;
           if (revisionChanged || (snapshot?.steps | 0) === 0) {
+            invalidateFrameCache();
             scheduleRender();
             return;
           }
-          if (writeAddress != null && isAddressVisible(writeAddress)) scheduleRender();
+          const writeAddress = Number.isFinite(snapshot?.lastMemoryWriteAddress) ? (snapshot.lastMemoryWriteAddress >>> 0) : null;
+          // Because this tool runs via snapshot batches (keeping fast VM slices active),
+          // diff the framebuffer on visible writes or whenever execution advanced.
+          if ((writeAddress != null && isAddressVisible(writeAddress)) || snapshot?.steps !== prevSteps) {
+            scheduleRender();
+          }
         },
         onRuntimeEvent(event) {
           const configChanged = syncBitmapMmioConfig(false);
           if (!connected || !event) return;
           if (configChanged || event.type === "backstep") {
+            invalidateFrameCache();
             scheduleRender();
             return;
           }
@@ -681,6 +902,7 @@
         },
         onBackstep() {
           syncBitmapMmioConfig(false);
+          invalidateFrameCache();
           if (connected) scheduleRender();
         }
       };

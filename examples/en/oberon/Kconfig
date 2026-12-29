@@ -1,0 +1,20 @@
+# Oberon System MIPS32 Configuration
+config OBERON_GUI
+  bool "Enable Bitmap Terminal tiled GUI desktop (320x256)"
+  default y
+
+config OBERON_MOUSE
+  bool "Enable hardware Mouse MMIO (0xffff0400)"
+  default y
+
+config OBERON_DISK_FS
+  bool "Enable persistent Oberon Block Disk DMA filesystem"
+  default y
+
+config OBERON_GC
+  bool "Enable Mark-and-Sweep garbage collector"
+  default y
+
+config OBERON_TICK_CYCLES
+  int "Instructions between COP0 clock ticks"
+  default 40000

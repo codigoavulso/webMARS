@@ -311,6 +311,46 @@
       "id": "c99-solar-radar",
       "path": "c99_solar_radar.c",
       "status": "active"
+    },
+    {
+      "id": "retrobsd-lite",
+      "path": "retrobsd_lite.asm",
+      "status": "active"
+    },
+    {
+      "id": "freertos-mips32",
+      "path": "freertos/Makefile",
+      "status": "active"
+    },
+    {
+      "id": "xv6-mips32",
+      "path": "xv6/Makefile",
+      "status": "active"
+    },
+    {
+      "id": "nuttx-mips32",
+      "path": "nuttx/Makefile",
+      "status": "active"
+    },
+    {
+      "id": "fuzix-mips32",
+      "path": "fuzix/Makefile",
+      "status": "active"
+    },
+    {
+      "id": "rtthread-mips32",
+      "path": "rtthread/Makefile",
+      "status": "active"
+    },
+    {
+      "id": "linux001-mips32",
+      "path": "linux001/Makefile",
+      "status": "active"
+    },
+    {
+      "id": "oberon-system-mips32",
+      "path": "oberon/Makefile",
+      "status": "active"
     }
   ]
 }

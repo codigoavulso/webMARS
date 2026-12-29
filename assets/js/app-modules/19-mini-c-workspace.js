@@ -703,25 +703,57 @@
 
       let compileResult = null;
       try {
-        const engine = await compiler.load();
         await ensureMiniCGlobalLibrariesLoaded();
         if (typeof options.isCurrent === "function" && !options.isCurrent()) return null;
         const includeSourceMap = collectMiniCIncludeSourceMap();
         const includeResolver = createMiniCIncludeResolver(sourceName, includeSourceMap);
         const useLibrarySources = buildMiniCUseLibrarySources(subset);
-        compileResult = measureCompile(() => engine.compile(source, {
-          sourceName,
-          subset,
-          targetAbi,
-          emitComments,
-          includeResolver,
-          useLibrarySources
-        }), {
-          sourceName,
-          sourceCharacters: source.length,
-          subset,
-          targetAbi
-        });
+        const workerClient = root.WebMarsModules?.computeWorker?.defaultClient;
+        if (workerClient && typeof workerClient.isAvailable === "function" && workerClient.isAvailable()
+            && typeof workerClient.compile === "function") {
+          const serializableIncludes = Object.fromEntries(includeSourceMap.entries());
+          const serializableLibFiles = Object.fromEntries(
+            Array.from(miniCGlobalLibraryFiles.entries(), ([k, v]) => [k, String(v?.source ?? "")])
+          );
+          try {
+            const workerCompileStart = typeof performance !== "undefined" ? performance.now() : Date.now();
+            compileResult = await workerClient.compile(
+              source,
+              { sourceName, subset, targetAbi, emitComments },
+              serializableIncludes,
+              useLibrarySources,
+              serializableLibFiles
+            );
+            const workerCompileMs = Math.max(0, (typeof performance !== "undefined" ? performance.now() : Date.now()) - workerCompileStart);
+            root.WebMarsBenchmarks?.record?.("compile", {
+              durationMs: workerCompileMs,
+              cpuMs: 0,
+              outcome: compileResult?.ok === false ? "error" : "ok",
+              metadata: { sourceName, sourceCharacters: source.length, subset, targetAbi, worker: true }
+            });
+          } catch {
+            // Fall back cleanly to main-thread compilation if the worker cannot run.
+            compileResult = null;
+          }
+        }
+        if (typeof options.isCurrent === "function" && !options.isCurrent()) return null;
+        if (!compileResult) {
+          const engine = await compiler.load();
+          if (typeof options.isCurrent === "function" && !options.isCurrent()) return null;
+          compileResult = measureCompile(() => engine.compile(source, {
+            sourceName,
+            subset,
+            targetAbi,
+            emitComments,
+            includeResolver,
+            useLibrarySources
+          }), {
+            sourceName,
+            sourceCharacters: source.length,
+            subset,
+            targetAbi
+          });
+        }
       } catch (error) {
         if (typeof options.isCurrent === "function" && !options.isCurrent()) return null;
         const message = (error && typeof error === "object" && typeof error.message === "string")
