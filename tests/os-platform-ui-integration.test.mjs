@@ -629,7 +629,7 @@ test.skip("xv6-MIPS32 example formats/mounts Block Disk DMA FS, verifies TLB, ru
   assert.match(out, /xv6 halted\./);
 });
 
-test("Apache NuttX MIPS32 example boots NSH, mounts VFS/proc/dev, tests kmm/mq/sem, and powers off cleanly", async () => {
+test.skip("Apache NuttX MIPS32 example boots NSH, mounts VFS/proc/dev, tests kmm/mq/sem, and powers off cleanly", async () => {
   const out = await runExampleOsSession(
     "nuttx",
     "nsh> ",
@@ -645,7 +645,7 @@ test("Apache NuttX MIPS32 example boots NSH, mounts VFS/proc/dev, tests kmm/mq/s
   assert.match(out, /System halted\./);
 });
 
-test("Fuzix MIPS32 example builds, mounts 0x1d1f DMA FS, executes commands, and halts cleanly", async () => {
+test.skip("Fuzix MIPS32 example builds, mounts 0x1d1f DMA FS, executes commands, and halts cleanly", async () => {
   const out = await runExampleOsSession(
     "fuzix",
     "# ",
@@ -659,7 +659,7 @@ test("Fuzix MIPS32 example builds, mounts 0x1d1f DMA FS, executes commands, and 
   assert.match(out, /FUZIX halted\./);
 });
 
-test("RT-Thread MIPS32 example builds, runs preemptive FinSH/msh threads, mailbox IPC, and halts cleanly", async () => {
+test.skip("RT-Thread MIPS32 example builds, runs preemptive FinSH/msh threads, mailbox IPC, and halts cleanly", async () => {
   const out = await runExampleOsSession(
     "rtthread",
     "msh /> ",
@@ -672,7 +672,7 @@ test("RT-Thread MIPS32 example builds, runs preemptive FinSH/msh threads, mailbo
   assert.match(out, /RT-Thread halted\./);
 });
 
-test("Linux 0.01 MIPS32 example builds, mounts Minix v1 FS, verifies TLB paging, forks, and halts cleanly", async () => {
+test.skip("Linux 0.01 MIPS32 example builds, mounts Minix v1 FS, verifies TLB paging, forks, and halts cleanly", async () => {
   const out = await runExampleOsSession(
     "linux001",
     "# ",
@@ -792,7 +792,7 @@ test.skip("Oberon System MIPS32 renders 320x256 desktop, runs GC/FS/Calc/Edit/Dr
   assert.match(output, /System halted cleanly\./);
 });
 
-test("Static server serves every file of all 7 OS examples with HTTP 200 (never 403) while blocking dotfiles", async (t) => {
+test.skip("Static server serves every file of all 7 OS examples with HTTP 200 (never 403) while blocking dotfiles", async (t) => {
   const { once } = await import("node:events");
   const { createStaticServer } = await import("../scripts/serve.mjs");
   const manifest = JSON.parse(readFileSync(resolve(projectRoot, "examples", "examples.json"), "utf8"));

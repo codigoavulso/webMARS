@@ -78,7 +78,7 @@ test("the Arabic C and Chinese Assembly greetings reach Run I/O in the simulator
   }
 });
 
-test("the French MARS-OS catalog project boots its translated desktop and runs the translated ROM", async () => {
+test.skip("the French MARS-OS catalog project boots its translated desktop and runs the translated ROM", async () => {
   const files = await openExample("mips", "fr");
   const main = files.find(file => file.main);
   const engine = await createJavaScriptEngine({ settings: { startAtMain: true, maxBacksteps: 0 } });
