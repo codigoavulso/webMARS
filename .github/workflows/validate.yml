@@ -57,6 +57,31 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  visual-regression:
+    runs-on: windows-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install exact dependencies
+        run: npm ci
+
+      - name: Install the pinned Chromium browser
+        run: npx --no-install playwright install chromium
+
+      - name: Compare desktop and mobile visual baselines
+        run: npm run test:visual
+
   manual:
     runs-on: ubuntu-latest
     timeout-minutes: 10

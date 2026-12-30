@@ -43,6 +43,32 @@ function readWordAt(engine, label) {
   return engine.readWord(entry.address) | 0;
 }
 
+test("an external interrupt in a delay slot preserves the slot EPC", async () => {
+  const engine = await createJavaScriptEngine({
+    settings: { startAtMain: true, delayedBranching: true }
+  });
+  assert.equal(engine.assemble(`
+.text
+main:
+  j target
+  nop
+target:
+  nop
+.ktext 0x80000180
+handler:
+  nop
+`, { sourceName: "interrupt-delay-slot.s" }).ok, true);
+
+  engine.step({ includeSnapshot: false });
+  const delaySlotAddress = engine.pc >>> 0;
+  assert.equal(engine.requestExternalInterrupt(0x100), true);
+  engine.step({ includeSnapshot: false });
+
+  const state = engine.exportRuntimeState({ includeProgram: false });
+  assert.equal(state.cop0[14] >>> 0, delaySlotAddress);
+  assert.equal((state.cop0[13] >>> 31) & 1, 1);
+});
+
 test("a device interrupt runs the MARS handler and eret resumes the interrupted instruction", async () => {
   const engine = await assembledEngine();
 

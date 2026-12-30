@@ -134,7 +134,13 @@
       if (hasOwn(snapshot, "pendingExternalInterrupt") && !isUint32(snapshot.pendingExternalInterrupt)) return false;
       if (hasOwn(snapshot, "systemState") && snapshot.systemState !== undefined) {
         const ss = snapshot.systemState;
-        if (!isRecord(ss) || !Array.isArray(ss.cop0SelBank) || !Array.isArray(ss.tlbEntries)
+        const tlbSize = machine.system?.getSummary?.()?.tlbSize;
+        if (!isRecord(ss)
+          || !Array.isArray(ss.cop0SelBank)
+          || ss.cop0SelBank.length !== 32
+          || !Array.isArray(ss.tlbEntries)
+          || !Number.isSafeInteger(tlbSize)
+          || ss.tlbEntries.length !== tlbSize
           || !isRecord(ss.pic) || !isRecord(ss.uart) || !isRecord(ss.disk)) return false;
       }
 

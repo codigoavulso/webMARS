@@ -3,6 +3,24 @@
 Todas as alterações relevantes deste subprojeto são registadas aqui. O formato
 segue *Keep a Changelog* e o manual usa versionamento semântico próprio.
 
+## [0.4.0] — 2026-12-30
+
+Edição para webMARS 0.9.2; tag independente `manual-v0.4.0`.
+
+### Adicionado
+
+- documentação de MIPS32 System Mode, MMU/TLB, privilégios, timer, PIC, UART, disco DMA e ferramenta MIPS32 System Hardware;
+- cobertura do MARS-OS TTY atualizado e dos projetos RetroBSD-Lite, FreeRTOS, xv6, NuttX, Fuzix, RT-Thread, Linux 0.01 e Oberon System;
+- secção de mensagens diretas com cifragem ponta a ponta, PIN opcional e anexos de projetos;
+- referência a C99 predefinido e aos cinco temas adicionais da interface;
+- referência do produto e catálogos vendorizados atualizados para webMARS 0.9.2.
+
+### Corrigido
+
+- contagens de ferramentas, categorias e exemplos;
+- afirmação arquitetural antiga de que o simulador não tinha MMU/TLB nem sistemas operativos;
+- descrições da entrada Cloud, que já não se limita ao Google.
+
 ## [0.3.2] — 2026-11-29
 
 Tag da edição `manual-v0.3.2`.

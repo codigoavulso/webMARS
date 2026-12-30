@@ -3,7 +3,7 @@
 ![Área de trabalho do webMARS no tema claro](./assets/screenshots/workspace-overview-light.png)
 
 O Manual do webMARS é um subprojeto editorial autónomo, com versão e ciclo de
-lançamento próprios. A versão `0.3.2` documenta o webMARS `0.8.2` em português
+lançamento próprios. A versão `0.4.0` documenta o webMARS `0.9.2` em português
 e foi concebida para poder ser publicada tanto em `/manual/` juntamente com a
 aplicação como num alojamento estático independente.
 
@@ -19,7 +19,7 @@ aplicação como num alojamento estático independente.
 
 A edição contém 21 capítulos numerados, apêndices e páginas editoriais, além de
 37 capturas: 16 estados gerais da aplicação e uma captura para cada uma
-das 21 ferramentas.
+das 21 ferramentas, incluindo MIPS32 System Hardware.
 
 Esta edição inclui o painel público de estatísticas, os seus períodos, filtros,
 medições e limites de interpretação, além da Biblioteca pública integrada na vista Projetos,
@@ -28,10 +28,16 @@ e os procedimentos do operador/Kit Docente acompanham a recolha automática da
 instalação oficial. A pesquisa do Manual é local. O Manual incluído no pacote
 webMARS pode enviar aberturas e visualizações por parte ao coletor da instalação.
 
+A edição documenta o MIPS32 System Mode e nove projetos de sistemas operativos,
+incluindo o MARS-OS TTY, Oberon System, FreeRTOS, xv6, NuttX, Fuzix, RT-Thread
+e Linux 0.01. Abrange também mensagens diretas cifradas ponta a ponta, os seis
+fornecedores de entrada federada configuráveis, o perfil C99 predefinido e os
+oito temas da interface.
+
 A edição inclui o manual integrado em
 **Ajuda → Abrir o Manual**, com tema sincronizado e abertura do mesmo capítulo
 num separador independente. O índice pode ser filtrado por assunto. Os guias
-cobrem entrada Google, associação e fusão de contas existentes, os separadores
+cobrem entrada por vários fornecedores, associação e fusão de contas existentes, os separadores
 Panorâmica/Recursos/Builds/Cloud das estatísticas e a exportação CSV. As capturas
 anteriores conservam a versão de origem na legenda.
 
@@ -96,7 +102,7 @@ O manual usa versionamento semântico independente da aplicação:
 - **major** — reorganização incompatível de URLs, formato ou público-alvo.
 
 As releases usam o prefixo de tag `manual-v`, por exemplo
-`manual-v0.3.2`, para não colidirem com as tags da aplicação.
+`manual-v0.4.0`, para não colidirem com as tags da aplicação.
 
 A versão compatível da aplicação é sempre mostrada no cabeçalho e registada no
 changelog. Uma nova versão do webMARS não muda automaticamente a versão do

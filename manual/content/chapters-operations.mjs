@@ -76,7 +76,7 @@ export const operationChapters = [
     intro: "Cloud é opcional e independente da execução MIPS. Guarda documentos de projeto num servidor configurado com cookies de sessão e controlo de concorrência por ETag.",
     level: "Intermédio",
     readingMinutes: 24,
-    keywords: ["cloud", "login", "conta", "sincronizar", "etag", "conflito", "backmars", "privacidade"],
+    keywords: ["cloud", "login", "conta", "mensagens", "encriptação", "sincronizar", "etag", "conflito", "backmars", "privacidade"],
     sources: ["assets/js/app-modules/20-app-runtime.js", "assets/js/app-modules/13-ui-menu-system.js", "tests/cloud-sync-contract-regression.test.mjs"],
     sections: [
       {
@@ -108,17 +108,17 @@ export const operationChapters = [
         id: "conta",
         title: "Criar conta, iniciar e terminar sessão",
         content: html`
-          <p>O botão <strong>Continuar com Google</strong>, quando disponível, aparece tanto ao iniciar sessão como ao criar conta. A autorização abre numa janela Google; a palavra-passe Google nunca é introduzida no webMARS. Na primeira entrada, escolha um nome de utilizador disponível. Se cancelar este passo, poderá retomá-lo na próxima entrada.</p>
-          <p>Se já tem uma conta com palavra-passe, entre primeiro nessa conta e associe o Google em <strong>Online → Conta → Métodos de entrada associados</strong>. Entrar diretamente com Google pela primeira vez pode criar uma conta Cloud separada; nesse caso, siga o procedimento de fusão abaixo.</p>
+          <p>Quando configurados pelo operador, os botões de entrada federada incluem Google, GitHub, Microsoft, Apple, Facebook e Discord. A autorização abre no fornecedor escolhido; a respetiva palavra-passe nunca é introduzida no webMARS. Na primeira entrada, escolha um nome de utilizador disponível. Se cancelar esse passo, poderá retomá-lo na próxima entrada.</p>
+          <p>Se já tem uma conta com palavra-passe, use <strong>Online → Conta → Métodos de entrada associados</strong> para associar os métodos disponíveis. Entrar diretamente por um fornecedor pela primeira vez pode criar uma conta Cloud separada; a associação ou fusão depende das opções disponibilizadas pela instalação. O procedimento Google abaixo descreve o fluxo de fusão documentado.</p>
           ${steps([
             "Na janela de entrada, escolha <strong>Criar conta</strong>, ou use a opção de registo no menu <strong>Online → Conta</strong>.",
             "Preencha nome de utilizador, email e palavra-passe. Repita a palavra-passe para confirmar. Pode usar Mostrar/Ocultar para a conferir.",
             "Após sucesso, a sessão é iniciada e o nome aparece no menu.",
-            "Noutro dispositivo, inicie sessão com o nome de utilizador ou email e a palavra-passe, ou com o Google associado.",
+            "Noutro dispositivo, inicie sessão com o nome de utilizador/email e palavra-passe ou com um fornecedor associado.",
             "Use <strong>Terminar sessão</strong> no menu Online → Conta para sair da conta."
           ])}
           <p>Se uma tentativa falhar, corrija os campos e volte a tentar na mesma janela. Os atalhos entre entrada, registo e recuperação mantêm a operação que estava a realizar, sem transportar a palavra-passe entre formulários.</p>
-          <p><strong>Esqueceu-se da palavra-passe?</strong> permite pedir um código temporário para o email da conta ou usar um código já recebido. No passo seguinte pode reenviar o código ou alterar o email. A resposta ao pedido não revela se existe uma conta com esse endereço. Depois de confirmar o código e a nova palavra-passe, fica com sessão iniciada; as outras sessões são revogadas. Se entrar com Google, também pode voltar à janela de entrada e escolher <strong>Continuar com Google</strong>.</p>
+          <p><strong>Esqueceu-se da palavra-passe?</strong> permite pedir um código temporário para o email da conta ou usar um código já recebido. No passo seguinte pode reenviar o código ou alterar o email. A resposta ao pedido não revela se existe uma conta com esse endereço. Depois de confirmar o código e a nova palavra-passe, fica com sessão iniciada; as outras sessões são revogadas. Se a conta tiver um fornecedor associado, também poderá entrar pelo respetivo botão.</p>
           <p><strong>Online → Conta → Verificar email…</strong> permite confirmar o endereço antes de publicar projetos. Introduza o código recebido ou escolha <strong>Enviar novo código</strong>. Cada código é temporário e de uso único; o novo código substitui o anterior. A eliminação de conta ainda depende do administrador da instalação.</p>
           ${screenshot("./assets/screenshots/password-reset-light.png", "Diálogo Esqueceu-se da palavra-passe no tema claro, com a opção para usar um código já recebido", "A recuperação começa pelo email da conta ou continua com um código temporário já recebido; a resposta não confirma se esse email está registado.")}
           ${screenshot("./assets/screenshots/email-verification-light.png", "Diálogo Verificar email no tema claro, com o campo para um código temporário de seis dígitos", "Captura histórica do webMARS 0.6.0, com dados de teste. A interface atual pode diferir.")}
@@ -146,6 +146,15 @@ export const operationChapters = [
           ])}
           ${callout("warning", "Escolha a conta a conservar antes de associar", "<p>O sentido da fusão é a conta Google de origem para a conta onde está autenticado. Cancelar a confirmação permite rever a escolha antes da transferência. Não se deve presumir uma função de desfazer a fusão.</p>")}
           <p>Se a janela não abrir, permita popups para esta instalação e repita o clique. Se o Google apresentar uma conta diferente, use o seletor de contas do próprio Google. Uma sessão expirada exige nova entrada antes de repetir a associação.</p>
+        `
+      },
+      {
+        id: "mensagens-diretas",
+        title: "Mensagens diretas e proteção ponta a ponta",
+        content: html`
+          <p><strong>Online → Mensagens</strong> abre o mensageiro entre utilizadores com sessão iniciada. As mensagens usam chaves ECDH P-256, derivação HKDF-SHA-256 e cifragem AES-256-GCM no cliente. O PIN opcional de quatro dígitos acrescenta uma camada de cifragem; mensagens protegidas permanecem bloqueadas para remetente e destinatário e voltam a bloquear automaticamente após 60 segundos.</p>
+          <p>As conversas podem incluir ligações simbólicas a exemplos ou publicações públicas, cópias privadas completas de projetos e uma opção de eliminação automática com temporizadores. Uma eliminação temporizada não substitui uma cópia de segurança. O compositor adapta-se a ecrãs estreitos.</p>
+          ${callout("warning", "PIN e partilha", "<p>O PIN de quatro dígitos é uma proteção adicional limitada, não uma palavra-passe de conta nem um substituto para proteger o dispositivo. Confirme o destinatário e o conteúdo antes de enviar; não envie credenciais, tokens ou dados sensíveis.</p>")}
         `
       },
       {
@@ -245,7 +254,7 @@ export const operationChapters = [
         title: "Preferências da interface",
         content: html`
           ${table(["Campo", "Opções/intervalo", "Predefinição"], [
-            ["Tema", "Sistema, Claro, Escuro", "Sistema"],
+            ["Tema", "Sistema, Mars, Claro, Solarized Light, Escuro, Dracula, Gruvbox Dark, Antigravity Dark", "Sistema"],
             ["Idioma", "20 idiomas", "Deteção do browser/inglês"],
             ["Menu", "Em cima ou em baixo", "Em cima"],
             ["Faixa Bench", "Mostrar/ocultar", "Oculta"],
@@ -253,7 +262,7 @@ export const operationChapters = [
             ["Altura de linha", "1,0–2,2", "1,25"],
             ["Realce", "Texto, dados e registos", "Ativo conforme defaults"]
           ])}
-          <p><strong>Sistema</strong> acompanha a preferência do sistema/browser em tempo real. Para documentação e avaliação reprodutível, escolha Claro ou Escuro explicitamente.</p>
+          <p><strong>Sistema</strong> acompanha a preferência do sistema/browser em tempo real. Os cinco temas adicionais inspirados em IDEs são Mars, Solarized Light, Dracula, Gruvbox Dark e Antigravity Dark. Para documentação e avaliação reprodutível, escolha um tema explicitamente.</p>
           ${screenshot("./assets/screenshots/settings-interface-light.png", "Diálogo Preferências da interface com tema Claro, Português, menu no Topo e opções de realce", "O tema usado em todas as capturas desta edição foi selecionado explicitamente como Claro.")}
         `
       },
@@ -334,7 +343,7 @@ export const operationChapters = [
     part: "Aprender e manter",
     title: "Aprender e ensinar",
     summary: "Percursos, exemplos, lições, laboratórios, avaliação e recomendações para docentes.",
-    intro: "O catálogo contém 58 exemplos localizados em vinte idiomas, organizados em cinco categorias. A melhor aprendizagem combina previsão, execução por passos, explicação e uma pequena modificação.",
+    intro: "O catálogo contém 70 exemplos, organizados em seis categorias; os exemplos localizados estão disponíveis nos idiomas indicados em cada entrada. A melhor aprendizagem combina previsão, execução por passos, explicação e uma pequena modificação.",
     level: "Estudante e docente",
     readingMinutes: 28,
     keywords: ["lições", "exemplos", "ensinar", "docente", "laboratório", "avaliação", "mars-os"],
@@ -342,14 +351,15 @@ export const operationChapters = [
     sections: [
       {
         id: "catalogo",
-        title: "As cinco categorias",
+        title: "As seis categorias",
         content: html`
           ${table(["Categoria", "Quantidade", "Âmbito"], [
             ["Lessons", "15", "Sequência Assembly progressiva."],
             ["Fundamentals", "6", "Hello, pseudo, strings, input, argumentos e multificheiro."],
             ["Algorithms", "7", "Recursão, ciclos, arrays, matrizes, estilo compilador e COP1."],
-            ["C and compilation", "13", "Mini-C, bibliotecas, ABI, perfis e projetos."],
-            ["Devices and system", "17", "MMIO, terminais, bitmap, interrupções, cache, BHT e MARS-OS."]
+            ["C and compilation", "15", "Mini-C, bibliotecas, ABI, perfis e projetos."],
+            ["Devices and system", "18", "MMIO, terminais, bitmap, interrupções, cache e BHT."],
+            ["Operating Systems", "9", "MARS-OS, RetroBSD-Lite e sistemas MIPS32 com Makefile/ELF."]
           ])}
           <p>Abra em <strong>Ficheiro → Exemplos → categoria → exemplo</strong>. O menu é hierárquico; use esta página ou a pesquisa do manual para escolher. A pesquisa da <a href="#/biblioteca-publica/explorar">Biblioteca pública</a> é um fluxo separado.</p>
           ${screenshot("./assets/screenshots/help-menu-light.png", "Menu Ajuda do webMARS 0.7.4 com a entrada Estatísticas de utilização", "O menu reúne ajuda, documentação, Boas-vindas, Kit Docente, estatísticas públicas e informação da aplicação.")}
@@ -420,8 +430,8 @@ export const operationChapters = [
         id: "mars-os",
         title: "MARS-OS como estudo de caso",
         content: html`
-          <p>MARS-OS é um projeto Assembly com nove ficheiros: entrada, bibliotecas, filesystem, aplicações, editor, folha de cálculo, BASIC, desktop e kernel. Arranca num ambiente ao estilo Windows 95 dentro do TTY ANSI.</p>
-          <p>Use-o só depois de dominar MMIO, chamadas, exceções e projeto multificheiro. É excelente para arquitetura de software e integração, mas demasiado grande para introduzir uma instrução isolada.</p>
+          <p>MARS-OS TTY é um projeto Assembly multificheiro com 12 ficheiros. Arranca num desktop móvel ao estilo Windows 95 dentro do TTY ANSI e inclui filesystem RAM, terminal com shell de 46 comandos, gestor de aplicações, editor, folha de cálculo, BASIC, IDE Lua e ferramentas gráficas.</p>
+          <p>A categoria <strong>Operating Systems</strong> inclui também RetroBSD-Lite e projetos MIPS32 de FreeRTOS, xv6, NuttX, Fuzix, RT-Thread, Linux 0.01 e Oberon System. Os projetos com Makefile usam Kconfig, compilação/ligação C e Assembly e imagem ELF; o catálogo assinala os que precisam de System Mode. Use-os depois de dominar MMIO, chamadas, exceções e projetos multificheiro: são estudos de integração, não exercícios para introduzir uma instrução isolada.</p>
         `
       },
       {
@@ -919,7 +929,7 @@ export const operationChapters = [
         title: "Divergências corrigidas nesta edição",
         content: html`
           <ul>
-            <li>21 ferramentas, incluindo o editor MIDI TTY.</li>
+            <li>21 ferramentas, incluindo MIPS32 System Hardware; o editor MIDI legado já não faz parte do catálogo.</li>
             <li>Breakpoints na tabela Text Segment, não no gutter do editor.</li>
             <li>Slots não guardam o estado do motor MIPS.</li>
             <li>Browser Storage gere ficheiros individuais, não slots de projeto.</li>
@@ -929,6 +939,9 @@ export const operationChapters = [
             <li>Menu em cima/baixo; RTL em árabe, urdu e persa.</li>
             <li><code>$sp</code> inicial Default é <code>0x7fffeffc</code>.</li>
             <li>Backstep usa deltas inversos, não snapshots integrais.</li>
+            <li>C99 é o perfil predefinido do compilador Mini-C; System Mode é uma opção separada do modo MARS 4.5 predefinido.</li>
+            <li>Mensagens diretas E2E e seis fornecedores OAuth configuráveis estão disponíveis no menu Online.</li>
+            <li>O catálogo de exemplos tem seis categorias, incluindo nove exemplos em Operating Systems.</li>
             <li>Online → Projeto → Guardar projeto envia o projeto ativo; Sync compara a coleção completa.</li>
             <li>O gestor de projetos transfere e reimporta cópias em <a href="#/projetos-ficheiros/importar"><code>.webmars.json</code></a>. A abertura de descritores <code>.p</code> continua disponível.</li>
             <li>Biblioteca pública em tabela, com pesquisa no servidor e páginas de 25 resultados.</li>
@@ -941,7 +954,7 @@ export const operationChapters = [
         id: "imagens",
         title: "Estado das capturas",
         content: html`
-          <p>A edição v0.3 integra <strong>37 capturas em tema claro</strong>: 16 estados gerais e as 21 ferramentas. As imagens de publicação e verificação de email são históricas e identificadas nas legendas. Os estados da biblioteca e das estatísticas usam dados fictícios. O conjunto está definido em <code>SCREENSHOTS.md</code>.</p>
+          <p>A edição v0.4 integra <strong>37 capturas em tema claro</strong>: 16 estados gerais e as 21 ferramentas, incluindo a nova ferramenta MIPS32 System Hardware. As imagens de publicação, verificação de email e das ferramentas anteriores conservam a proveniência histórica indicada nas legendas. Os estados da biblioteca e das estatísticas usam dados fictícios. O conjunto está definido em <code>SCREENSHOTS.md</code>.</p>
           ${callout("note", "Critério de publicação", "<p>Cada captura tem de indicar versão, tema, idioma, viewport, exemplo e estado. A ausência de uma imagem nunca remove os passos em texto.</p>")}
         `
       },
@@ -972,6 +985,11 @@ export const operationChapters = [
     keywords: ["changelog", "histórico", "versão"],
     sources: ["manual/CHANGELOG.md"],
     sections: [
+      {
+        id: "v0-4-0",
+        title: "0.4.0 — 30 de dezembro de 2026",
+        content: html`<p>Edição para webMARS 0.9.2. Atualiza a referência e os catálogos, documenta MIPS32 System Mode, a ferramenta System Hardware, os novos projetos de sistemas operativos, C99 predefinido, temas, mensagens diretas cifradas e entrada multi-fornecedor. Consulte <a href="#/modelo-mips/system-mode">MIPS32 System Mode</a>, <a href="#/cloud/mensagens-diretas">Mensagens diretas</a> e <a href="#/aprender-ensinar/mars-os">MARS-OS e sistemas operativos</a>.</p>`
+      },
       {
         id: "v0-3-2",
         title: "0.3.2 — 29 de novembro de 2026",

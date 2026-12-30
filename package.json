@@ -1,6 +1,6 @@
 {
   "name": "webmars",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "private": true,
   "description": "Browser implementation of the MARS MIPS 4.5 assembler and simulator.",
   "license": "MIT",
@@ -13,6 +13,7 @@
     "build": "node scripts/check-static.mjs && node scripts/package-release.mjs",
     "test": "node scripts/run-tests.mjs",
     "test:browser": "node --test tests/browser/smoke.test.mjs tests/browser/project-manager.test.mjs",
+    "test:visual": "playwright test --config=playwright.visual.config.mjs",
     "test:regression": "node scripts/run-tests.mjs",
     "fetch:mars": "node scripts/fetch-mars-reference.mjs",
     "differential": "node scripts/differential-mars.mjs",

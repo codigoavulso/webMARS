@@ -657,3 +657,26 @@ main:
   assert.ok(fast !== null && fast.executed >= 4, "compiled fast path untouched in default mode");
   assert.equal(defaultEngine.exportRuntimeState().systemState, undefined);
 });
+
+test("malformed system-state dimensions are rejected without mutating the active runtime", async () => {
+  const engine = await createJavaScriptEngine({
+    settings: { startAtMain: true, systemMode: true }
+  });
+  assert.equal(engine.assemble(".text\nmain:\naddiu $t0, $zero, 1\naddiu $t1, $zero, 2\nnop").ok, true);
+  engine.step();
+  const before = engine.exportRuntimeState();
+
+  for (const systemState of [
+    { ...before.systemState, cop0SelBank: [] },
+    { ...before.systemState, tlbEntries: [] }
+  ]) {
+    const invalid = structuredClone(before);
+    invalid.pc = (before.pc + 4) >>> 0;
+    invalid.steps = before.steps + 100;
+    invalid.registers[8] = 77;
+    invalid.systemState = systemState;
+
+    assert.equal(engine.importRuntimeState(invalid), false);
+    assert.deepEqual(engine.exportRuntimeState(), before);
+  }
+});

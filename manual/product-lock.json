@@ -2,20 +2,20 @@
   "schemaVersion": 1,
   "manual": {
     "name": "webmars-manual",
-    "version": "0.3.2"
+    "version": "0.4.0"
   },
   "product": {
     "name": "webmars",
-    "version": "0.8.2",
-    "verificationStatus": "verified",
-    "verifiedCommit": "813e2de956bde5e8295c3b2e7c0f928aec0c4547",
-    "verifiedAt": "2026-11-29"
+    "version": "0.9.2",
+    "verificationStatus": "pending",
+    "verifiedCommit": null,
+    "verifiedAt": null
   },
   "catalogs": {
     "helpReference": {
       "file": "data/help-reference.json",
       "source": "help/pt/help-reference.json",
-      "sha256": "0562dc01dc65511e5757a4ffc9f150d652d874821811075219f88b903c3e0bf6",
+      "sha256": "adbebe3c26c71d969913bb09f68afb578563fc3888a748289e022d68d7a288fd",
       "counts": {
         "basicInstructions": 157,
         "extendedInstructions": 388,
@@ -33,9 +33,9 @@
     "toolManifest": {
       "file": "data/tool-manifest.json",
       "source": "tools/tools.json",
-      "sha256": "7993e4f9d6c77ee23642431ae5ac0858285e91ff6402bab85f781a84da567c39",
+      "sha256": "5a92de8f0377e3dc99f1547a08877e84264ca0a064920e8a7bb95a3175e0fbfc",
       "counts": {
-        "tools": 20
+        "tools": 21
       }
     }
   }
