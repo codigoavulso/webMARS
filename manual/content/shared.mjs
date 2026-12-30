@@ -3,8 +3,8 @@ export const MANUAL = Object.freeze({
   version: "0.4.0",
   displayVersion: "v0.4.0",
   webmarsVersion: "0.9.2",
-  verifiedCommit: "PENDING-v0.9.2",
-  verifiedAt: "PENDING-release",
+  verifiedCommit: "dbe013d1b9247df5073faecf54b41d59b2bcaf68",
+  verifiedAt: "2026-12-30",
   locale: "pt-PT"
 });
 

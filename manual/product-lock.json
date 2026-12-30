@@ -7,9 +7,9 @@
   "product": {
     "name": "webmars",
     "version": "0.9.2",
-    "verificationStatus": "pending",
-    "verifiedCommit": null,
-    "verifiedAt": null
+    "verificationStatus": "verified",
+    "verifiedCommit": "dbe013d1b9247df5073faecf54b41d59b2bcaf68",
+    "verifiedAt": "2026-12-30"
   },
   "catalogs": {
     "helpReference": {
