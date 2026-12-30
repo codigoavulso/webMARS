@@ -359,7 +359,7 @@ igual:`)}
         id: "velocidade",
         title: "Execução máxima e medições",
         content: html`
-          <p>Na velocidade máxima, o motor trabalha em lotes cooperativos para não bloquear permanentemente a interface. Pausa, Stop, input e ferramentas continuam a ter pontos de cooperação.</p>
+          <p>Na velocidade máxima, o motor trabalha em lotes cooperativos para não bloquear permanentemente a interface. Em execuções compatíveis, pode transferir o trabalho para um Web Worker; modo de sistema, ferramentas observadoras e outras operações que exigem eventos detalhados continuam no motor principal. Pausa, Stop, input e ferramentas mantêm pontos de cooperação.</p>
           <p>Bench mede tempo de parede do browser; o Pipeline Lab mede ciclos do modelo pedagógico; Instruction Counter mede instruções observadas. Escolha a métrica que corresponde à pergunta.</p>
           ${callout("warning", "Três números diferentes", "<p>Tempo em milissegundos, contagem de instruções e ciclos/CPI do pipeline não são intercambiáveis. Uma otimização pode reduzir um e aumentar outro.</p>")}
         `
@@ -371,8 +371,8 @@ igual:`)}
     number: "8",
     part: "Programar",
     title: "Programar em Mini-C",
-    summary: "Perfis C0 e C1-NATIVE, linguagem, bibliotecas, ABI, compilação, projetos e diagnósticos.",
-    intro: "Mini-C é um compilador educativo integrado que traduz subconjuntos C definidos para Assembly MIPS32 segundo a convenção o32. Não é um compilador ISO C geral nem usa a libc do computador anfitrião.",
+    summary: "Perfis C0, C1-NATIVE e C99, linguagem, bibliotecas, ABI, compilação, projetos e diagnósticos.",
+    intro: "Mini-C é um compilador educativo integrado que traduz subconjuntos C definidos para Assembly MIPS32 segundo a convenção o32. C99 é o perfil predefinido. Não é um compilador ISO C geral nem usa a libc do computador anfitrião.",
     level: "Intermédio",
     readingMinutes: 42,
     keywords: ["minic", "c0", "c1-native", "compiler", "compilar", "stdio", "ponteiros", "contratos", "bibliotecas"],
@@ -382,7 +382,7 @@ igual:`)}
         id: "o-que-e",
         title: "Mini-C, C0, C1-NATIVE e ISO C",
         content: html`
-          <p>“Mini-C” designa o compilador e o universo pedagógico do webMARS. Os perfis <code>C0-S0</code> a <code>C0-S4</code> ativam uma progressão cumulativa. <code>C1-NATIVE</code> acrescenta representação nativa de bytes, strings, argumentos e ponteiros mais próximos do C.</p>
+          <p>“Mini-C” designa o compilador e o universo pedagógico do webMARS. Os perfis <code>C0-S0</code> a <code>C0-S4</code> ativam uma progressão cumulativa. <code>C1-NATIVE</code> acrescenta representação nativa de bytes, strings, argumentos e ponteiros mais próximos do C. <code>C99</code> é o perfil predefinido e estende C1-NATIVE com recursos como <code>&lt;stdarg.h&gt;</code>, funções variádicas, números complexos e arrays de comprimento variável.</p>
           ${callout("compat", "Não é ISO C", "<p>Aceitar uma construção não implica a semântica completa de um compilador C de produção. Não há pré-processador geral, libc do host, linker nativo ou comportamento indefinido deliberadamente explorável.</p>")}
         `
       },
@@ -396,7 +396,8 @@ igual:`)}
             ["<code>C0-S2</code>", "<code>for</code>, <code>break</code>, <code>continue</code>, incrementos.", "Ciclos e projeto de estatística."],
             ["<code>C0-S3</code>", "Perfil pedagógico para arrays e multidimensionalidade.", "Matrizes."],
             ["<code>C0-S4</code>", "<code>bool</code>, <code>char</code>, <code>string</code>, curto-circuito e uso textual.", "stdio e parsing."],
-            ["<code>C1-NATIVE</code>", "<code>char*</code> por bytes, strings nativas, argc/argv, função pointer e <code>void*</code>.", "Integração mais próxima de C."]
+            ["<code>C1-NATIVE</code>", "<code>char*</code> por bytes, strings nativas, argc/argv, função pointer e <code>void*</code>.", "Integração mais próxima de C."],
+            ["<code>C99</code>", "Extensão do C1-NATIVE com <code>&lt;stdarg.h&gt;</code>, funções variádicas, números complexos, VLAs e recursos adicionais.", "Perfil predefinido; consulte os limites do compilador."]
           ])}
           <p>As fronteiras são perfis do projeto, não uma reprodução exata de todas as camadas académicas C0/C1. Algumas construções historicamente associadas a S3 podem já ser aceites abaixo desse perfil.</p>
         `
@@ -574,11 +575,11 @@ int main(int argc, char **argv) {
     number: "9",
     part: "Referência",
     title: "Modelo MIPS do webMARS",
-    summary: "Registos, representação, memória, ABI, pilha, heap, COP0, COP1, exceções e LL/SC.",
-    intro: "O webMARS implementa um modelo funcional MIPS32 little-endian orientado ao ensino. Registos, dados, memória e controlo de fluxo são apresentados distinguindo regras arquiteturais, convenções e escolhas do simulador.",
+    summary: "Registos, memória, ABI, COP0/COP1, exceções, LL/SC e MIPS32 System Mode.",
+    intro: "O webMARS implementa um modelo funcional MIPS32 little-endian orientado ao ensino, com um modo de sistema opcional para experimentar privilégio, MMU/TLB e dispositivos. Registos, dados, memória e controlo de fluxo são apresentados distinguindo regras arquiteturais, convenções e escolhas do simulador.",
     level: "Intermédio",
     readingMinutes: 34,
-    keywords: ["mips32", "registos", "endianness", "stack", "heap", "cop0", "cop1", "ll sc", "abi"],
+    keywords: ["mips32", "registos", "endianness", "stack", "heap", "cop0", "cop1", "tlb", "system mode", "sistema operativo", "ll sc", "abi"],
     sources: ["assets/js/app-modules/00-core.js", "docs/comparison-matrix.md", "tests/runtime-memory-invariants.test.mjs", "tests/differential-mars.test.mjs"],
     sections: [
       {
@@ -658,6 +659,15 @@ int main(int argc, char **argv) {
             ["EPC", "14", "Endereço de regresso/branch associado."]
           ])}
           <p><code>mfc0</code>/<code>mtc0</code> transferem valores; <code>eret</code> regressa do nível de exceção. Um handler deve preservar o contexto que modifica.</p>
+        `
+      },
+      {
+        id: "system-mode",
+        title: "MIPS32 System Mode, MMU e dispositivos",
+        content: html`
+          <p><strong>Definições → MIPS32 System Mode</strong> ativa extensões privilegiadas sem alterar o comportamento compatível com MARS 4.5 quando o modo está desligado. O modelo inclui separação user/kernel, TLB conjunta de 32 entradas, tradução e faults de memória, temporizador COP0, PIC com prioridades/interrupções aninhadas, UART 16550, disco de blocos DMA e rato MMIO.</p>
+          <p>Use o exemplo de sistema operativo apropriado e a ação <strong>Executar → Build Makefile / ELF Project</strong> para projetos com Makefile. O catálogo identifica os exemplos que exigem System Mode. Antes de executar, confirme que o modo está ativo; se não estiver, ative <strong>Definições → Modo de sistema MIPS32</strong>. A ferramenta <a href="#/ferramentas/system-hardware">MIPS32 System Hardware</a> apresenta CPU/privilégio/timer, PIC, UART, disco e entradas TLB, e permite carregar ou exportar uma imagem de disco.</p>
+          ${callout("warning", "Modelo educativo, não hardware anfitrião", "<p>Os dispositivos e interrupções são simulados. O modo não fornece processos isolados, acesso ao disco real nem garantias de temporização física. Execute estes exemplos separadamente do modo de compatibilidade predefinido.</p>")}
         `
       },
       {

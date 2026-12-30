@@ -1,6 +1,7 @@
 node_modules/
 __pycache__/
 test-results/
+/playwright-report/
 /dist/
 /tmp_*.generated.s
 /docs/test_tmp.txt

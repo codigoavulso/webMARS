@@ -230,6 +230,21 @@ export const TOOL_DATA = [
     limits: "Wall-clock depende do scheduler e não é reproduzível por backstep. Para aulas e testes, prefira contagem de instruções."
   },
   {
+    id: "system-hardware",
+    name: "MIPS32 System Hardware",
+    group: "Arquitetura e dispositivos",
+    purpose: "Inspecionar ao vivo o estado privilegiado MIPS32, o temporizador COP0, o PIC, a UART 16550, o disco de blocos e as 32 entradas TLB.",
+    example: "FreeRTOS MIPS32 Kernel, xv6-MIPS32 ou outro projeto da categoria Operating Systems.",
+    connect: "Abra o exemplo de sistema e esta ferramenta antes de executar. Confirme que o estado está Ativo; se estiver inativo, ative Definições → Modo de sistema MIPS32.",
+    controls: "Refresh, filtro Valid entries only, Load Disk Image (.img), Export Disk Image (.img) e Close.",
+    interpretation: "Observe o nível de privilégio, EBase, Count/Compare/Status, IRQs pendentes, estado UART/disco e traduções TLB válidas.",
+    protocol: "Lê o resumo do estado do sistema do mesmo runtime; imagens de disco são anexadas ao dispositivo virtual.",
+    limits: "Só apresenta o modelo educativo do simulador. A imagem de disco não é um disco real e a vista TLB não substitui diagnóstico por instrução.",
+    screenshotVersion: "0.9.2",
+    screenshotAlt: "MIPS32 System Hardware maximizada sobre o exemplo FreeRTOS, com o modo de sistema ativo",
+    screenshotCaption: "Interface real no webMARS 0.9.2, em português e tema claro. Exemplo FreeRTOS aberto pelo catálogo; modo de sistema ativo, com o estado dos dispositivos visível."
+  },
+  {
     id: "tty-ansi-terminal",
     name: "TTY Device + ANSI Terminal",
     group: "Ecrãs e dispositivos",
@@ -251,8 +266,11 @@ function toolSection(tool) {
       <p>${tool.purpose}</p>
       ${screenshot(
         `./assets/screenshots/tool-${tool.id}-light.png`,
-        `${tool.name} aberta no webMARS, em tema claro, sobre a área de trabalho do simulador`,
-        `Interface real de ${tool.name} no tema claro, capturada no webMARS 0.7.4. A janela está maximizada para manter os controlos legíveis.`
+        tool.screenshotAlt || `${tool.name} aberta no webMARS, em tema claro, sobre a área de trabalho do simulador`,
+        tool.screenshotCaption || (tool.screenshotVersion
+          ? `Interface real de ${tool.name} no tema claro, capturada no webMARS ${tool.screenshotVersion}. A janela está maximizada para manter os controlos legíveis.`
+          : `Interface real de ${tool.name} no tema claro, capturada no webMARS 0.7.4. A janela está maximizada para manter os controlos legíveis.`
+        )
       )}
       <div class="tool-spec">
         <div>
@@ -285,7 +303,7 @@ export const toolChapters = [
     number: "11",
     part: "Explorar",
     title: "Ferramentas",
-    summary: "As vinte ferramentas incluídas: ligação, controlos, exemplos, protocolos, interpretação e limites.",
+    summary: "As 21 ferramentas incluídas: ligação, controlos, exemplos, protocolos, interpretação e limites.",
     intro: "Uma ferramenta é uma janela independente carregada a pedido. Abrir torna-a visível; Connect liga-a ao runtime. Cada ferramenta isola falhas e mantém história apenas até onde o histórico do motor permite.",
     level: "Intermédio a avançado",
     readingMinutes: 65,

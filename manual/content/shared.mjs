@@ -1,10 +1,10 @@
 export const MANUAL = Object.freeze({
   title: "Manual do webMARS",
-  version: "0.3.2",
-  displayVersion: "v0.3.2",
-  webmarsVersion: "0.8.2",
-  verifiedCommit: "813e2de956bde5e8295c3b2e7c0f928aec0c4547",
-  verifiedAt: "2026-11-29",
+  version: "0.4.0",
+  displayVersion: "v0.4.0",
+  webmarsVersion: "0.9.2",
+  verifiedCommit: "dbe013d1b9247df5073faecf54b41d59b2bcaf68",
+  verifiedAt: "2026-12-30",
   locale: "pt-PT"
 });
 
@@ -57,11 +57,11 @@ export const SHORTCUTS = [
 
 export const MENU_ATLAS = [
   ["Ficheiro", "Novo; Abrir do disco; Abrir do armazenamento do browser; Fechar; Guardar ficheiro; Guardar projeto; Descarregar; Exemplos; Exportar E/S"],
-  ["Online", "Conta e métodos de entrada; projetos na nuvem; sincronização; biblioteca pública; ligações; publicações e revisões"],
+  ["Online", "Conta e métodos de entrada; mensagens diretas; projetos na nuvem; sincronização; biblioteca pública; ligações; publicações e revisões"],
   ["Editar", "Desfazer; Refazer; Cortar; Copiar; Colar; Procurar; Selecionar tudo"],
   ["Ver", "Mostra, esconde e recupera janelas do ambiente e das ferramentas"],
   ["Executar", "Compilar Mini-C; Montar; Executar; Pausar; Parar; Passo; Passo atrás; Reiniciar"],
-  ["Definições", "Apresentação; assembler; Mini-C; armazenamento; Cloud; interface; runtime e memória"],
+  ["Definições", "Apresentação; assembler; Mini-C; armazenamento; Cloud; interface; runtime e memória; MIPS32 System Mode"],
   ["Ferramentas", "Vinte e uma ferramentas educativas, de arquitetura, desempenho e dispositivos"],
   ["Ajuda", "Centro de ajuda; manual integrado; boas-vindas; kit docente; estatísticas de utilização; referência MIPS em PDF; informação e créditos"]
 ];
@@ -100,10 +100,11 @@ export const SETTINGS_MATRIX = [
   ["Começar em <code>main</code>", "Usa a etiqueta global <code>main</code> como PC inicial quando existe."],
   ["Assembler estendido", "Permite pseudoinstruções, macros e formatos estendidos."],
   ["Delayed branching", "Executa o delay slot e altera endereços de link/exceção."],
+  ["MIPS32 System Mode", "Ativa o modelo privilegiado com MMU/TLB, timer COP0, PIC, UART, disco DMA e estado de sistema."],
   ["Código automodificável", "Autoriza stores em regiões executáveis."],
   ["Compatibilidade estrita MARS 4.5", "Endurece regras de endereços e comportamentos de compatibilidade."],
   ["Saída Mini-C", "Escolhe perfil, comentários e abertura da janela de output."],
-  ["Interface", "Tema Sistema/Claro/Escuro, idioma, menu em cima/baixo, tipo e espaçamento."],
+  ["Interface", "Oito temas, idioma, menu em cima/baixo, tipo e espaçamento."],
   ["Runtime e memória", "Mapa de memória, teto de memória, histórico e handler de exceções."],
   ["Servidor BackMars", "Mostra o endpoint fixado pelo administrador desta instalação; só instalações que autorizam override permitem alterá-lo."]
 ];
@@ -114,10 +115,10 @@ export const FEATURE_FAMILIES = [
   ["Instruções básicas", 157, "Referência incorporada"],
   ["Pseudoinstruções", 388, "Referência incorporada"],
   ["Diretivas", 20, "Referência incorporada"],
-  ["Perfis Mini-C", 6, "Cobertos"],
+  ["Perfis Mini-C", 7, "Cobertos"],
   ["Mapas de memória", 3, "Cobertos"],
   ["Idiomas da aplicação", 20, "Descritos"],
-  ["Categorias de exemplos", 5, "Cobertas"],
+  ["Categorias de exemplos", 6, "Cobertas"],
   ["Lições Assembly", 15, "Percurso documentado"],
   ["Medições de utilização", 15, "Resumo, gráficos e limites documentados"]
 ];

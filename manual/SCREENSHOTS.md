@@ -3,7 +3,7 @@
 O manual contém **37 capturas** em PNG, com viewport de 1280 × 720 píxeis,
 escala 1×, tema: **Claro** e interface em português.
 
-A edição 0.3.2 documenta o webMARS 0.8.2. Na preparação da edição 0.3.0
+A edição 0.4.0 documenta o webMARS 0.9.2. Na preparação da edição 0.3.0
 para o webMARS 0.7.4, as 21 imagens das ferramentas e
 14 dos 16 estados gerais foram recapturados na aplicação local, com um perfil
 de browser descartável e sem conta pessoal. As imagens de publicação e
@@ -37,7 +37,13 @@ As imagens `tool-<id>-light.png` mostram as ferramentas maximizadas:
 `instruction-statistics`, `intro-to-tools`, `keyboard-display-mmio`, `mars-bot`,
 `memory-reference-visualization`, `mips-xray`, `example-register-watch`,
 `pipeline-lab`, `scavenger-hunt`, `screen-magnifier`, `stack-visualizer`,
-`system-clock` e `tty-ansi-terminal`.
+`system-clock`, `system-hardware` e `tty-ansi-terminal`.
+
+`tool-system-hardware-light.png` foi capturada no webMARS 0.9.2, em português,
+tema claro e viewport 1280 × 720. Mostra o exemplo FreeRTOS aberto pelo
+catálogo, com o modo de sistema ativo e o estado dos dispositivos visível. As
+outras capturas de ferramentas conservam a proveniência 0.7.4 indicada nas
+legendas.
 
 As ferramentas são mostradas no estado inicial, com os controlos disponíveis.
 

@@ -1,4 +1,4 @@
-# webMARS v0.9.1
+# webMARS v0.9.2
 
 **Write MIPS. Watch it run. Understand the machine.**
 
@@ -58,7 +58,7 @@ high-level code with memory-mapped graphics.
 
 ## A lab full of tools
 
-Open **Tools** to connect visual experiments to your programs. The 20 included
+Open **Tools** to connect visual experiments to your programs. The 21 included
 tools cover the stack, pipeline, caches, branch prediction, graphics, terminals,
 input devices and more.
 
@@ -101,14 +101,17 @@ Open Bitmap Display and connect it to MIPS before running the program.*
 | Branch prediction | BHT Simulator |
 | Instruction behaviour | MIPS X-Ray · Instruction Counter · Instruction Statistics · Register Watch |
 | Bits and floating point | Floating Point Representation |
-| Input, output and interrupts | Keyboard and Display MMIO · Digital Lab Sim · System Clock and Timer |
+| Input, output and interrupts | Keyboard and Display MMIO · Digital Lab Sim · System Clock and Timer · MIPS32 System Hardware |
 | Graphics and text | Bitmap Terminal Tool · TTY Device + ANSI Terminal |
 | Interactive experiments | Mars Bot · ScavengerHunt |
 | Getting comfortable | Introduction to Tools · Screen Magnifier |
 
 For a larger project, explore **MARS-OS** in the bundled examples: a desktop,
 terminal, text editor, spreadsheet and BASIC interpreter written in MIPS
-Assembly and displayed through the ANSI terminal tool.
+Assembly and displayed through the ANSI terminal tool. The new optional
+**MIPS32 System Mode** adds privileged execution, MMU/TLB, interrupts and
+virtual system devices; bundled operating-system projects include RetroBSD-Lite,
+FreeRTOS, xv6, NuttX, Fuzix, RT-Thread, Linux 0.01 and Oberon.
 
 ## Keep your projects together
 
@@ -150,7 +153,9 @@ See the [self-hosting guide](docs/self-hosting.md) for deployment and optional
 Cloud configuration. The official installation's automatic usage statistics
 are explained in [Usage metrics and privacy](docs/usage-metrics.md).
 
-## Highlights in v0.9.1
+## Highlights in v0.9.2
+
+- `v0.9.2` adds optional MIPS32 System Mode with privileged execution, COP0 exceptions, MMU/TLB, timer, interrupt controller, UART and DMA block disk; adds the MIPS32 System Hardware inspector and eight operating-system projects alongside the updated MARS-OS TTY; refreshes the integrated Portuguese manual to 0.4.0.
 
 - `v0.9.1` dramatically accelerates the MIPS runtime while keeping every engine, memory and tool contract intact: circular ring-buffer undo history with recycled slots and inline GPR/COP1/memory-run deltas, a compiled SoA integer/COP1 opcode table (including 34 floating-point instructions), a 4 KB paged `Int32Array` batch memory cache with exact sparse delta recording, `engine.runFastSlice()` for unlimited-speed browser runs, and faster traced execution and `getSnapshot()` formatting (tight loop **85×**, memory-bound **58.6×**, tool-observed **26.4×** faster in the official benchmark).
 

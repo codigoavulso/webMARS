@@ -10644,7 +10644,9 @@ class MarsEngine {
         COP0_REGISTERS.cause,
         (this.cop0Registers[COP0_REGISTERS.cause] >>> 0) | 0x80000000
       );
-      this.setCop0Value(COP0_REGISTERS.epc, pendingBranchAddress);
+      if (!result.interrupt) {
+        this.setCop0Value(COP0_REGISTERS.epc, pendingBranchAddress);
+      }
     }
 
     if (result.exception || result.noDelay) {
